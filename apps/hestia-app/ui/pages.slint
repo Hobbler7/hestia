@@ -1524,6 +1524,7 @@ export component SettingsPage inherits Page {
     callback debug-verbose-log-toggled(bool);
     callback debug-copy-info;
     callback debug-hide;
+    callback open-controller-tester;
 
     property <[string]> preset-names: ["Custom", "Fast", "Balanced", "Quality", "Battery saver"];
     in property <[string]> codec-names;
@@ -1535,6 +1536,7 @@ export component SettingsPage inherits Page {
     property <int> theme-row: 36;
     property <int> launch-row: 37;
     property <int> preview-row: 38;
+    property <int> controller-tester-row: 39;
     property <int> statistics-row: 40;
     property <int> stats-layout-row: 45;
     property <int> stats-position-row: 46;
@@ -1562,7 +1564,7 @@ export component SettingsPage inherits Page {
     // Strict GPU-only (48), Vulkan Video decoding (49, desktop), 9…14,
     // Vulkan Video (47), Host audio (16), Media encryption (44), Optimize (17), 18,
     // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts (49…51), Report (20),
-    // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33) once unlocked.
+    // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33, then 39 on Android) once unlocked.
     property <int> nav: -1;
     focus-first => {
         if (root.nav == -1) {
@@ -1590,9 +1592,9 @@ export component SettingsPage inherits Page {
     }
     property <int> keyboard-count: root.physical-keyboard ? 3 : 0;
     property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length;
-    property <int> debug-count: root.debug-options ? 3 : 0;
+    property <int> debug-count: root.debug-options ? (root.android ? 4 : 3) : 0;
     changed debug-options => {
-        if (!root.debug-options && root.nav >= 29 && root.nav <= 33) {
+        if (!root.debug-options && ((root.nav >= 31 && root.nav <= 33) || root.nav == root.controller-tester-row)) {
             root.nav = 23;
         }
     }
@@ -1618,6 +1620,7 @@ export component SettingsPage inherits Page {
     pure function pos(i: int) -> int {
         return i < 18 ? i
             : i >= root.gamepad-row ? 18 + root.keyboard-count + (i - root.gamepad-row)
+            : i == root.controller-tester-row ? 25 + root.shortcut-count
             : i >= 31 ? 22 + root.shortcut-count + (i - 31)
             : i >= 25 ? 18 + (i - 25)
             : 18 + root.shortcut-count + (i - 20);
@@ -1627,6 +1630,7 @@ export component SettingsPage inherits Page {
             : p < 18 + root.keyboard-count ? 25 + (p - 18)
             : p < 18 + root.shortcut-count ? root.gamepad-row + (p - 18 - root.keyboard-count)
             : p < 22 + root.shortcut-count ? 20 + (p - 18 - root.shortcut-count)
+            : p == 25 + root.shortcut-count ? root.controller-tester-row
             : 31 + (p - 22 - root.shortcut-count);
     }
     pure function valid(i: int) -> bool {
@@ -2600,6 +2604,15 @@ export component SettingsPage inherits Page {
                             clicked => {
                                 root.debug-hide();
                             }
+                        }
+                        if root.android: ActionRow {
+                            label: "Controller tester";
+                            hint: "Identify connected gamepads and inspect raw and mapped inputs offline";
+                            icon: "gamepad";
+                            want-focus: root.at(root.controller-tester-row);
+                            nav(k) => { return root.move(root.controller-tester-row, k); }
+                            entered => { root.nav = root.controller-tester-row; }
+                            clicked => { root.open-controller-tester(); }
                         }
                     }
                 }
