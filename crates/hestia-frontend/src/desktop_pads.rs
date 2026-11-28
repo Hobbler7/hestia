@@ -19,6 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hestia_core::settings::GamepadSource as Source;
+use hestia_core::stream::input::{GamepadInfo, buttons};
 use log::{debug, info};
 
 use crate::padmap::{self, Layout, PadState, Range};
@@ -65,6 +66,7 @@ struct Pad {
     identity: Option<libc::input_id>,
     /// Slot key in the shared controller table.
     id: i32,
+    info: GamepadInfo,
     layout: Layout,
     ranges: [Option<Range>; 0x20],
     state: PadState,
@@ -392,7 +394,21 @@ impl Pad {
             )
         };
         let can_rumble = can_write && has_bit(&ff, usize::from(FF_RUMBLE));
+        let mut info = identity.map_or_else(GamepadInfo::default, |id| GamepadInfo::from_usb(id.vendor, id.product));
+        info.capabilities = u16::from(layout.triggers.is_some()) | (u16::from(can_rumble) << 1);
+        for key in 0..(keys.len() * 8) {
+            if has_bit(&keys, key) {
+                info.supported_buttons |= layout.button(key as u16).unwrap_or(0);
+            }
+        }
+        if has_bit(&abs, usize::from(padmap::ABS_HAT0X)) {
+            info.supported_buttons |= buttons::LEFT | buttons::RIGHT;
+        }
+        if has_bit(&abs, usize::from(padmap::ABS_HAT0Y)) {
+            info.supported_buttons |= buttons::UP | buttons::DOWN;
+        }
         let mut pad = Self {
+            info,
             file,
             path,
             name,
@@ -527,7 +543,7 @@ impl Pad {
         }
         let previous = self.sent.replace(now);
         let (buttons, left, right, triggers) = now;
-        platform::gamepad_state(self.id, buttons, left, right, triggers);
+        platform::gamepad_state_with_info(self.id, self.info, buttons, left, right, triggers);
         previous.map_or(0, |(held, ..)| buttons & !held)
     }
 
@@ -803,6 +819,7 @@ mod tests {
             ranges[axis as usize] = Some((0, 1023));
         }
         Pad {
+            info: GamepadInfo::default(),
             file: std::fs::File::open("/dev/null").unwrap(),
             path: format!("/dev/input/event{id}").into(),
             name: name.into(),

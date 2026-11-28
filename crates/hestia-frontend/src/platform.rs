@@ -4,6 +4,8 @@
 #[cfg(target_os = "android")]
 mod android;
 mod clipboard;
+#[cfg(any(target_os = "android", test))]
+mod controller_device;
 #[cfg(any(target_os = "android", target_os = "linux", test))]
 pub(crate) mod controller_diagnostics;
 #[cfg(any(target_os = "android", test))]
@@ -33,6 +35,8 @@ pub(crate) use android::hdr_display_peak_nits;
 pub use display::{device_summary, hold_bandwidth_test_wifi, native_display, set_direct_video, set_stream_mode};
 pub(crate) use display::{display_hint_source, set_direct_video_scale};
 pub use gamepads::controller_deadzones;
+#[cfg(target_os = "linux")]
+pub(crate) use gamepads::gamepad_state_with_info;
 #[cfg(target_os = "android")]
 pub(crate) use gamepads::release_android_gamepads;
 #[cfg(target_os = "linux")]

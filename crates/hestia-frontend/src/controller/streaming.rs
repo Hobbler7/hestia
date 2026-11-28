@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use hestia_core::diagnosis::{self, Bottleneck, SpikeHistory};
 use hestia_core::report::StatsSample;
 use hestia_core::shortcuts::{GamepadAction, ShortcutAction, Shortcuts};
-use hestia_core::stream::input::{GamepadState, Modifiers};
+use hestia_core::stream::input::{GamepadInfo, GamepadState, Modifiers};
 use hestia_core::stream::{InputEvent, SessionListener, StreamEvent, StreamStats};
 use hestia_core::{HostSnapshot, LaunchedSession, ManagedStream, StreamHost};
 use hestia_core::{StatsLayout, TouchMode, VideoRange};
@@ -215,6 +215,7 @@ struct Output {
     /// Local commands, as the device settings had them when the stream
     /// started (read once, not on every key).
     shortcuts: Shortcuts,
+    controller_model: Option<hestia_core::stream::input::ControllerModel>,
     /// Keys whose press ran a shortcut: their release must not reach the
     /// host either, or it would get a key-up without the key-down.
     swallowed_keys: Mutex<HashSet<u16>>,
@@ -917,6 +918,7 @@ impl Controller {
                 session,
                 held: Mutex::new(Held::default()),
                 shortcuts: launched.settings.shortcuts,
+                controller_model: launched.settings.controller_model,
                 swallowed_keys: Mutex::new(HashSet::new()),
             },
             host_id,
@@ -1817,10 +1819,17 @@ impl Controller {
     }
 
     /// Take local commands out of the controller state before forwarding it.
-    pub(super) fn stream_gamepad(self: &Shared, mut state: GamepadState) {
+    pub(super) fn stream_gamepad(self: &Shared, mut state: GamepadState, arrival: Option<GamepadInfo>) {
         let (action, toggled, timer) = {
             let mut guard = self.active_stream();
             let Some(active) = guard.as_mut() else { return };
+            if let Some(mut info) = arrival {
+                info.model = active.out.controller_model.or(info.model);
+                active.out.send(&InputEvent::GamepadArrival {
+                    index: state.index,
+                    info,
+                });
+            }
             let pad = &mut active.pad_shortcuts[usize::from(state.index)];
             let focused = active.input.focused;
             let action = pad.route(&mut state, active.out.shortcuts.gamepad, focused);
