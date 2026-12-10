@@ -3,7 +3,7 @@
 //! on Android).
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
@@ -76,7 +76,7 @@ pub struct Store {
 impl Store {
     pub fn open(dir: impl Into<PathBuf>) -> io::Result<Self> {
         let dir = dir.into();
-        fs::create_dir_all(&dir)?;
+        create_private_dir(&dir)?;
         Ok(Self { dir })
     }
 
@@ -96,13 +96,16 @@ impl Store {
     }
 
     /// Writes atomically (temp file + rename) so a crash never leaves a
-    /// half-written host list behind.
+    /// half-written host list behind. The temp file is private to this user
+    /// from the moment it exists, before the content (for `identity.json`, the
+    /// client's private key) is written to it.
     fn write<T: Serialize>(&self, name: &str, value: &T) -> io::Result<()> {
         let path = self.dir.join(name);
         let tmp = self.dir.join(format!(".{name}.tmp"));
         let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-        fs::write(&tmp, json)?;
-        restrict_permissions(&tmp);
+        let mut file = create_private_file(&tmp)?;
+        file.write_all(&json)?;
+        drop(file);
         fs::rename(&tmp, &path)
     }
 
@@ -172,14 +175,54 @@ impl Store {
     }
 }
 
+/// The data directory, readable by this user only (0700). A directory left
+/// open by an older build is tightened; if that fails it is logged, so it
+/// can't stop the app from starting.
 #[cfg(unix)]
-fn restrict_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        result => return result,
+    }
+    let mode = fs::metadata(dir)?.permissions().mode();
+    if mode & 0o077 != 0
+        && let Err(e) = fs::set_permissions(dir, fs::Permissions::from_mode(mode & 0o700))
+    {
+        log::warn!("could not make {} private: {e}", dir.display());
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
-fn restrict_permissions(_path: &Path) {}
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)
+}
+
+/// Opens `path` for writing, empty, readable by this user only (0600) from
+/// the moment it exists. A temp file left behind by an older build with wider
+/// permissions keeps its mode on open, so it is tightened before anything is
+/// written to it.
+#[cfg(unix)]
+fn create_private_file(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn create_private_file(path: &Path) -> io::Result<fs::File> {
+    fs::File::create(path)
+}
 
 #[cfg(test)]
 mod tests {
@@ -221,6 +264,31 @@ mod tests {
                 verbose_log: false
             }
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_dir_and_files_are_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = std::env::temp_dir().join(format!("hestia-store-modes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = Store::open(dir.join("data")).unwrap();
+        assert_eq!(mode(store.dir()), 0o700);
+        store.save_debug_options(&DebugOptions::default()).unwrap();
+        assert_eq!(mode(&store.dir().join("debug.json")), 0o600);
+
+        // Left open by an older build: a 0755 directory and a stale 0644 temp file.
+        fs::set_permissions(store.dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        let tmp = store.dir().join(".hosts.json.tmp");
+        fs::write(&tmp, b"stale").unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)).unwrap();
+        let store = Store::open(store.dir()).unwrap();
+        assert_eq!(mode(store.dir()), 0o700);
+        store.save_hosts(&[]).unwrap();
+        assert_eq!(mode(&store.dir().join("hosts.json")), 0o600);
+        assert!(store.load_hosts().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }
