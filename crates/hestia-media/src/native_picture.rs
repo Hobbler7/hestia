@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::Colorimetry;
+use crate::color::{Yuv420, yuv420_to_rgba};
+use crate::decode::{DecodedFrame, FrameBuffer};
 
 /// The decoder transfers ownership to the renderer.
 pub enum NativePicture {
@@ -310,6 +312,125 @@ impl GpuRendererStatus {
             *failure = Some(why);
         }
         self.pause();
+    }
+}
+
+/// A decoder's 4:2:0 picture in its own memory: separate U and V planes, or
+/// interleaved UV (NV12).
+#[derive(Clone, Copy)]
+pub(crate) enum Yuv420Planes<'a> {
+    I420 {
+        y: &'a [u8],
+        u: &'a [u8],
+        v: &'a [u8],
+        y_stride: usize,
+        u_stride: usize,
+        v_stride: usize,
+    },
+    Nv12 {
+        y: &'a [u8],
+        uv: &'a [u8],
+        y_stride: usize,
+        uv_stride: usize,
+    },
+}
+
+/// Where a decoder that ends with 4:2:0 planes in its own memory puts each
+/// picture: copied into pooled planes for the window's GPU renderer while
+/// that is available, converted to RGBA on the CPU otherwise. Chosen per
+/// picture, so the stream carries on (on the CPU) if the GPU path goes away.
+pub(crate) struct PlanarOutput {
+    colorimetry: Colorimetry,
+    gpu: Option<(Arc<GpuOutput>, Arc<PlanePool>)>,
+}
+
+impl PlanarOutput {
+    pub(crate) fn new(colorimetry: Colorimetry, output: Option<Arc<GpuOutput>>) -> Self {
+        Self {
+            colorimetry,
+            gpu: output.map(|output| (output, Arc::new(PlanePool::default()))),
+        }
+    }
+
+    /// Returns whether the GPU converts this picture.
+    pub(crate) fn write(
+        &self,
+        planes: Yuv420Planes<'_>,
+        width: usize,
+        height: usize,
+        out: &mut DecodedFrame,
+    ) -> Result<bool, String> {
+        let colorimetry = self.colorimetry;
+        if let Some((output, pool)) = &self.gpu
+            && output.available()
+        {
+            let picture = match planes {
+                Yuv420Planes::I420 {
+                    y,
+                    u,
+                    v,
+                    y_stride,
+                    u_stride,
+                    v_stride,
+                } => PlanarPicture::copy_from(
+                    pool,
+                    (y, u, v),
+                    (y_stride, u_stride, v_stride),
+                    width,
+                    height,
+                    colorimetry,
+                )?,
+                Yuv420Planes::Nv12 {
+                    y,
+                    uv,
+                    y_stride,
+                    uv_stride,
+                } => PlanarPicture::copy_from_nv12(pool, (y, uv), (y_stride, uv_stride), width, height, colorimetry)?,
+            };
+            out.width = width as u32;
+            out.height = height as u32;
+            out.buffer = FrameBuffer::Native(NativePicture::Planar(picture));
+            return Ok(true);
+        }
+        let pixels = out.reshape(width as u32, height as u32);
+        let source = match planes {
+            Yuv420Planes::I420 {
+                y,
+                u,
+                v,
+                y_stride,
+                u_stride,
+                v_stride,
+            } => Yuv420 {
+                y,
+                u,
+                v,
+                y_stride,
+                u_stride,
+                v_stride,
+                uv_pixel_stride: 1,
+                width,
+                height,
+            },
+            Yuv420Planes::Nv12 {
+                y,
+                uv,
+                y_stride,
+                uv_stride,
+            } => Yuv420 {
+                y,
+                u: uv,
+                v: uv.get(1..).unwrap_or_default(),
+                y_stride,
+                u_stride: uv_stride,
+                v_stride: uv_stride,
+                uv_pixel_stride: 2,
+                width,
+                height,
+            },
+        };
+        yuv420_to_rgba(&source, colorimetry, pixels);
+        Ok(false)
     }
 }
 

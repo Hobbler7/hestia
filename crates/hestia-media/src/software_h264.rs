@@ -24,9 +24,9 @@ use hestia_stream::{EncodedFrame, VideoCodec, VideoFormat};
 use openh264::decoder::Decoder;
 use openh264::formats::YUVSource;
 
-use crate::color::{Colorimetry, I420, i420_to_rgba};
-use crate::decode::{DecodedFrame, FrameBuffer, FrameDecoder, FrameTiming};
-use crate::native_picture::{GpuOutput, NativePicture, PlanarPicture, PlanePool};
+use crate::color::Colorimetry;
+use crate::decode::{DecodedFrame, FrameDecoder, FrameTiming};
+use crate::native_picture::{GpuOutput, PlanarOutput, Yuv420Planes};
 
 unsafe extern "C" {
     /// OpenH264's CPU feature probe (`codec/common/src/cpu.cpp`, C linkage).
@@ -53,9 +53,7 @@ pub fn openh264_simd() -> bool {
 
 pub struct OpenH264Decoder {
     decoder: Decoder,
-    colorimetry: Colorimetry,
-    /// The window's GPU renderer and the plane storage it returns.
-    gpu: Option<(Arc<GpuOutput>, Arc<PlanePool>)>,
+    output: PlanarOutput,
     /// The last picture went out as planes for the GPU.
     gpu_colour: bool,
     simd: bool,
@@ -71,8 +69,7 @@ impl OpenH264Decoder {
     pub fn with_gpu_output(colorimetry: Colorimetry, output: Option<Arc<GpuOutput>>) -> Result<Self, String> {
         Ok(Self {
             decoder: Decoder::new().map_err(|e| format!("OpenH264: {e}"))?,
-            colorimetry,
-            gpu: output.map(|output| (output, Arc::new(PlanePool::default()))),
+            output: PlanarOutput::new(colorimetry, output),
             gpu_colour: false,
             simd: openh264_simd(),
         })
@@ -128,38 +125,15 @@ impl FrameDecoder for OpenH264Decoder {
         timing.codec_output_at = Instant::now();
         let (width, height) = yuv.dimensions();
         let (y_stride, u_stride, v_stride) = yuv.strides();
-        if let Some((output, pool)) = &self.gpu
-            && output.available()
-        {
-            let picture = PlanarPicture::copy_from(
-                pool,
-                (yuv.y(), yuv.u(), yuv.v()),
-                (y_stride, u_stride, v_stride),
-                width,
-                height,
-                self.colorimetry,
-            )?;
-            out.width = width as u32;
-            out.height = height as u32;
-            out.buffer = FrameBuffer::Native(NativePicture::Planar(picture));
-            self.gpu_colour = true;
-            return Ok(Some(timing));
-        }
-        self.gpu_colour = false;
-        let pixels = out.reshape(width as u32, height as u32);
-        i420_to_rgba(
-            &I420 {
-                y: yuv.y(),
-                u: yuv.u(),
-                v: yuv.v(),
-                y_stride,
-                uv_stride: u_stride,
-                width,
-                height,
-            },
-            self.colorimetry,
-            pixels,
-        );
+        let planes = Yuv420Planes::I420 {
+            y: yuv.y(),
+            u: yuv.u(),
+            v: yuv.v(),
+            y_stride,
+            u_stride,
+            v_stride,
+        };
+        self.gpu_colour = self.output.write(planes, width, height, out)?;
         Ok(Some(timing))
     }
 }

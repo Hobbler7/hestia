@@ -79,16 +79,31 @@ pub fn decoder_with(colorimetry: Colorimetry, hardware: bool) -> Result<DecoderC
             MediaCodecDecoder::probe(colorimetry).map(mediacodec_choice)
         }
         // No window renderer here: pictures are read back as RGBA.
-        #[cfg(all(feature = "vaapi", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         {
-            crate::vaapi::probe(colorimetry, None)
+            probe_linux_hardware(colorimetry, None)
         }
-        #[cfg(not(any(target_os = "android", all(feature = "vaapi", target_os = "linux"))))]
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
         {
             let _ = colorimetry;
             None
         }
     })
+}
+
+/// Linux hardware decoders, best first: VA-API, then on ARM boards (which
+/// rarely have VA-API) GStreamer's V4L2 and Rockchip MPP decoders.
+/// `output`: the window's GPU renderer, when there is one.
+#[cfg(target_os = "linux")]
+pub fn probe_linux_hardware(colorimetry: Colorimetry, output: Option<Arc<GpuOutput>>) -> Option<DecoderChoice> {
+    #[cfg(feature = "vaapi")]
+    if let Some(choice) = crate::vaapi::probe(colorimetry, output.clone()) {
+        return Some(choice);
+    }
+    if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
+        return crate::gst_decoder::probe(colorimetry, output);
+    }
+    None
 }
 
 /// Constructs the MediaCodec choice from components already matched to the
