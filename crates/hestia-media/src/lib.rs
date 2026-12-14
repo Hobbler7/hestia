@@ -45,6 +45,8 @@ mod direct_video_stats;
 pub mod dump;
 #[cfg(target_os = "android")]
 pub mod gpu_video;
+#[cfg(all(target_os = "linux", feature = "openh264"))]
+mod linux_decoder;
 #[cfg(target_os = "android")]
 pub mod mediacodec;
 pub mod native_picture;

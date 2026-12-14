@@ -59,6 +59,8 @@ pub fn select_decoder_for_renderer(
     software_output: Option<Arc<GpuOutput>>,
 ) -> Result<DecoderChoice, String> {
     if hardware && let Some(decoder) = probe_hardware(colorimetry) {
+        #[cfg(all(target_os = "linux", feature = "openh264"))]
+        let decoder = crate::linux_decoder::with_fallback(decoder, colorimetry, software_output);
         return Ok(decoder);
     }
     software_decoder(colorimetry, software_output)
@@ -166,6 +168,8 @@ mod tests {
             yuv444: false,
         };
         let (_, advertised) = select_decoder(Colorimetry::default(), true, |_| Some((decoder, vec![format]))).unwrap();
-        assert_eq!(advertised, [format]);
+        assert_eq!(advertised[0], format);
+        #[cfg(target_os = "linux")]
+        assert_eq!(&advertised[1..], crate::software_h264::OpenH264Decoder::formats());
     }
 }

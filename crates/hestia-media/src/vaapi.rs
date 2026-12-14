@@ -448,36 +448,37 @@ impl Capabilities {
                     .query_config_entrypoints(profile)
                     .is_ok_and(|e| e.contains(&libva::VAEntrypoint::VAEntrypointVLD))
         };
-        // H.264 Main is our baseline negotiated hardware format; the actual
-        // VA context is created only after parsing the codec's sequence.
-        if !decodes(libva::VAProfile::VAProfileH264Main) {
-            return Err(format!("{vendor}: no H.264 decoding"));
+        let mut codecs = Vec::new();
+        if decodes(libva::VAProfile::VAProfileH264Main) || decodes(libva::VAProfile::VAProfileH264High) {
+            codecs.push(VideoCodec::H264);
         }
-        if !decodes(libva::VAProfile::VAProfileH264High) {
-            warn!("VA-API ({vendor}): no H.264 High profile; High-profile streams will fail");
-        }
-        let mut codecs = vec![VideoCodec::H264];
         if decodes(libva::VAProfile::VAProfileHEVCMain) {
             codecs.push(VideoCodec::Hevc);
         }
         if decodes(libva::VAProfile::VAProfileAV1Profile0) {
             codecs.push(VideoCodec::Av1);
         }
-        // Decoding into our frames needs a surface to survive a DMA-BUF
-        // export and import (NVIDIA's VA-API driver, for one, cannot import).
+        if codecs.is_empty() {
+            return Err(format!("{vendor}: no supported hardware profiles"));
+        }
+        Self::check_surface(&display, &vendor, 64, 64)?;
+        Ok(Self { vendor, codecs })
+    }
+
+    fn check_surface(display: &Rc<Display>, vendor: &str, width: u32, height: u32) -> Result<(), String> {
         let surfaces = display
             .create_surfaces::<()>(
                 libva::VA_RT_FORMAT_YUV420,
                 Some(libva::VA_FOURCC_NV12),
-                64,
-                64,
+                width,
+                height,
                 Some(UsageHint::USAGE_HINT_DECODER),
                 vec![()],
             )
             .map_err(|e| format!("{vendor}: creating a surface: {e}"))?;
         let memory = Arc::new(FrameMemory::export(&surfaces[0], 0).map_err(|e| format!("{vendor}: {e}"))?);
-        memory.import(&display).map_err(|e| format!("{vendor}: {e}"))?;
-        Ok(Self { vendor, codecs })
+        memory.import(display).map_err(|e| format!("{vendor}: {e}"))?;
+        Ok(())
     }
 }
 
@@ -995,6 +996,18 @@ impl FrameDecoder for VaapiDecoder {
         if !self.supports(format) {
             return Err(format!("VA-API ({}) cannot decode {format:?}", self.vendor));
         }
+        // RTSP can still reject a candidate here. Driver profile lists
+        // alone do not guarantee that the requested size can be imported.
+        catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+            let mut trial = Session::open(&self.node, format.codec)?;
+            Capabilities::check_surface(&trial.display, &self.vendor, width, height)?;
+            if format.codec != VideoCodec::H264 {
+                let sample = crate::benchmark::reference_access_units(format.codec, width, height)?[0];
+                trial.feed(1, sample)?.ok_or("no output from VA-API reference frame")?;
+            }
+            Ok(())
+        }))
+        .map_err(|p| format!("VA-API setup: {}", panic_message(p.as_ref())))??;
         info!("VA-API: {format:?} {width}x{height}@{fps} on {}", self.node.display());
         self.format = Some(format);
         Ok(())

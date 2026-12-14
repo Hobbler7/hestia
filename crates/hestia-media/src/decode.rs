@@ -461,7 +461,7 @@ impl VideoSink for DecodingSink {
         }
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn prepare_format(
         &mut self,
         format: VideoFormat,
