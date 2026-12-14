@@ -13,6 +13,7 @@ readme = "README.md"
 intel-protected-content-headers = []
 
 [dependencies]
+libloading = "0.8"
 thiserror = "1"
 bitflags = "2.5"
 log = { version = "0", features = ["release_max_level_debug"] }

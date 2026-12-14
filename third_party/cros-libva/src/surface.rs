@@ -243,7 +243,7 @@ impl<D: SurfaceMemoryDescriptor> Surface<D> {
             // Also all the pointers in `attrs` are pointing to valid objects that haven't been
             // moved or destroyed.
             match va_check(unsafe {
-                bindings::vaCreateSurfaces(
+                bindings::api().vaCreateSurfaces(
                     display.handle(),
                     rt_format,
                     width,
@@ -303,7 +303,7 @@ impl<D: SurfaceMemoryDescriptor> Surface<D> {
     /// is safe to use the render target for a different picture.
     pub fn sync(&self) -> Result<(), VaError> {
         // Safe because `self` represents a valid VASurface.
-        va_check(unsafe { bindings::vaSyncSurface(self.display.handle(), self.id) })
+        va_check(unsafe { bindings::api().vaSyncSurface(self.display.handle(), self.id) })
     }
 
     /// Convenience function to return a VASurfaceID vector. Useful to interface with the C API
@@ -317,7 +317,7 @@ impl<D: SurfaceMemoryDescriptor> Surface<D> {
         let mut status: bindings::VASurfaceStatus::Type = 0;
         // Safe because `self` represents a valid VASurface.
         va_check(unsafe {
-            bindings::vaQuerySurfaceStatus(self.display.handle(), self.id, &mut status)
+            bindings::api().vaQuerySurfaceStatus(self.display.handle(), self.id, &mut status)
         })?;
 
         Ok(status)
@@ -328,7 +328,7 @@ impl<D: SurfaceMemoryDescriptor> Surface<D> {
 
         // Safe because `self` represents a valid VASurface.
         va_check(unsafe {
-            bindings::vaQuerySurfaceError(
+            bindings::api().vaQuerySurfaceError(
                 self.display.handle(),
                 self.id,
                 bindings::VA_STATUS_ERROR_DECODING_ERROR as i32,
@@ -402,7 +402,7 @@ impl<D: SurfaceMemoryDescriptor> Surface<D> {
         let mut desc: bindings::VADRMPRIMESurfaceDescriptor = Default::default();
 
         va_check(unsafe {
-            bindings::vaExportSurfaceHandle(
+            bindings::api().vaExportSurfaceHandle(
                 self.display.handle(),
                 self.id(),
                 bindings::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
@@ -476,7 +476,7 @@ impl<D: SurfaceMemoryDescriptor> Drop for Surface<D> {
             return;
         }
         // Safe because `self` represents a valid VASurface.
-        unsafe { bindings::vaDestroySurfaces(self.display.handle(), &mut self.id, 1) };
+        unsafe { bindings::api().vaDestroySurfaces(self.display.handle(), &mut self.id, 1) };
     }
 }
 

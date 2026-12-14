@@ -50,7 +50,7 @@ impl Context {
         // and ntargets are properly initialized. Note that render_targets==NULL
         // is valid so long as ntargets==0.
         va_check(unsafe {
-            bindings::vaCreateContext(
+            bindings::api().vaCreateContext(
                 display.handle(),
                 config.id(),
                 coded_width as i32,
@@ -101,7 +101,7 @@ impl Drop for Context {
     fn drop(&mut self) {
         // Safe because `self` represents a valid VAContext.
         let status =
-            va_check(unsafe { bindings::vaDestroyContext(self.display.handle(), self.id) });
+            va_check(unsafe { bindings::api().vaDestroyContext(self.display.handle(), self.id) });
 
         if status.is_err() {
             error!("vaDestroyContext failed: {}", status.unwrap_err());

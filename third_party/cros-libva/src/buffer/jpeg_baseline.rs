@@ -48,7 +48,7 @@ impl PictureParameterBufferJPEGBaseline {
         num_components: u8,
         color_space: u8,
         rotation: u32,
-        crop_rectangle: bindings::VARectangle,
+        #[cfg_attr(not(va_jpeg_crop), allow(unused_variables))] crop_rectangle: bindings::VARectangle,
     ) -> Self {
         Self(Box::new(bindings::VAPictureParameterBufferJPEGBaseline {
             picture_width,
@@ -57,6 +57,7 @@ impl PictureParameterBufferJPEGBaseline {
             num_components,
             color_space,
             rotation,
+            #[cfg(va_jpeg_crop)]
             crop_rectangle,
             va_reserved: Default::default(),
         }))

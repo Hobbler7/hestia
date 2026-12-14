@@ -69,7 +69,7 @@ fn main() {
     let va_h_path = env::var(CROS_LIBVA_H_PATH_ENV)
         .or_else(|e| {
             if let VarError::NotPresent = e {
-                let libva_library = pkg_config::probe_library("libva");
+                let libva_library = pkg_config::Config::new().cargo_metadata(false).probe("libva");
                 match libva_library {
                     Ok(_) => Ok(libva_library.unwrap().include_paths[0]
                         .clone()
@@ -94,6 +94,12 @@ fn main() {
         );
     }
 
+    // Older libva headers reserve the space later used for JPEG cropping.
+    println!("cargo:rustc-check-cfg=cfg(va_jpeg_crop)");
+    let jpeg = Path::new(&va_h_path).join("va/va_dec_jpeg.h");
+    if read_to_string(jpeg).is_ok_and(|s| s.contains("crop_rectangle")) {
+        println!("cargo:rustc-cfg=va_jpeg_crop");
+    }
     let (major, minor) = get_va_version(&va_h_path);
     println!("libva {}.{} is used to generate bindings", major, minor);
     let va_check_version = |desired_major: u32, desired_minor: u32| {
@@ -127,10 +133,6 @@ fn main() {
         );
         println!("cargo:rustc-link-arg=-Wl,-rpath={}", va_lib_path);
     }
-
-    // Tell cargo to link va and va-drm objects dynamically.
-    println!("cargo:rustc-link-lib=dylib=va");
-    println!("cargo:rustc-link-lib=dylib=va-drm"); // for the vaGetDisplayDRM entrypoint
 
     let mut bindings_builder = vaapi_gen_builder(bindgen::builder()).header(WRAPPER_PATH);
     if !va_h_path.is_empty() {
