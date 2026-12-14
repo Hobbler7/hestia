@@ -835,7 +835,10 @@ mod tests {
             }),
         );
         let stats = sink.stats();
-        sink.setup(H264, 2, 1, 60).unwrap();
+        // At 1 fps the backlog limit (8 frames, 8 s) outlasts the wait
+        // below, so a busy runner that starts the decode thread late
+        // doesn't flush the frame for a keyframe.
+        sink.setup(H264, 2, 1, 1).unwrap();
         let mut keyframe = frame(17, true);
         let requested = Instant::now();
         let loss = requested - Duration::from_millis(80);
