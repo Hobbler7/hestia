@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Bundle the desktop GUI and PyroWave together. Graphics drivers come from the host.
+# Bundle the desktop GUI with PyroWave and the GStreamer decoder library.
+# Graphics drivers, VA-API and GStreamer come from the host.
 set -euo pipefail
 build=$(realpath "${1:?usage: linux-appimage.sh BUILD_DIR OUTPUT.AppImage}")
 output=$(realpath -m "${2:?missing AppImage output path}")
@@ -24,6 +25,8 @@ head -c "$(./appimagetool --appimage-offset)" appimagetool > runtime
 mkdir -p AppDir/usr/bin AppDir/usr/share/doc/hestia-rs
 install -m755 "$build/hestia-app" AppDir/usr/bin/
 install -Dm644 "$build/lib/libpyrowave-shared.so.0" AppDir/usr/bin/lib/libpyrowave-shared.so.0
+# Opened only when the system has GStreamer (ARM boards without VA-API).
+install -Dm644 "$build/lib/libhestia-gst.so.0" AppDir/usr/bin/lib/libhestia-gst.so.0
 cp -R "$build/lib/licenses" AppDir/usr/share/doc/hestia-rs/
 cp "$repo/LICENSE" AppDir/usr/share/doc/hestia-rs/
 cp "$repo/packaging/linux/hestia-rs.desktop" AppDir/

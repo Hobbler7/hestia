@@ -15,7 +15,7 @@ openh264 = ["dep:openh264"]
 # Opus decode + desktop playback (needs libopus and ALSA headers on Linux).
 audio = ["dep:opus", "dep:cpal", "dep:alsa"]
 # Hardware H.264/HEVC/AV1 decoding through VA-API (Linux only; builds
-# against libva's headers and links libva, libva-drm and libgbm).
+# against libva's headers and opens libva-drm at run time).
 vaapi = ["dep:cros-codecs"]
 
 [dependencies]

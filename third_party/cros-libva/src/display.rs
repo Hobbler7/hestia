@@ -80,6 +80,8 @@ pub struct Display {
 /// Error type for `Display::open_drm_display`.
 #[derive(Debug, Error)]
 pub enum OpenDrmDisplayError {
+    #[error("VA-API runtime unavailable: {0}")]
+    Runtime(&'static str),
     #[error("cannot open DRM device: {0}")]
     DeviceOpen(io::Error),
     #[error("vaGetDisplayDRM returned NULL")]
@@ -101,7 +103,8 @@ impl Display {
 
         // Safe because fd represents a valid file descriptor and the pointer is checked for
         // NULL afterwards.
-        let display = unsafe { bindings::vaGetDisplayDRM(file.as_raw_fd()) };
+        let api = bindings::load().map_err(OpenDrmDisplayError::Runtime)?;
+        let display = unsafe { api.vaGetDisplayDRM(file.as_raw_fd()) };
         if display.is_null() {
             return Err(OpenDrmDisplayError::VaGetDisplayDrm);
         }
@@ -110,7 +113,7 @@ impl Display {
         let mut minor = 0i32;
         // Safe because we ensure that the display is valid (i.e not NULL) before calling
         // vaInitialize. The File will close the DRM fd on drop.
-        va_check(unsafe { bindings::vaInitialize(display, &mut major, &mut minor) })
+        va_check(unsafe { bindings::api().vaInitialize(display, &mut major, &mut minor) })
             .map(|()| {
                 Rc::new(Self {
                     handle: display,
@@ -145,13 +148,13 @@ impl Display {
     /// Queries supported profiles by this display by wrapping `vaQueryConfigProfiles`.
     pub fn query_config_profiles(&self) -> Result<Vec<bindings::VAProfile::Type>, VaError> {
         // Safe because `self` represents a valid VADisplay.
-        let mut max_num_profiles = unsafe { bindings::vaMaxNumProfiles(self.handle) };
+        let mut max_num_profiles = unsafe { bindings::api().vaMaxNumProfiles(self.handle) };
         let mut profiles = Vec::with_capacity(max_num_profiles as usize);
 
         // Safe because `self` represents a valid `VADisplay` and the vector has `max_num_profiles`
         // as capacity.
         va_check(unsafe {
-            bindings::vaQueryConfigProfiles(
+            bindings::api().vaQueryConfigProfiles(
                 self.handle,
                 profiles.as_mut_ptr(),
                 &mut max_num_profiles,
@@ -175,7 +178,7 @@ impl Display {
     /// 2.0.0.32L.0005`.
     pub fn query_vendor_string(&self) -> std::result::Result<String, &'static str> {
         // Safe because `self` represents a valid VADisplay.
-        let vendor_string = unsafe { bindings::vaQueryVendorString(self.handle) };
+        let vendor_string = unsafe { bindings::api().vaQueryVendorString(self.handle) };
 
         if vendor_string.is_null() {
             return Err("vaQueryVendorString() returned NULL");
@@ -193,13 +196,13 @@ impl Display {
         profile: bindings::VAProfile::Type,
     ) -> Result<Vec<bindings::VAEntrypoint::Type>, VaError> {
         // Safe because `self` represents a valid VADisplay.
-        let mut max_num_entrypoints = unsafe { bindings::vaMaxNumEntrypoints(self.handle) };
+        let mut max_num_entrypoints = unsafe { bindings::api().vaMaxNumEntrypoints(self.handle) };
         let mut entrypoints = Vec::with_capacity(max_num_entrypoints as usize);
 
         // Safe because `self` represents a valid VADisplay and the vector has `max_num_entrypoints`
         // as capacity.
         va_check(unsafe {
-            bindings::vaQueryConfigEntrypoints(
+            bindings::api().vaQueryConfigEntrypoints(
                 self.handle,
                 profile,
                 entrypoints.as_mut_ptr(),
@@ -231,7 +234,7 @@ impl Display {
         // Safe because `self` represents a valid VADisplay. The slice length is passed to the C
         // function, so it is impossible to write past the end of the slice's storage by mistake.
         va_check(unsafe {
-            bindings::vaGetConfigAttributes(
+            bindings::api().vaGetConfigAttributes(
                 self.handle,
                 profile,
                 entrypoint,
@@ -327,14 +330,14 @@ impl Display {
     /// Returns available image formats for this display by wrapping around `vaQueryImageFormats`.
     pub fn query_image_formats(&self) -> Result<Vec<bindings::VAImageFormat>, VaError> {
         // Safe because `self` represents a valid VADisplay.
-        let mut num_image_formats = unsafe { bindings::vaMaxNumImageFormats(self.handle) };
+        let mut num_image_formats = unsafe { bindings::api().vaMaxNumImageFormats(self.handle) };
         let mut image_formats = Vec::with_capacity(num_image_formats as usize);
 
         // Safe because `self` represents a valid VADisplay. The `image_formats` vector is properly
         // initialized and a valid size is passed to the C function, so it is impossible to write
         // past the end of their storage by mistake.
         va_check(unsafe {
-            bindings::vaQueryImageFormats(
+            bindings::api().vaQueryImageFormats(
                 self.handle,
                 image_formats.as_mut_ptr(),
                 &mut num_image_formats,
@@ -355,7 +358,7 @@ impl Drop for Display {
     fn drop(&mut self) {
         // Safe because `self` represents a valid VADisplay.
         unsafe {
-            bindings::vaTerminate(self.handle);
+            bindings::api().vaTerminate(self.handle);
             // The File will close the DRM fd on drop.
         }
     }

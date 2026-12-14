@@ -146,18 +146,19 @@ impl StreamVideo {
             // (the fallback) converts on the CPU.
             None,
         )?;
-        // VA-API on Linux (on the renderer's GPU when it knows it), else
-        // OpenH264 with GPU colour conversion.
+        // VA-API on Linux (on the renderer's GPU when it knows it), or on
+        // ARM boards GStreamer's hardware decoders, else OpenH264 with GPU
+        // colour conversion.
         #[cfg(not(target_os = "android"))]
         let decoder = select_decoder_for_renderer(
             colorimetry,
             settings.hardware_decoding,
             |colorimetry| {
-                #[cfg(all(feature = "vaapi", target_os = "linux"))]
+                #[cfg(target_os = "linux")]
                 {
-                    hestia_media::vaapi::probe(colorimetry, gpu.clone())
+                    hestia_media::video_decoder::probe_linux_hardware(colorimetry, gpu.clone())
                 }
-                #[cfg(not(all(feature = "vaapi", target_os = "linux")))]
+                #[cfg(not(target_os = "linux"))]
                 {
                     let _ = colorimetry;
                     None

@@ -85,6 +85,8 @@ fn run_window(
     let result = ui.run();
     #[cfg(target_os = "android")]
     controller.stream_disconnect();
+    #[cfg(not(target_os = "android"))]
+    controller.shutdown_desktop();
     result
 }
 

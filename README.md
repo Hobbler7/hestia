@@ -32,7 +32,7 @@ Every push to `main` that passes CI replaces the **`nightly`** pre-release
 | `hestia-rs-android-universal.apk` | any Android device: phones, tablets, Android TV, Chromebooks (all four ABIs) |
 | `hestia-rs-android-<abi>.apk` | a smaller APK for one ABI (most phones: `arm64-v8a`) |
 | `Hestia-RS-x86_64.AppImage`, `Hestia-RS-aarch64.AppImage` | Linux GUI with the PyroWave runtime in one executable (same system requirements as the tarball) |
-| `hestia-rs-linux-x86_64.tar.gz`, `hestia-rs-linux-aarch64.tar.gz` | Linux GUI and CLI on Wayland (needs libopus, ALSA, libva, libgbm and a recent glibc) |
+| `hestia-rs-linux-x86_64.tar.gz`, `hestia-rs-linux-aarch64.tar.gz` | Linux GUI and CLI on Wayland (needs glibc 2.36 or newer, as in Debian 12, plus ALSA and fontconfig) |
 | `ui-screenshots.zip` | the screens, rendered headless (phone and desktop) |
 | `SHA256SUMS` | checksums |
 
@@ -47,6 +47,11 @@ chmod +x "Hestia-RS-$(uname -m).AppImage"
 ```
 
 If FUSE is unavailable, add `--appimage-extract-and-run` to the launch command.
+
+Everything else is optional and only enables a feature when present: VA-API
+(libva) and, on ARM boards, GStreamer for hardware decoding; EGL/OpenGL for
+GPU drawing. Without a working OpenGL driver the GUI restarts itself once
+with Slint's software renderer (setting `SLINT_BACKEND` picks one yourself).
 
 With the tarball, extract the entire directory and launch `./hestia-rs/hestia-app`.
 Keep its sibling `lib/` directory with the binaries when moving them. The
@@ -117,7 +122,12 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
     copied out, and without a usable VA-API device (or with Settings →
     Hardware decoding off) OpenH264 decodes H.264 in software, with the GPU
     converting its YUV planes to RGB while drawing them, or the CPU when
-    that's off or unavailable.
+    that's off or unavailable. H.264 stays on offer when the device only
+    decodes other codecs, and a hardware H.264 decoder that fails mid-stream
+    hands over to OpenH264 at the next keyframe.
+  - *Linux on ARM boards* (no VA-API): GStreamer's V4L2 and Rockchip MPP
+    H.264 decoders when the system has them, else OpenH264 (with NEON, like
+    the colour conversion).
   - Decoding runs on its own thread and never drops a compressed frame for
     being late (dropping one would cost a keyframe): bursts decode through
     and only the newest picture is shown. Keyframe requests back off when
@@ -130,9 +140,14 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 
 ### Input
 
-- **Keyboard** (US-layout key mapping, text for other characters), absolute
-  **mouse**, buttons and scroll. `Ctrl+Alt+Shift+Q` disconnects,
-  `Ctrl+Alt+Shift+S` toggles statistics.
+- **Keyboard** by physical key (scancodes, so the host's own layout
+  applies), with text from on-screen keyboards. **Mouse** absolute (the
+  host's cursor goes where you point) or, on the desktop, captured for games
+  (stream menu → Mouse, or `Ctrl+Alt+Shift+Z`): the pointer is locked on
+  Wayland, confined to the window on X11, and the host gets relative
+  motion. If the compositor refuses, the mouse stays absolute. Buttons and
+  scroll. `Ctrl+Alt+Shift+Q` disconnects, `Ctrl+Alt+Shift+S` toggles
+  statistics; Settings changes the shortcuts.
 - **Touch modes** (stream menu, remembered): *trackpad* (default; tap
   clicks, hold right-clicks, tap then drag drags), *mouse* (the cursor goes
   where you touch) and *touchscreen* (every finger reaches the host as a real
@@ -145,7 +160,8 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 - **Game controllers**: up to four, with rumble. On Android, rumble goes to
   the controller's motor or the phone's. On desktop Linux, controllers are
   read straight from evdev (no SDL or libudev), with force feedback and hot
-  plugging. Outside a stream (Android) they navigate the app: A confirms, B
+  plugging; virtual keyboards that announce gamepad buttons (uinput tools)
+  don't take a slot. Outside a stream (Android) they navigate the app: A confirms, B
   goes back.
 - **Keyboard bar** in the stream menu: a text field (opens the on-screen
   keyboard) typed on the host, plus Esc, Tab, Enter, Backspace, Win,
@@ -242,17 +258,17 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 - **X11**: not a target. Slint's window backend can still open on X11, but
   nothing is tested or tuned there. Desktop features are built for Wayland:
   the clipboard and zero-copy video today (on X11 with GLX, hardware-decoded
-  pictures are copied), pointer capture next.
-- **VA-API is new** and hasn't been tried on real hardware yet. It needs a
-  driver that can import its own surfaces back (Intel's media driver and
-  Mesa's for AMD and Intel): NVIDIA's VA-API driver can't, so NVIDIA
-  desktops decode H.264 in software for now, where a 4K or high-frame-rate
-  stream may be more than one CPU core can handle. 8-bit only (no 10-bit
-  HEVC or AV1 yet).
+  pictures are copied), and pointer capture locks the pointer (X11 only
+  confines it to the window).
+- **VA-API** decodes H.264, HEVC and AV1 on AMD (Mesa, measured on a Radeon
+  RX 6700 XT) and NVIDIA (nvidia-vaapi-driver, whose pictures are copied
+  out rather than drawn in place). Intel's driver hasn't been tried. 8-bit
+  only (no 10-bit HEVC or AV1 yet).
+- **ARM Linux** builds are tested in CI on ARM64 runners and the GUI has run
+  under emulation, but no physical board has streamed yet: GStreamer's
+  hardware decoders are checked only through its software decoder.
 - No HDR presentation (10-bit) yet.
-- Keys are mapped by the character they produce (US layout), not by physical
-  scancode; the desktop mouse is absolute only (no pointer capture); no
-  stylus support yet.
+- No stylus support yet.
 
 ## Layout
 
@@ -264,7 +280,7 @@ crates/
   hestia-discovery   mDNS discovery (legacy-unicast queries, no multicast lock needed)
   hestia-core        UI-agnostic facade: identity, host store, settings, pairing, apps, launch, reports
   hestia-stream      streaming data plane: RTSP, ENet control, video + FEC, audio, input
-  hestia-media       decoders and players behind VideoSink/AudioSink (MediaCodec, VA-API, OpenH264, Opus)
+  hestia-media       decoders and players behind VideoSink/AudioSink (MediaCodec, VA-API, GStreamer, OpenH264, Opus)
   hestia-frontend    the GUI without a toolkit: controller, input, platform services, video presentation
 apps/
   hestia-app         the Slint shell over hestia-frontend (desktop binary + Android cdylib)
@@ -301,10 +317,17 @@ cargo run --release -p hestia-cli -- --help
 ```
 
 VA-API decoding (feature `vaapi`, on by default) generates its libva
-bindings at build time, hence libclang, and links libva, libva-drm and libgbm.
-Without them: `cargo build --release -p hestia-app --no-default-features
+bindings at build time, hence libclang and libva's headers; libva itself is
+loaded at run time, so a system without it decodes in software. Without
+the headers: `cargo build --release -p hestia-app --no-default-features
 --features openh264` (software decoding only). The decoder itself is
 cros-codecs, vendored with low-delay changes in `third_party/cros-codecs`.
+
+The ARM boards' GStreamer decoders live in a small C library that the app
+opens at run time from `lib/` beside the executable. Build it with
+`scripts/build-gst-decoder.sh target/release/lib` (needs
+`libgstreamer1.0-dev` and `libgstreamer-plugins-base1.0-dev`); the
+packages include it.
 
 `nasm` assembles OpenH264's x86 SIMD code. Without it the build still
 works, but the software decoder is about a quarter slower: the build prints

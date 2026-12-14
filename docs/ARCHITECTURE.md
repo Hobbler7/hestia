@@ -136,17 +136,22 @@ fall back to planes or RGBA. Queue overflow and decoder errors use the same
 keyframe recovery policy. Backends include OpenH264 (planes for the GPU, or
 RGBA through the SIMD converters in `color`), Android MediaCodec, Linux
 VA-API (`vaapi`, feature `vaapi`: cros-codecs' stateless decoders over libva,
-decoding into exported surfaces it shares as DMA-BUFs), desktop and Android
-Opus playback, and null and dump sinks.
+decoding into exported surfaces it shares as DMA-BUFs), GStreamer's hardware
+H.264 decoders on Linux ARM boards (`gst_decoder`, through a C library
+opened at run time), desktop and Android Opus playback, and null and dump
+sinks.
 
 The GUI and CLI use `video_decoder::select_decoder_for_renderer` (or
 `select_decoder`, without a renderer) to pair a decoder with the formats it
 can advertise. The hardware probe is supplied at session startup. The
 Android GUI matches codecs to the requested size and rate and passes its
-native output; the Linux GUI probes VA-API on the renderer's GPU and passes
-its output to it and to OpenH264; headless callers can use the default probe
-(VA-API with RGBA read-back on Linux). The selector uses OpenH264 when hardware
-is disabled or unavailable. [VIDEO.md](VIDEO.md) follows a frame through all
+native output; the Linux GUI probes hardware with
+`video_decoder::probe_linux_hardware` (VA-API on the renderer's GPU, then
+GStreamer on ARM) and passes its output to it and to OpenH264; headless
+callers can use the default probe (the same, with RGBA read-back). The
+selector uses OpenH264 when hardware is disabled or unavailable. On Linux it
+wraps a hardware decoder in `linux_decoder`, which keeps OpenH264's H.264 on
+offer and hands an H.264 stream to it when the hardware fails. [VIDEO.md](VIDEO.md) follows a frame through all
 of this.
 
 Audio playback uses a shared `PlaybackSink` to connect an `AudioDecoder`

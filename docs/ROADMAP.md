@@ -41,8 +41,16 @@ not a goal: no item here exists for them.
 - [x] Linux VA-API decode (H.264/HEVC/AV1 through cros-codecs, patched for
       low delay): DMA-BUFs into the same GL pass on Wayland (EGL), read-back
       copies otherwise
-- [ ] Try VA-API on Intel and AMD hardware: latency against OpenH264,
-      compressed surfaces
+- [x] VA-API on AMD (Mesa) and NVIDIA (nvidia-vaapi-driver, copied
+      pictures) hardware
+- [ ] Try VA-API on Intel hardware: latency against OpenH264, compressed
+      surfaces
+- [x] Linux AArch64: native builds and tests in CI, NEON colour conversion,
+      binaries for glibc 2.36 with libva and EGL optional (software
+      renderer fallback)
+- [ ] ARM boards: GStreamer's V4L2 and MPP H.264 decoders on real hardware
+      (wired up and checked against OpenH264 through GStreamer's software
+      decoder)
 - [x] Android MediaCodec (H.264/HEVC/AV1) via AImageReader, with output
       buffers (NV12/I420/Qualcomm NV12) and software H.264 as fallbacks
 - [x] Android zero-copy output (MediaCodec into GPU buffers, drawn as an
@@ -62,8 +70,9 @@ not a goal: no item here exists for them.
 - [x] Desktop game controllers (Linux evdev, rumble, hot plug)
 - [x] Android TV: launcher banner, remote navigation (grids, forms, stream
       menu), controller A/B in the app; universal APK (all four ABIs)
-- [ ] Input: scancode-based keyboard, desktop pointer capture (Wayland
-      pointer constraints and relative pointer), stylus / S Pen
+- [x] Input: scancode-based keyboard, desktop pointer capture (Wayland
+      pointer constraints and relative pointer)
+- [ ] Input: stylus / S Pen
 - [x] Stream overlay: stats, full screen, keyframe request, disconnect, quit
 - [x] Hermes host tools: display recovery, server commands, clipboard,
       permissions, diagnostics (app and CLI)

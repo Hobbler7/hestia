@@ -88,6 +88,21 @@ fn has_bit(bits: &[u8], n: usize) -> bool {
     bits.get(n / 8).is_some_and(|b| b & (1 << (n % 8)) != 0)
 }
 
+/// Virtual input devices (uinput tools such as ydotool, remote-desktop
+/// helpers) can advertise every key code, BTN_SOUTH and pointer axes
+/// included. No gamepad has letter keys. A gamepad also needs sticks, a hat
+/// or a digital d-pad to be playable.
+fn gamepad_capabilities(keys: &[u8], axes: &[u8]) -> bool {
+    let key = |code: u16| has_bit(keys, usize::from(code));
+    let axis = |code: u16| has_bit(axes, usize::from(code));
+    const KEY_A: u16 = 30;
+    key(padmap::BTN_SOUTH)
+        && !key(KEY_A)
+        && ((axis(padmap::ABS_X) && axis(padmap::ABS_Y))
+            || (axis(padmap::ABS_HAT0X) && axis(padmap::ABS_HAT0Y))
+            || (padmap::BTN_DPAD_UP..=padmap::BTN_DPAD_RIGHT).all(key))
+}
+
 fn abs_info(fd: RawFd, axis: u16) -> io::Result<libc::input_absinfo> {
     // SAFETY: EVIOCGABS writes one input_absinfo to the provided buffer.
     let mut info: libc::input_absinfo = unsafe { std::mem::zeroed() };
@@ -139,6 +154,9 @@ impl Pad {
                 abs.as_mut_ptr(),
             )
         };
+        if !gamepad_capabilities(&keys, &abs) {
+            return None;
+        }
         let mut ranges = [None; 0x20];
         for axis in padmap::AXES {
             if !has_bit(&abs, usize::from(axis)) {
@@ -418,4 +436,23 @@ fn run() {
             platform::gamepad_gone(pad.id);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn distinguishes_gamepads_from_virtual_keyboards() {
+    let mut keys = [0; 96];
+    let set = |bits: &mut [u8], code: u16| bits[code as usize / 8] |= 1 << (code % 8);
+    set(&mut keys, padmap::BTN_SOUTH);
+    assert!(!gamepad_capabilities(&keys, &[]));
+    assert!(gamepad_capabilities(&keys, &[3]));
+    assert!(gamepad_capabilities(&keys, &[0, 0, 3]));
+    for button in padmap::BTN_DPAD_UP..=padmap::BTN_DPAD_RIGHT {
+        set(&mut keys, button);
+    }
+    assert!(gamepad_capabilities(&keys, &[]));
+    // Every key code, with or without absolute pointer axes.
+    assert!(!gamepad_capabilities(&[255; 96], &[]));
+    assert!(!gamepad_capabilities(&[255; 96], &[3]));
+    assert!(!gamepad_capabilities(&[255; 96], &[3, 0, 0, 0, 0, 0, 0, 0]));
 }

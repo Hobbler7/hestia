@@ -308,7 +308,7 @@ impl Buffer {
         // be correct, as `ptr` is just a cast to `*c_void` from a Rust struct, and `size` is
         // computed from `std::mem::size_of_val`.
         va_check(unsafe {
-            bindings::vaCreateBuffer(
+            bindings::api().vaCreateBuffer(
                 context.display().handle(),
                 context.id(),
                 type_.inner(),
@@ -382,7 +382,7 @@ impl Buffer {
         // Safe because `self` represents a valid `VAContext`. `ptr` and `size` are also ensured to
         // be correct.
         va_check(unsafe {
-            bindings::vaCreateBuffer(
+            bindings::api().vaCreateBuffer(
                 context.display().handle(),
                 context.id(),
                 type_.inner(),
@@ -405,7 +405,7 @@ impl Drop for Buffer {
         // Safe because `self` represents a valid buffer, created with
         // vaCreateBuffers.
         let status = va_check(unsafe {
-            bindings::vaDestroyBuffer(self.context.display().handle(), self.id)
+            bindings::api().vaDestroyBuffer(self.context.display().handle(), self.id)
         });
 
         if status.is_err() {
@@ -651,7 +651,7 @@ impl<'p> MappedCodedBuffer<'p> {
         let mut segments = Vec::new();
 
         va_check(unsafe {
-            bindings::vaMapBuffer(buffer.0.context.display().handle(), buffer.id(), &mut addr)
+            bindings::api().vaMapBuffer(buffer.0.context.display().handle(), buffer.id(), &mut addr)
         })?;
 
         while !addr.is_null() {
@@ -689,7 +689,7 @@ impl<'p> MappedCodedBuffer<'p> {
 impl<'p> Drop for MappedCodedBuffer<'p> {
     fn drop(&mut self) {
         let status = va_check(unsafe {
-            bindings::vaUnmapBuffer(self.buffer.0.context.display().handle(), self.buffer.id())
+            bindings::api().vaUnmapBuffer(self.buffer.0.context.display().handle(), self.buffer.id())
         });
 
         if status.is_err() {

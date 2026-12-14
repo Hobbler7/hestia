@@ -29,3 +29,14 @@ decode fail after about 31 pictures (`VA_STATUS_ERROR_MAX_NUM_EXCEEDED`).
 `ExternalBufferDescriptor::destroy_on_drop`, both default true) lets a
 descriptor say that something else owns it. Hestia hands cros-codecs such
 handles on one shared surface per frame memory.
+
+## Optional Linux runtime
+
+Generate a libloading table for the VA entry points used by this crate.
+Opening a DRM display loads libva-drm.so.2 and its libva dependency once.
+Missing libraries or symbols fail the probe so OpenH264 remains usable.
+The build still needs libva headers. Keep the function allowlist in
+bindgen_gen.rs in sync when updating the wrappers.
+
+Debian 12's JPEG picture struct lacks the crop rectangle. Check the header
+before assigning it so both layouts build with the installed headers.

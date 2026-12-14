@@ -77,6 +77,13 @@ fn clip(codec: VideoCodec, width: u32, height: u32) -> Option<Clip> {
     Some(Clip { width, height, data })
 }
 
+/// The reference clip nearest `width`x`height`, as access units (IDR
+/// first), for decoders to check themselves on before a stream.
+#[cfg(target_os = "linux")]
+pub(crate) fn reference_access_units(codec: VideoCodec, width: u32, height: u32) -> Result<Vec<&'static [u8]>, String> {
+    clip(codec, width, height).ok_or("no reference clip")?.access_units()
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Score {
     codec: VideoCodec,

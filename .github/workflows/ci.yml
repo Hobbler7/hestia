@@ -23,7 +23,7 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             cache: openh264-nasm
             appimage: hestia-rs-appimage
           - arch: aarch64
@@ -31,6 +31,17 @@ jobs:
             cache: openh264-aarch64
             appimage: hestia-rs-appimage-aarch64
     runs-on: ${{ matrix.runner }}
+    # Keep the minimum glibc for both native packages and their PyroWave runtime.
+    container: rust:1-bookworm
+    env:
+      # Build Opus from audiopus_sys's bundled source and link it statically:
+      # one less library for the system to provide. (pkg-config never links
+      # a system directory's libopus.a.)
+      LIBOPUS_STATIC: 1
+      LIBOPUS_NO_PKG: 1
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
 
@@ -42,21 +53,26 @@ jobs:
       # builds the plain C decoder, about a quarter slower). Mesa's EGL lets
       # the GPU colour-conversion test run headless. VA-API decoding builds
       # libva bindings with bindgen (libva-dev, libclang) and links libgbm.
+      # GStreamer builds the optional ARM decoder library; FFmpeg's plugin
+      # and h264parse test it against OpenH264.
       - name: System packages for Slint
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            cmake python3 weston fonts-dejavu-core \
             libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libegl1-mesa-dev libegl-mesa0 libgl1-mesa-dri \
             libopus-dev libasound2-dev ${{ matrix.arch == 'x86_64' && 'nasm' || '' }} \
-            libva-dev libgbm-dev libdrm-dev libclang-dev
+            libva-dev libgbm-dev libdrm-dev libclang-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-libav
 
       # The key changed with nasm: a cached openh264-sys2 built without it
       # would otherwise be reused (its build script doesn't look again).
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.cache }}
+          key: bookworm-${{ matrix.cache }}
 
       - name: Format
         if: matrix.arch == 'x86_64'
@@ -67,11 +83,15 @@ jobs:
         run: cargo clippy --workspace --all-targets
 
       - name: Tests
-        if: matrix.arch == 'x86_64'
         run: cargo test --workspace
 
-      - name: Build the bundled PyroWave runtime
-        run: scripts/build-pyrowave.sh linux target/release/lib
+      - name: Build the bundled PyroWave runtime and GStreamer decoder library
+        run: |
+          scripts/build-pyrowave.sh linux target/release/lib
+          scripts/build-gst-decoder.sh target/release/lib
+
+      - name: GStreamer decoder library against OpenH264
+        run: HESTIA_GST_LIBRARY="$PWD/target/release/lib/libhestia-gst.so.0" cargo test -p hestia-media gstreamer -- --ignored
 
       - name: Release build
         run: |
@@ -81,6 +101,9 @@ jobs:
 
       - name: Package the Linux GUI with PyroWave
         run: scripts/linux-appimage.sh target/release dist/Hestia-RS-${{ matrix.arch }}.AppImage
+
+      - name: Check Linux binaries and launch the packaged GUI under Weston
+        run: scripts/check-linux-package.sh target/release dist/Hestia-RS-${{ matrix.arch }}.AppImage
 
       - uses: actions/upload-artifact@v4
         with:
