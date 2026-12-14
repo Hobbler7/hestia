@@ -468,11 +468,13 @@ impl View for SlintView<'_> {
     fn set_stream_pointer_capture_available(&self, on: bool) {
         self.0.set_stream_pointer_capture_available(on);
     }
-    fn set_pointer_capture(&self, on: bool) {
+    fn set_pointer_capture(&self, on: bool) -> bool {
         #[cfg(not(target_os = "android"))]
-        crate::desktop_input::set_pointer_capture(self.0.window(), on);
+        return crate::desktop_input::set_pointer_capture(self.0.window(), on);
         #[cfg(target_os = "android")]
-        let _ = on;
+        {
+            !on
+        }
     }
 
     fn set_settings_host_name(&self, name: String) {

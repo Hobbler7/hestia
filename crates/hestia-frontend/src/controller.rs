@@ -71,6 +71,9 @@ pub struct Controller {
     state: Mutex<State>,
     stream: Mutex<Option<streaming::ActiveStream>>,
     stream_generation: AtomicU64,
+    /// Each worker holds its sender until it has finished writing its report.
+    #[cfg(not(target_os = "android"))]
+    reports_pending: Mutex<Vec<std::sync::mpsc::Receiver<()>>>,
     /// The window's GPU video renderer (Android zero-copy, desktop colour
     /// conversion) and the stream it draws.
     gpu_window: Arc<GpuWindow>,
@@ -109,12 +112,43 @@ impl Controller {
             state: Mutex::new(State::default()),
             stream: Mutex::new(None),
             stream_generation: AtomicU64::new(0),
+            #[cfg(not(target_os = "android"))]
+            reports_pending: Mutex::default(),
             gpu_window,
             touch_mode: AtomicU8::new(0),
             raw_touch: AtomicBool::new(false),
             last_report: Mutex::new(None),
             notes: Mutex::new(notes::NoteQueue::default()),
         })
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn track_report(&self) -> std::sync::mpsc::Sender<()> {
+        use std::sync::mpsc::{TryRecvError, channel};
+        let (tx, rx) = channel();
+        let mut pending = self.reports_pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|r| matches!(r.try_recv(), Err(TryRecvError::Empty)));
+        pending.push(rx);
+        tx
+    }
+
+    /// Called after the desktop event loop exits. Disconnect without quitting
+    /// the remote app and allow an in-flight stop to finish saving its report.
+    #[cfg(not(target_os = "android"))]
+    pub fn shutdown_desktop(self: &Shared) {
+        self.state().launch_seq += 1;
+        self.stream_disconnect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let next = self.reports_pending.lock().unwrap_or_else(|e| e.into_inner()).pop();
+            let Some(worker) = next else { break };
+            if worker.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                == Err(RecvTimeoutError::Timeout)
+            {
+                warn!("Timed out waiting for the session report");
+                break;
+            }
+        }
     }
 
     fn notes(&self) -> MutexGuard<'_, notes::NoteQueue> {
@@ -927,7 +961,11 @@ impl Controller {
                     device.display_height = width.min(height);
                 }
             }
+            #[cfg(not(target_os = "android"))]
+            let pending = c.track_report();
             spawn("hestia-launch", move || {
+                #[cfg(not(target_os = "android"))]
+                let _pending = pending;
                 let Some(core) = c.core() else { return };
                 let session_report = report::begin(&title, &host_name, &device);
                 if warned {

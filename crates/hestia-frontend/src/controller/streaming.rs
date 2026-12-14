@@ -871,7 +871,19 @@ impl Controller {
             .is_some_and(|c| c.features.clipboard_sync);
         let clipboard_host = host_id.clone();
         platform::set_stream_mode(true, launched.settings.orientation);
-        let previous = self.active_stream().replace(ActiveStream {
+        let mut streams = self.active_stream();
+        // Closing the desktop can race with the final connection setup.
+        if !self.launch_current(launch.seq) {
+            drop(streams);
+            present.close();
+            session.stop();
+            platform::set_stream_mode(false, hestia_core::StreamOrientation::default());
+            if direct {
+                Self::stop_direct_video();
+            }
+            return Err("cancelled".into());
+        }
+        let previous = streams.replace(ActiveStream {
             launch,
             revealed,
             generation,
@@ -892,6 +904,7 @@ impl Controller {
             hdr,
             host_notices: launched.prepared.as_ref().map(|p| p.user_notices()).unwrap_or_default(),
         });
+        drop(streams);
         if let Some(previous) = previous {
             previous.present.close();
             spawn("hestia-stream-stop", move || previous.out.session.stop());
@@ -1015,6 +1028,10 @@ impl Controller {
     /// Stops the stream (`generation`: only if it is still that stream).
     /// The app keeps running on the host unless `quit` is set.
     pub(super) fn end_stream(self: &Shared, generation: Option<u64>, reason: Option<String>, quit: bool) {
+        // Register before removing the stream so shutdown sees either the
+        // active session or its pending report, even on a remote disconnect.
+        #[cfg(not(target_os = "android"))]
+        let pending = self.track_report();
         let active = {
             let mut guard = self.active_stream();
             let stale = matches!((guard.as_ref(), generation), (Some(a), Some(g)) if a.generation != g);
@@ -1024,6 +1041,8 @@ impl Controller {
         active.present.close();
         let c = self.clone();
         spawn("hestia-stream-stop", move || {
+            #[cfg(not(target_os = "android"))]
+            let _pending = pending;
             let ActiveStream {
                 out: Output { session, .. },
                 host_id,
@@ -1346,10 +1365,10 @@ impl Controller {
                 out.release_all();
             }
             let now = input.captured();
-            (was != now).then_some(now)
+            was != now
         };
-        if let Some(on) = capture {
-            self.ui(move |ui| ui.set_pointer_capture(on));
+        if capture {
+            self.apply_mouse_capture(false);
         }
     }
 
@@ -1371,20 +1390,49 @@ impl Controller {
         if !platform::has_pointer_capture() {
             return;
         }
-        let (mode, engaged) = {
+        {
             let mut guard = self.active_stream();
             let Some(active) = guard.as_mut() else { return };
             active.input.capture = !active.input.capture;
-            (active.input.capture, active.input.captured())
+        }
+        self.apply_mouse_capture(true);
+    }
+
+    fn apply_mouse_capture(self: &Shared, notify: bool) {
+        let Some(generation) = self.live_stream_generation() else {
+            return;
         };
+        let c = self.clone();
         self.ui(move |ui| {
+            // Focus may have changed while this request waited in the UI queue.
+            let (mode, engaged) = {
+                let guard = c.active_stream();
+                let Some(active) = guard.as_ref().filter(|a| a.generation == generation) else {
+                    return;
+                };
+                (active.input.capture, active.input.captured())
+            };
+            if !ui.set_pointer_capture(engaged) && engaged {
+                let mut guard = c.active_stream();
+                let Some(active) = guard.as_mut().filter(|a| a.generation == generation) else {
+                    return;
+                };
+                active.input.capture = false;
+                drop(guard);
+                ui.set_stream_mouse_capture(false);
+                c.toast("Mouse capture unavailable. Using absolute mouse movement.");
+                return;
+            }
             ui.set_stream_mouse_capture(mode);
-            ui.set_pointer_capture(engaged);
-        });
-        self.toast(if mode {
-            "Mouse captured for the host. Ctrl+Alt+Shift+Z frees it."
-        } else {
-            "Mouse free: the host's cursor goes where you point."
+            if notify {
+                c.toast(if engaged {
+                    "Mouse captured for the host. Ctrl+Alt+Shift+Z frees it."
+                } else if mode {
+                    "Mouse capture will start when the stream has focus."
+                } else {
+                    "Mouse free: the host's cursor goes where you point."
+                });
+            }
         });
     }
 

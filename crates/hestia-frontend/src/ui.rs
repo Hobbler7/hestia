@@ -345,7 +345,7 @@ pub trait View {
     /// Locks the window's pointer in place and hides it (on), or frees it
     /// (off). While locked, the shell feeds relative motion to
     /// `Controller::stream_mouse_motion`.
-    fn set_pointer_capture(&self, on: bool);
+    fn set_pointer_capture(&self, on: bool) -> bool;
 
     // Settings -----------------------------------------------------------
     fn set_settings_host_name(&self, name: String);

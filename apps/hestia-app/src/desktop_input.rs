@@ -44,18 +44,22 @@ pub(crate) fn connect(controller: &Arc<Controller>) {
 /// Locks the pointer where it is (Wayland pointer constraints; confines it
 /// to the window where locking isn't supported) or frees it. The stream
 /// view hides the cursor itself.
-pub(crate) fn set_pointer_capture(window: &slint::Window, on: bool) {
-    window.with_winit_window(|w: &Window| {
-        let result = if on {
-            w.set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined))
-        } else {
-            w.set_cursor_grab(CursorGrabMode::None)
-        };
-        if let Err(e) = result {
-            warn!("pointer capture {}: {e}", if on { "on" } else { "off" });
-        }
-    });
+pub(crate) fn set_pointer_capture(window: &slint::Window, on: bool) -> bool {
+    window
+        .with_winit_window(|w: &Window| {
+            let result = if on {
+                w.set_cursor_grab(CursorGrabMode::Locked)
+                    .or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined))
+            } else {
+                w.set_cursor_grab(CursorGrabMode::None)
+            };
+            if let Err(e) = result {
+                warn!("pointer capture {}: {e}", if on { "on" } else { "off" });
+                return false;
+            }
+            true
+        })
+        .unwrap_or(false)
 }
 
 /// Stable small ids for winit's touch ids.
