@@ -60,6 +60,7 @@ repeated failures space the requests out instead of flooding the host.
 | Android | MediaCodec (H.264, HEVC, AV1), hardware | `AHardwareBuffer`s drawn by the GPU (zero-copy), or read back on the CPU through an image reader or the codec's output buffers |
 | Android | OpenH264, software (fallback, H.264) | RGBA on the CPU |
 | Linux desktop | VA-API (H.264, HEVC, AV1), hardware | NV12 DMA-BUFs drawn by the GPU (zero-copy), or read back as YUV planes for the GPU or RGBA |
+| Linux on ARM boards | GStreamer: V4L2 or Rockchip MPP (H.264), hardware | NV12 or I420 planes converted by the GPU, or RGBA on the CPU |
 | Linux desktop | OpenH264, software (fallback, H.264) | YUV planes converted by the GPU, or RGBA on the CPU |
 
 `video_decoder::select_decoder_for_renderer` picks the decoder before the
@@ -95,14 +96,22 @@ support for this update varies. A rejected update leaves playback running.
 default in the app and the CLI). cros-codecs, ChromeOS's stateless decoders
 (vendored in `third_party/cros-codecs`), parses the bitstream and keeps the
 references; libva runs the GPU's decoder. 8-bit 4:2:0 H.264, HEVC and AV1.
+libva is opened at run time (`libva-drm.so.2`, see
+`third_party/cros-libva/PATCHES.md`): without it, the probe finds nothing
+and OpenH264 decodes.
 
 * **Probe**, at stream start: the render node of the window's GPU first (EGL
   names it; DMA-BUFs import only within one GPU), then every
-  `/dev/dri/renderD*`. A device must decode H.264 Main (cros-codecs starts
-  every decoder with it) and let a surface be exported as a DMA-BUF and
-  imported back, which decoding into shared memory needs; NVIDIA's VA-API
-  driver can't import, so NVIDIA falls back to OpenH264. The formats offered
-  to the host are the codecs the device decodes.
+  `/dev/dri/renderD*`. A device must decode one of H.264, HEVC or AV1 and
+  let a surface be exported as a DMA-BUF and imported back, which decoding
+  into shared memory needs (the NVIDIA driver exports one layer per plane
+  and its pictures are always copied out, see `copies_only`). The formats
+  offered to the host are the codecs the device decodes, plus OpenH264's
+  H.264 when the device has none.
+* **Negotiation**: during the RTSP handshake each candidate format is
+  configured before it is accepted. VA-API opens a trial session at the
+  stream's size and decodes the nearest reference picture for HEVC and AV1;
+  a device that fails makes the handshake try the next format.
 * **Memory**: once the stream's size is known, the driver allocates the NV12
   surfaces (the codec's minimum plus four: one being decoded into, one
   waiting for the window, one drawn, one kept until the next draw), and each
@@ -127,9 +136,36 @@ references; libva runs the GPU's decoder. 8-bit 4:2:0 H.264, HEVC and AV1.
     renderer, Settings → GPU colour conversion off), read back and converted
     to RGBA.
 * **Failures**: decode errors go through the usual keyframe recovery; a
-  reset flushes the decoder, which resumes at the next keyframe. If the
-  device cannot be opened mid-stream, or cros-codecs panics, the stream
-  stops with the reason (no switch to software mid-stream).
+  reset flushes the decoder, which resumes at the next keyframe. For H.264
+  (`linux_decoder.rs`), a failing keyframe or a terminal error (the device
+  cannot be opened, cros-codecs panics) hands the stream to OpenH264, which
+  decodes the same keyframe or asks for the next one. HEVC and AV1 can't
+  change codec mid-stream: a terminal error stops the stream with the
+  reason.
+
+### GStreamer (Linux ARM boards)
+
+ARM boards rarely have VA-API; their video blocks are V4L2 drivers
+(stateless: Rockchip, Allwinner, i.MX; stateful: Raspberry Pi) or Rockchip's
+MPP. GStreamer wraps them all, so `gst_decoder.rs` drives a fixed pipeline
+`appsrc ! h264parse ! <decoder> ! videoconvert ! appsink` through a small C
+library (`crates/hestia-media/gst/hestia-gst.c`, built by
+`scripts/build-gst-decoder.sh`, shipped in `lib/`). The library is opened at
+run time, so GStreamer stays optional.
+
+* **Probe**, on ARM only and after VA-API: `v4l2slh264dec`, `v4l2h264dec`
+  and `mppvideodec` in turn decode the first pictures of the reference
+  clip, each of which must come out of the call that fed it (a decoder that
+  holds pictures back would add latency). The first that passes is kept
+  for the rest of the run. H.264 only.
+* **Output**: NV12 (what most of these decoders write, so `videoconvert`
+  passes it through) or I420, copied into pooled planes for the GPU
+  renderer or converted to RGBA on the CPU, as for OpenH264.
+* **Failures**: as for VA-API's H.264, a failing keyframe hands the stream
+  to OpenH264.
+* **Checked** in CI through FFmpeg's software decoder (`avdec_h264`) in the
+  same pipeline: its pictures, as NV12 and I420, must equal OpenH264's. The
+  hardware decoders themselves have not been tried on a board yet.
 
 ### MediaCodec Direct video (Android)
 
@@ -301,9 +337,10 @@ and the screen's own delay after the refresh.
 
 ## 7. Next
 
-* VA-API on real hardware: latency next to OpenH264, compressed (Intel
-  CCS) surfaces, AMD; then keeping each buffer's EGL images instead of
-  importing per picture.
+* VA-API on Intel hardware and compressed (Intel CCS) surfaces; then
+  keeping each buffer's EGL images instead of importing per picture.
+* GStreamer decoders on real ARM boards (Raspberry Pi, RK3588): latency
+  next to OpenH264, and DMA-BUF output instead of copied planes.
 * Verify BT.2020/PQ presentation on Linux and test HDR10 across Android TV decoders.
 
 ### PyroWave with Hermes
