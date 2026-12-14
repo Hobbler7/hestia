@@ -7,7 +7,7 @@
 //! The CPU conversion is 8.8 fixed point. Rows are converted two pixels (one
 //! chroma sample) at a time; on x86-64 an SSE2 kernel (part of the baseline
 //! ISA, no runtime detection) does eight pixels per step with exactly the
-//! same arithmetic, about six times faster than the scalar loop. Large
+//! same arithmetic. AArch64 uses NEON for sixteen pixels per step. Large
 //! pictures are split into bands over up to four threads.
 //!
 //! [`Colorimetry::gpu_conversion`] gives the same conversion as a matrix for
@@ -173,7 +173,9 @@ fn i420_rows(src: &I420<'_>, colorimetry: Colorimetry, out: &mut [u8]) {
         let v_row = &src.v[c..c + chroma_w];
         #[cfg(target_arch = "x86_64")]
         let done = sse2::row(y_row, u_row, v_row, out_row, k);
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        let done = neon::row(y_row, u_row, v_row, out_row, k);
+        #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon"))))]
         let done = 0;
         planar_row(
             &y_row[done..],
@@ -227,6 +229,47 @@ fn pairs_row(y_row: &[u8], u_row: &[u8], v_row: &[u8], uv_step: usize, out_row: 
 
 fn planar_row(y_row: &[u8], u_row: &[u8], v_row: &[u8], out_row: &mut [u8], k: [i32; 6]) {
     pairs_row(y_row, u_row, v_row, 1, out_row, k);
+}
+
+/// Convert sixteen pixels, with each U/V sample shared by two neighbours.
+/// The rounding shift adds the same 128 as the scalar fixed-point formula.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod neon {
+    use std::arch::aarch64::*;
+
+    pub(super) fn row(y: &[u8], u: &[u8], v: &[u8], out: &mut [u8], k: [i32; 6]) -> usize {
+        let blocks = (y.len() / 16).min(u.len() / 8).min(v.len() / 8).min(out.len() / 64);
+        let [offset, scale, rv, gu, gv, bu] = k.map(|n| n as i16);
+        for i in 0..blocks {
+            // SAFETY: NEON is enabled. Each block reads 16 Y and 8 U/V bytes
+            // and writes two 32-byte RGBA groups within the bounds above.
+            unsafe {
+                let widen = |x, bias| vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(x)), vdupq_n_s16(bias));
+                let u = widen(vld1_u8(u.as_ptr().add(i * 8)), 128);
+                let v = widen(vld1_u8(v.as_ptr().add(i * 8)), 128);
+                let convert = |x: usize, u, v| {
+                    let luma = widen(vld1_u8(y.as_ptr().add(x)), offset);
+                    let lo = vmull_n_s16(vget_low_s16(luma), scale);
+                    let hi = vmull_high_n_s16(luma, scale);
+                    let channel = |c| {
+                        let a = vqrshrun_n_s32::<8>(vaddq_s32(lo, vzip1q_s32(c, c)));
+                        let b = vqrshrun_n_s32::<8>(vaddq_s32(hi, vzip2q_s32(c, c)));
+                        vqmovn_u16(vcombine_u16(a, b))
+                    };
+                    let r = channel(vmull_n_s16(v, rv));
+                    let g = channel(vmlal_n_s16(vmull_n_s16(u, gu), v, gv));
+                    let b = channel(vmull_n_s16(u, bu));
+                    uint8x8x4_t(r, g, b, vdup_n_u8(255))
+                };
+                let x = i * 16;
+                let first = convert(x, vget_low_s16(u), vget_low_s16(v));
+                let second = convert(x + 8, vget_high_s16(u), vget_high_s16(v));
+                vst4_u8(out.as_mut_ptr().add(x * 4), first);
+                vst4_u8(out.as_mut_ptr().add(x * 4 + 32), second);
+            }
+        }
+        blocks * 16
+    }
 }
 
 /// Eight pixels per step with SSE2 (always present on x86-64), bit-exact
