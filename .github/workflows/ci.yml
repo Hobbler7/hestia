@@ -17,8 +17,20 @@ env:
 
 jobs:
   linux:
-    name: Linux (fmt, clippy, tests, build)
-    runs-on: ubuntu-latest
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            cache: openh264-nasm
+            appimage: hestia-rs-appimage
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            cache: openh264-aarch64
+            appimage: hestia-rs-appimage-aarch64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
 
@@ -37,50 +49,58 @@ jobs:
             libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libegl1-mesa-dev libegl-mesa0 libgl1-mesa-dri \
-            libopus-dev libasound2-dev nasm \
+            libopus-dev libasound2-dev ${{ matrix.arch == 'x86_64' && 'nasm' || '' }} \
             libva-dev libgbm-dev libdrm-dev libclang-dev
 
       # The key changed with nasm: a cached openh264-sys2 built without it
       # would otherwise be reused (its build script doesn't look again).
       - uses: Swatinem/rust-cache@v2
         with:
-          key: openh264-nasm
+          key: ${{ matrix.cache }}
 
       - name: Format
+        if: matrix.arch == 'x86_64'
         run: cargo fmt --all --check
 
       - name: Clippy
+        if: matrix.arch == 'x86_64'
         run: cargo clippy --workspace --all-targets
 
       - name: Tests
+        if: matrix.arch == 'x86_64'
         run: cargo test --workspace
 
       - name: Build the bundled PyroWave runtime
         run: scripts/build-pyrowave.sh linux target/release/lib
 
       - name: Release build
-        run: cargo build --release -p hestia-app -p hestia-cli
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          cargo build --release -p hestia-app -p hestia-cli
+          target/release/hestia --version
 
       - name: Package the Linux GUI with PyroWave
-        run: scripts/linux-appimage.sh target/release dist/Hestia-RS-x86_64.AppImage
+        run: scripts/linux-appimage.sh target/release dist/Hestia-RS-${{ matrix.arch }}.AppImage
 
       - uses: actions/upload-artifact@v4
         with:
-          name: hestia-rs-appimage
-          path: dist/Hestia-RS-x86_64.AppImage
+          name: ${{ matrix.appimage }}
+          path: dist/Hestia-RS-${{ matrix.arch }}.AppImage
           if-no-files-found: error
 
       - name: UI screenshots (headless, software renderer)
+        if: matrix.arch == 'x86_64'
         run: cargo run --release -p hestia-app --example screenshots -- screenshots
 
       - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'x86_64'
         with:
           name: hestia-rs-screenshots
           path: screenshots/*.png
 
       - uses: actions/upload-artifact@v4
         with:
-          name: hestia-rs-linux-x86_64
+          name: hestia-rs-linux-${{ matrix.arch }}
           path: |
             target/release/hestia-app
             target/release/hestia
@@ -430,10 +450,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download Linux build and screenshots
+      - name: Download Linux builds and screenshots
         uses: actions/download-artifact@v4
         with:
-          pattern: 'hestia-rs-{linux-x86_64,appimage,screenshots}'
+          pattern: 'hestia-rs-{linux-x86_64,linux-aarch64,appimage,appimage-aarch64,screenshots}'
           path: artifacts
 
       - name: Download APKs from the packaging job
@@ -446,13 +466,17 @@ jobs:
 
       - name: Package
         run: |
-          mkdir -p dist staging/hestia-rs
-          linux=artifacts/hestia-rs-linux-x86_64
-          install -m 755 "$linux/hestia-app" "$linux/hestia" staging/hestia-rs/
-          cp -R "$linux/lib" staging/hestia-rs/
-          cp README.md LICENSE staging/hestia-rs/
-          tar -C staging -czf dist/hestia-rs-linux-x86_64.tar.gz hestia-rs
-          install -m 755 artifacts/hestia-rs-appimage/Hestia-RS-x86_64.AppImage dist/
+          mkdir -p dist
+          for arch in x86_64 aarch64; do
+            linux="artifacts/hestia-rs-linux-$arch"
+            stage="staging/$arch/hestia-rs"
+            mkdir -p "$stage"
+            install -m 755 "$linux/hestia-app" "$linux/hestia" "$stage/"
+            cp -R "$linux/lib" "$stage/"
+            cp README.md LICENSE "$stage/"
+            tar -C "staging/$arch" -czf "dist/hestia-rs-linux-$arch.tar.gz" hestia-rs
+            install -m 755 artifacts/hestia-rs-appimage*/"Hestia-RS-$arch.AppImage" dist/
+          done
           test -f artifacts/hestia-rs-android-apks/hestia-rs-android-universal.apk
           cp artifacts/hestia-rs-android-apks/*.apk dist/
           if ls artifacts/hestia-rs-screenshots/*.png >/dev/null 2>&1; then
@@ -470,8 +494,10 @@ jobs:
             echo "Automatic build of \`main\` at ${GITHUB_SHA} ($(date -u '+%Y-%m-%d %H:%M UTC'))."
             echo
             echo "- **Android:** \`hestia-rs-android-universal.apk\` (phones, tablets, Android TV, Chromebooks: every ABI built in this run: $(cd dist && ls hestia-rs-android-*.apk 2>/dev/null | grep -v universal | sed 's/hestia-rs-android-//; s/\.apk//' | paste -sd ' ' -)), or the smaller per-ABI \`hestia-rs-android-<abi>.apk\` (most phones: arm64-v8a)"
-            echo "- **Linux GUI (x86_64):** \`Hestia-RS-x86_64.AppImage\` (GUI and PyroWave in one file)"
-            echo "- **Linux GUI and CLI (x86_64):** \`hestia-rs-linux-x86_64.tar.gz\` (needs libopus, ALSA and a recent glibc)"
+            for arch in x86_64 aarch64; do
+              echo "- **Linux GUI ($arch):** \`Hestia-RS-$arch.AppImage\` (GUI and PyroWave in one file)"
+              echo "- **Linux GUI and CLI ($arch):** \`hestia-rs-linux-$arch.tar.gz\` (needs libopus, ALSA, libva, libgbm and a recent glibc)"
+            done
             echo "- **Screenshots:** \`ui-screenshots.zip\` (phone and desktop, rendered headless)"
             echo
             if git rev-parse -q --verify refs/tags/nightly >/dev/null; then
