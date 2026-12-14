@@ -8,9 +8,15 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 
+arch=$(uname -m)
+case "$arch" in
+    x86_64)  sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 ;;
+    aarch64) sha256=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 ;;
+    *) echo "Unsupported AppImage architecture: $arch" >&2; exit 1 ;;
+esac
 curl --fail --location --silent --show-error --retry 3 -o appimagetool \
-    https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
-echo 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool' | sha256sum -c -
+    "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage"
+echo "$sha256  appimagetool" | sha256sum -c -
 chmod +x appimagetool
 # Reuse the pinned tool's type-2 runtime so appimagetool never fetches a moving release.
 head -c "$(./appimagetool --appimage-offset)" appimagetool > runtime
@@ -24,7 +30,7 @@ cp "$repo/packaging/linux/hestia-rs.desktop" AppDir/
 cp "$repo/apps/hestia-app/android/res/mipmap-xxxhdpi/ic_launcher.png" AppDir/hestia-rs.png
 ln -s usr/bin/hestia-app AppDir/AppRun
 mkdir -p "$(dirname "$output")"
-ARCH=x86_64 ./appimagetool --appimage-extract-and-run --runtime-file runtime AppDir "$output"
+ARCH="$arch" ./appimagetool --appimage-extract-and-run --runtime-file runtime AppDir "$output"
 
 # Check the shipped layout with no mount, display, GPU or system PyroWave.
 "$output" --appimage-extract >/dev/null

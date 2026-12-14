@@ -31,16 +31,22 @@ Every push to `main` that passes CI replaces the **`nightly`** pre-release
 | --- | --- |
 | `hestia-rs-android-universal.apk` | any Android device: phones, tablets, Android TV, Chromebooks (all four ABIs) |
 | `hestia-rs-android-<abi>.apk` | a smaller APK for one ABI (most phones: `arm64-v8a`) |
-| `Hestia-RS-x86_64.AppImage` | Linux GUI with the PyroWave runtime in one executable (same system requirements as the tarball) |
-| `hestia-rs-linux-x86_64.tar.gz` | desktop Linux on Wayland (needs libopus, ALSA, libva, libgbm and a recent glibc) |
+| `Hestia-RS-x86_64.AppImage`, `Hestia-RS-aarch64.AppImage` | Linux GUI with the PyroWave runtime in one executable (same system requirements as the tarball) |
+| `hestia-rs-linux-x86_64.tar.gz`, `hestia-rs-linux-aarch64.tar.gz` | Linux GUI and CLI on Wayland (needs libopus, ALSA, libva, libgbm and a recent glibc) |
 | `ui-screenshots.zip` | the screens, rendered headless (phone and desktop) |
 | `SHA256SUMS` | checksums |
 
 [Download theme packs](docs/THEME-DOWNLOADS.md)
 
-On Linux, run `chmod +x Hestia-RS-x86_64.AppImage` once, then launch
-`./Hestia-RS-x86_64.AppImage` to open the GUI. If FUSE is unavailable, use
-`./Hestia-RS-x86_64.AppImage --appimage-extract-and-run`.
+On Linux, choose the download matching `uname -m` (`x86_64` or `aarch64` for ARM64).
+To launch the AppImage:
+
+```sh
+chmod +x "Hestia-RS-$(uname -m).AppImage"
+./Hestia-RS-$(uname -m).AppImage
+```
+
+If FUSE is unavailable, add `--appimage-extract-and-run` to the launch command.
 
 With the tarball, extract the entire directory and launch `./hestia-rs/hestia-app`.
 Keep its sibling `lib/` directory with the binaries when moving them. The
