@@ -3,7 +3,7 @@
 //! on Android).
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
@@ -76,7 +76,7 @@ pub struct Store {
 impl Store {
     pub fn open(dir: impl Into<PathBuf>) -> io::Result<Self> {
         let dir = dir.into();
-        fs::create_dir_all(&dir)?;
+        create_private_dir(&dir)?;
         Ok(Self { dir })
     }
 
@@ -96,14 +96,23 @@ impl Store {
     }
 
     /// Writes atomically (temp file + rename) so a crash never leaves a
-    /// half-written host list behind.
+    /// half-written host list behind. The temp file has a name of its own
+    /// for each write and is created new (never an existing file or symlink),
+    /// private to this user from the moment it exists, before the content
+    /// (for `identity.json`, the client's private key) is written to it. It is
+    /// removed again if the write or the rename fails.
     fn write<T: Serialize>(&self, name: &str, value: &T) -> io::Result<()> {
         let path = self.dir.join(name);
-        let tmp = self.dir.join(format!(".{name}.tmp"));
         let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-        fs::write(&tmp, json)?;
-        restrict_permissions(&tmp);
-        fs::rename(&tmp, &path)
+        let (tmp, mut file) = create_temp_file(&self.dir, name)?;
+        let result = file.write_all(&json).and_then(|()| {
+            drop(file);
+            fs::rename(&tmp, &path)
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
     }
 
     pub fn load_identity(&self) -> io::Result<Option<StoredIdentity>> {
@@ -172,14 +181,104 @@ impl Store {
     }
 }
 
+/// The data directory, readable by this user only (0700). A directory or
+/// state files left open by an older build are tightened, and temp files
+/// left behind by an interrupted write are removed. If the directory can't
+/// be made private, the store doesn't open: the client's private key would
+/// be written where others can read it.
 #[cfg(unix)]
-fn restrict_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        result => return result,
+    }
+    let mode = fs::metadata(dir)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode & 0o700))
+            .map_err(|e| io::Error::new(e.kind(), format!("could not make {} private: {e}", dir.display())))?;
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        // The entry itself, never what a symlink points to.
+        let meta = entry.metadata()?;
+        let file_name = entry.file_name();
+        let is_temp = file_name.to_str().is_some_and(is_temp_name);
+        // Left by an interrupted write. A temp file another Hestia process is
+        // still writing right now is younger than a minute.
+        let stale = || {
+            meta.modified()
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_none_or(|age| age > std::time::Duration::from_secs(60))
+        };
+        // A writer never creates a symlink, so a temp-named one is always removed.
+        if is_temp && (meta.file_type().is_symlink() || (meta.is_file() && stale())) {
+            fs::remove_file(entry.path())?;
+        } else if meta.is_file() && meta.permissions().mode() & 0o077 != 0 {
+            let path = entry.path();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| io::Error::new(e.kind(), format!("could not make {} private: {e}", path.display())))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
-fn restrict_permissions(_path: &Path) {}
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)
+}
+
+/// `.hosts.json.tmp` (older builds) or `.hosts.json.<unique>.tmp`.
+fn is_temp_name(name: &str) -> bool {
+    name.starts_with('.') && name.ends_with(".tmp")
+}
+
+/// A new temp file in `dir` for writing `name`, named for this write only.
+/// Created new, so an existing file or symlink in its place is never
+/// followed, truncated or reused: another name is tried instead.
+fn create_temp_file(dir: &Path, name: &str) -> io::Result<(PathBuf, fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut last = None;
+    for _ in 0..16 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let unique = format!(
+            "{}-{}-{nanos:08x}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let tmp = dir.join(format!(".{name}.{unique}.tmp"));
+        match create_private_file(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no free temp file name")))
+}
+
+/// Creates `path` new, readable by this user only (0600) from the moment it
+/// exists. Fails if anything, a symlink included, is already there.
+#[cfg(unix)]
+fn create_private_file(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_file(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
 
 #[cfg(test)]
 mod tests {
@@ -221,6 +320,139 @@ mod tests {
                 verbose_log: false
             }
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hestia-store-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn temp_files(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .filter(|n| is_temp_name(n))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_dir_and_files_are_private_to_the_user() {
+        let dir = test_dir("modes");
+        let store = Store::open(dir.join("data")).unwrap();
+        assert_eq!(mode(store.dir()), 0o700);
+        store.save_debug_options(&DebugOptions::default()).unwrap();
+        assert_eq!(mode(&store.dir().join("debug.json")), 0o600);
+        assert!(temp_files(store.dir()).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_tightens_what_an_older_build_left_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("migrate");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        // State files and a stale temp file written with the usual umask.
+        for name in [
+            "identity.json",
+            "hosts.json",
+            ".hosts.json.tmp",
+            ".hosts.json.1-0-0.tmp",
+        ] {
+            fs::write(dir.join(name), b"{}").unwrap();
+            fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(dir.join(".hosts.json.tmp"))
+            .unwrap()
+            .set_modified(an_hour_ago)
+            .unwrap();
+        // Another process's write in progress: kept, but made private.
+        let in_progress = ".hosts.json.1-0-0.tmp";
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("identity.json")), 0o600);
+        assert_eq!(mode(&dir.join("hosts.json")), 0o600);
+        assert_eq!(temp_files(&dir), vec![in_progress.to_string()]);
+        assert_eq!(mode(&dir.join(in_progress)), 0o600);
+        assert!(store.load_hosts().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_never_written_through() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = test_dir("symlink");
+        let outside = dir.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("victim");
+        fs::write(&victim, b"untouched").unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o644)).unwrap();
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        // A planted temp-file symlink (the name older builds used) and a
+        // symlink in place of a state file.
+        symlink(&victim, data.join(".identity.json.tmp")).unwrap();
+        symlink(&victim, data.join("hosts.json")).unwrap();
+
+        let store = Store::open(&data).unwrap();
+        // The stale temp symlink is removed, not followed.
+        assert!(fs::symlink_metadata(data.join(".identity.json.tmp")).is_err());
+        store.save_hosts(&[]).unwrap();
+        // The state file replaced the symlink; its target is unchanged.
+        assert!(fs::symlink_metadata(data.join("hosts.json")).unwrap().is_file());
+        assert_eq!(mode(&data.join("hosts.json")), 0o600);
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        assert_eq!(mode(&victim), 0o644);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_writes_each_leave_a_whole_file() {
+        let dir = test_dir("concurrent");
+        let store = Store::open(&dir).unwrap();
+        std::thread::scope(|scope| {
+            for unlocked in [false, true].into_iter().cycle().take(16) {
+                let store = &store;
+                scope.spawn(move || {
+                    for _ in 0..25 {
+                        let options = DebugOptions {
+                            unlocked,
+                            verbose_log: !unlocked,
+                        };
+                        store.save_debug_options(&options).unwrap();
+                    }
+                });
+            }
+        });
+        // Whichever write landed last, the file is one whole value.
+        let options = store.load_debug_options().unwrap();
+        assert_eq!(options.verbose_log, !options.unlocked);
+        assert!(temp_files(&dir).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_write_removes_its_temp_file() {
+        let dir = test_dir("cleanup");
+        let store = Store::open(&dir).unwrap();
+        // A directory where the state file goes makes the rename fail.
+        fs::create_dir_all(dir.join("debug.json").join("occupied")).unwrap();
+        assert!(store.save_debug_options(&DebugOptions::default()).is_err());
+        assert!(temp_files(&dir).is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }
