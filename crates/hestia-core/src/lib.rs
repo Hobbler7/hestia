@@ -1480,7 +1480,7 @@ impl HestiaClient {
             return Err(CoreError::Host(hestia_nvhttp::NvHttpError::NotPaired));
         }
         let mut client = self.nvhttp(&record);
-        let server_info = client.server_info()?;
+        let mut server_info = client.server_info()?;
         if !server_info.paired {
             return Err(CoreError::Host(hestia_nvhttp::NvHttpError::NotPaired));
         }
@@ -1514,6 +1514,7 @@ impl HestiaClient {
         };
         request.hdr = settings.video_range.is_hdr();
         request.virtual_display = settings.virtual_display && server_info.virtual_display_capable;
+        request.prefer_vulkan_video = settings.prefers_vulkan_encoder();
         if settings.scale_factor != 100 {
             request.scale_factor = Some(settings.scale_factor);
         }
@@ -1536,6 +1537,9 @@ impl HestiaClient {
                 release_hermes_session(&client);
             }
         })?;
+        if let Some(codec_mode_support) = response.codec_mode_support {
+            server_info.codec_mode_support = codec_mode_support;
+        }
         info!("session started on {}: {}", record.name, response.session_url);
 
         Ok((
@@ -1778,6 +1782,7 @@ mod tests {
             response: LaunchResponse {
                 session_url: url.into(),
                 resumed: false,
+                codec_mode_support: None,
                 authenticated_peer: None,
             },
             server_info: ServerInfo {
