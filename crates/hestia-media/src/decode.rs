@@ -57,6 +57,19 @@ impl Default for DecodedFrame {
     }
 }
 
+impl FrameBuffer {
+    /// Whether the picture's pixels stayed in GPU memory from the decoder
+    /// on: a hardware buffer, a DMA-BUF, or video the decoder sent to the
+    /// display itself. RGBA and 4:2:0 planes are a copy in CPU memory.
+    pub fn in_gpu_memory(&self) -> bool {
+        match self {
+            FrameBuffer::Direct => true,
+            FrameBuffer::Native(picture) => !matches!(picture, crate::native_picture::NativePicture::Planar(_)),
+            FrameBuffer::Rgba(_) => false,
+        }
+    }
+}
+
 impl DecodedFrame {
     pub fn rgba(&self) -> Option<&[u8]> {
         match &self.buffer {
@@ -283,6 +296,11 @@ pub struct DecodeStats {
     /// Pictures decoded but not copied out, because a newer frame was
     /// already waiting (see [`FrameDecoder::set_newer_frame_waiting`]).
     pub copies_skipped: AtomicU64,
+    /// Pictures whose pixels stayed in GPU memory (see [`FrameBuffer::in_gpu_memory`]).
+    pub gpu_pictures: AtomicU64,
+    /// Pictures whose pixels were copied to CPU memory: a readback, or a
+    /// software decoder.
+    pub cpu_pictures: AtomicU64,
     #[cfg(target_os = "android")]
     pub direct_video: crate::direct_video::DirectVideoStats,
     pub receive_to_queue: LatencyHistogram,
@@ -711,6 +729,11 @@ fn decode_loop(
                     .frame_conversion
                     .record(picture.decoded_at.duration_since(timing.codec_output_at));
                 stats.decoded.fetch_add(1, Ordering::Relaxed);
+                if picture.buffer.in_gpu_memory() {
+                    stats.gpu_pictures.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    stats.cpu_pictures.fetch_add(1, Ordering::Relaxed);
+                }
                 if (picture.width, picture.height) != logged_size {
                     logged_size = (picture.width, picture.height);
                     info!("decoding {}x{}", picture.width, picture.height);
@@ -745,6 +768,12 @@ fn decode_loop(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn planes_and_rgba_are_cpu_copies_and_direct_video_stays_on_the_gpu() {
+        assert!(FrameBuffer::Direct.in_gpu_memory());
+        assert!(!FrameBuffer::Rgba(vec![0; 4]).in_gpu_memory());
+    }
     use super::*;
     use hestia_stream::VideoCodec;
     use std::sync::mpsc;

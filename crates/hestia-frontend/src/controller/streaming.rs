@@ -35,6 +35,16 @@ use crate::{hostinfo, keymap, platform, typing};
 /// be typed and each attempt counts as a failed login. The Hestia API that
 /// fills `capabilities` is often unreachable from outside the home network,
 /// so the Hermes-only fields of the paired `/serverinfo` count as well.
+/// "yes" when no picture went through CPU memory, "no" otherwise, and "-"
+/// before any picture was decoded.
+fn pixel_path_verdict(gpu_pictures: u64, cpu_pictures: u64) -> &'static str {
+    match (gpu_pictures, cpu_pictures) {
+        (0, 0) => "-",
+        (_, 0) => "yes",
+        _ => "no",
+    }
+}
+
 fn types_ascii_as_keys(snapshot: &HostSnapshot) -> bool {
     snapshot.capabilities.is_some()
         || snapshot
@@ -1127,6 +1137,13 @@ impl Controller {
                     "pictures not copied (a newer one was waiting)",
                     decode.copies_skipped.load(Ordering::Relaxed),
                 );
+                let (gpu_pictures, cpu_pictures) = (
+                    decode.gpu_pictures.load(Ordering::Relaxed),
+                    decode.cpu_pictures.load(Ordering::Relaxed),
+                );
+                r.field("Pixel path", "pictures kept in GPU memory", gpu_pictures);
+                r.field("Pixel path", "pictures copied through CPU memory", cpu_pictures);
+                r.field("Pixel path", "GPU only", pixel_path_verdict(gpu_pictures, cpu_pictures));
                 r.field(
                     "Video delivery",
                     "presenter handoffs (UI or direct)",
@@ -1871,6 +1888,14 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_pixel_path_is_gpu_only_without_a_cpu_copy() {
+        assert_eq!(pixel_path_verdict(0, 0), "-");
+        assert_eq!(pixel_path_verdict(120, 0), "yes");
+        assert_eq!(pixel_path_verdict(119, 1), "no");
+        assert_eq!(pixel_path_verdict(0, 5), "no");
+    }
     #[test]
     fn hermes_serverinfo_types_ascii_as_keys_without_the_hestia_api() {
         let mut snapshot = hestia_core::HostSnapshot {
