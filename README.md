@@ -163,6 +163,11 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   plugging; virtual keyboards that announce gamepad buttons (uinput tools)
   don't take a slot. Outside a stream (Android) they navigate the app: A confirms, B
   goes back.
+- **Controller shortcuts** are off by default. In **Settings → Controller
+  shortcuts**, select Disconnect, Toggle statistics or (on desktop) Toggle
+  mouse capture. Hold two or more buttons on one controller, then release
+  to save. Press B alone to cancel. Choose Edit to change or disable a
+  combination. Keyboard shortcuts keep working alongside them.
 - **Keyboard bar** in the stream menu: a text field (opens the on-screen
   keyboard) typed on the host, plus Esc, Tab, Enter, Backspace, Win,
   Alt+Tab and Alt+F4.

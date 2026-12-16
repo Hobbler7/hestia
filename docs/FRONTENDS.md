@@ -86,7 +86,7 @@ The host list and the settings editor share one logical context:
 **Settings visibility is capability-driven**, not a blanket OS check:
 Android-only orientation and MediaCodec options use platform/decoder
 capabilities, while shared stream quality remains available everywhere.
-The shortcut editor is visible only if `physical_keyboard` is available:
+The keyboard shortcut editor is visible only if `physical_keyboard` is available:
 Android checks its current native keyboard configuration when Settings opens,
 so a phone's on-screen keyboard does not expose desktop shortcuts. Desktop
 currently assumes the compositor offers a keyboard seat. New platform-
@@ -98,6 +98,16 @@ and a stream reads them when it starts. Letters and digits need Ctrl, Alt or
 Meta (Shift alone would take capitals from what is typed); F1–F24 can also be
 used alone. Two actions can't share a shortcut, and the release of a key that
 ran one stays on the device too, like its press.
+
+Controller shortcuts share the same actions and device settings. Their rows
+are available without a keyboard. Show the mouse capture row only when
+pointer capture is available. Call `Controller::record_gamepad_shortcut` with
+the action index while recording and with `-1` when the dialog closes.
+`View::finish_gamepad_recording` checks that the dialog is still open for
+that action before accepting a result. The stream forwards ordinary input
+immediately, so the host may see the first buttons before the full combination
+is pressed. On a match the stream releases those buttons on the host and
+keeps the completed combination local.
 
 ## Startup
 

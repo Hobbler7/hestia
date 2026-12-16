@@ -227,6 +227,7 @@ export component AppWindow inherits Window {
             root.theme-save-failed = false;
         } else {
             root.launch-preview = false;
+            root.gamepad-recording = -1;
             root.discard-theme-preview();
         }
         if root.is-android {
@@ -335,6 +336,11 @@ export component AppWindow inherits Window {
     in-out property <string> cfg-shortcut-stats: "Ctrl+Alt+Shift+S";
     in-out property <string> cfg-shortcut-capture: "Ctrl+Alt+Shift+Z";
     callback settings-update-shortcut(int, string);
+    in property <[string]> cfg-gamepad-shortcuts: ["", "", ""];
+    in-out property <int> gamepad-recording: -1;
+    callback settings-record-gamepad(int);
+    callback settings-clear-gamepad(int);
+    changed gamepad-recording => { root.settings-record-gamepad(root.gamepad-recording); }
     in property <string> data-dir;
     in property <string> version-text;
     property <int> settings-return: 0;
@@ -883,6 +889,10 @@ export component AppWindow inherits Window {
             shortcut-stats <=> root.cfg-shortcut-stats;
             shortcut-capture <=> root.cfg-shortcut-capture;
             update-shortcut(which, value) => { root.settings-update-shortcut(which, value); }
+            gamepad-shortcuts: root.cfg-gamepad-shortcuts;
+            gamepad-recording <=> root.gamepad-recording;
+            mouse-capture-available: root.stream-pointer-capture-available;
+            clear-gamepad(which) => { root.settings-clear-gamepad(which); }
             touch-controls: root.has-touch-input;
             orientation <=> root.cfg-orientation;
             profile-names: root.cfg-profile-names;

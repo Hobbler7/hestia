@@ -238,6 +238,7 @@ impl Controller {
                 ui.set_settings_host_name(host_name);
                 ui.set_physical_keyboard(platform::has_physical_keyboard());
                 ui.set_shortcut_labels(shortcut_labels(shortcuts));
+                ui.set_gamepad_shortcut_labels(ShortcutAction::ALL.map(|action| shortcuts.gamepad.label(action)));
                 view::load_settings_into(ui, &settings, platform::native_display());
             });
             self.push_profiles();
@@ -1249,6 +1250,52 @@ impl Controller {
         }
         let keys = core.settings().shortcuts;
         self.ui(move |ui| ui.set_shortcut_labels(shortcut_labels(keys)));
+    }
+
+    /// Settings opens a recorder for one action, or closes it with -1.
+    pub fn record_gamepad_shortcut(self: &Shared, which: i32) {
+        let Some(action) = ShortcutAction::from_index(which) else {
+            platform::record_gamepad(None);
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        platform::record_gamepad(Some(Box::new(move |mask| {
+            let Some(c) = weak.upgrade() else { return };
+            let controller = c.clone();
+            c.ui(move |ui| {
+                if ui.finish_gamepad_recording(which) && mask != hestia_core::stream::input::buttons::B {
+                    controller.save_gamepad_shortcut(action, mask);
+                }
+            });
+        })));
+    }
+
+    pub fn clear_gamepad_shortcut(self: &Shared, which: i32) {
+        if let Some(action) = ShortcutAction::from_index(which) {
+            self.save_gamepad_shortcut(action, 0);
+        }
+    }
+
+    fn save_gamepad_shortcut(self: &Shared, action: ShortcutAction, mask: u32) {
+        let Some(core) = self.core() else { return };
+        let mut settings = core.settings();
+        let bindings = &mut settings.shortcuts.gamepad;
+        if let Err(why) = bindings.assign(action, mask) {
+            self.toast(format!("Invalid shortcut: {why}"));
+            return;
+        }
+        let labels = ShortcutAction::ALL.map(|a| bindings.label(a));
+        match core.set_settings(settings) {
+            Ok(()) => {
+                self.ui(move |ui| ui.set_gamepad_shortcut_labels(labels));
+                self.toast(if mask == 0 {
+                    "Controller shortcut disabled"
+                } else {
+                    "Controller shortcut updated"
+                });
+            }
+            Err(e) => self.toast(format!("Could not save shortcut: {e}")),
+        }
     }
 
     /// A preset picked in Settings: fill in resolution, frame rate and

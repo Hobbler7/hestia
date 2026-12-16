@@ -23,6 +23,7 @@ pub use clipboard::{clipboard_stamp, clipboard_text, set_clipboard_text};
 pub(crate) use android::hdr_display_peak_nits;
 pub(crate) use display::set_direct_video_scale;
 pub use display::{device_summary, hold_bandwidth_test_wifi, native_display, set_direct_video, set_stream_mode};
+pub(crate) use gamepads::record_gamepad;
 #[cfg(target_os = "android")]
 pub(crate) use gamepads::release_android_gamepads;
 pub use gamepads::{

@@ -534,3 +534,58 @@ fn remote_skips_absent_clipboard_and_touch_rows() {
         ui.hide().unwrap();
     }
 }
+
+#[test]
+fn controller_shortcuts_work_without_a_keyboard_and_follow_pointer_support() {
+    use slint::platform::PointerEventButton;
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_starting(false);
+    ui.set_screen(3);
+    ui.set_is_android(true);
+    ui.show().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 5000.0));
+    let recording = Rc::new(Cell::new(-1));
+    let result = recording.clone();
+    ui.on_settings_record_gamepad(move |which| result.set(which));
+    let cleared = Rc::new(Cell::new(-1));
+    let result = cleared.clone();
+    ui.on_settings_clear_gamepad(move |which| result.set(which));
+    let settle = || {
+        for ms in [20, 400] {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let tap = |label| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap_or_else(|| panic!("missing {label}"))
+            .mock_single_click(PointerEventButton::Left);
+        settle();
+    };
+    settle();
+    row(&ui, "Toggle mouse capture", false);
+    tap("Disconnect");
+    assert_eq!(recording.get(), 0);
+    tap("Cancel");
+    assert_eq!(recording.get(), -1);
+    tap("Toggle statistics");
+    assert_eq!(recording.get(), 1);
+    ui.set_gamepad_recording(-1);
+    ui.set_cfg_gamepad_shortcuts(Rc::new(slint::VecModel::from(vec!["".into(), "Back+X".into(), "".into()])).into());
+    settle();
+    tap("Toggle statistics");
+    tap("Disable shortcut");
+    assert_eq!(cleared.get(), 1);
+    ui.set_is_android(false);
+    ui.set_stream_pointer_capture_available(true);
+    settle();
+    tap("Toggle mouse capture");
+    assert_eq!(recording.get(), 2);
+    ui.set_screen(0);
+    settle();
+    assert_eq!(recording.get(), -1);
+}
