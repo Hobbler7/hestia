@@ -1480,6 +1480,13 @@ impl HestiaClient {
             return Err(CoreError::Host(hestia_nvhttp::NvHttpError::NotPaired));
         }
         let mut client = self.nvhttp(&record);
+        // The paired GameStream and Hestia API listeners are independent.
+        // Start the read-only probe now, but validate server info and select
+        // video settings before using it to prepare anything on the host.
+        let probe_client = self.nvhttp(&record);
+        let capabilities_probe = std::thread::Builder::new()
+            .name("hestia-launch-capabilities".into())
+            .spawn(move || HestiaApi::new(&probe_client).capabilities());
         let mut server_info = client.server_info()?;
         if !server_info.paired {
             return Err(CoreError::Host(hestia_nvhttp::NvHttpError::NotPaired));
@@ -1520,13 +1527,18 @@ impl HestiaClient {
             request.scale_factor = Some(settings.scale_factor);
         }
 
-        let (prepared, prepare_error) = match self.prepare_hermes_session(&client, &settings, device, app_id) {
-            Ok(prepared) => (prepared, None),
-            Err(why) => {
-                warn!("Hermes session not prepared, continuing with plain GameStream: {why}");
-                (None, Some(why))
-            }
-        };
+        let capabilities = capabilities_probe
+            .ok()
+            .and_then(|probe| probe.join().ok())
+            .unwrap_or_else(|| HestiaApi::new(&client).capabilities());
+        let (prepared, prepare_error) =
+            match self.prepare_hermes_session(&client, &settings, device, app_id, capabilities) {
+                Ok(prepared) => (prepared, None),
+                Err(why) => {
+                    warn!("Hermes session not prepared, continuing with plain GameStream: {why}");
+                    (None, Some(why))
+                }
+            };
 
         let response = if server_info.is_busy() {
             client.resume(&request)
@@ -1569,9 +1581,10 @@ impl HestiaClient {
         settings: &StreamSettings,
         device: &DeviceInfo,
         app_id: u32,
+        capabilities: hestia_api::Result<Capabilities>,
     ) -> Result<Option<SessionPrepareResponse>, String> {
         let api = HestiaApi::new(client);
-        let Some(caps) = session_prepare_capabilities(api.capabilities())? else {
+        let Some(caps) = session_prepare_capabilities(capabilities)? else {
             return Ok(None);
         };
         // Hermes rejects (400) rather than negotiates: check what it says it
