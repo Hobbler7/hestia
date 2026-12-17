@@ -645,8 +645,10 @@ fn decode_loop(
     let mut picture = DecodedFrame::default();
     let mut logged_size = (0, 0);
     let mut decoder_generation = 0;
-    // Set after a picture that was already waiting in the decoder: the next
-    // loop turns drains immediately instead of paying a whole poll tick.
+    // Set after every presented picture: the next loop turn drains immediately
+    // instead of paying a whole poll tick. The codec usually has the next
+    // picture ready by the time a buffer is released, and the Android 11
+    // output timer (2-8 ms) would otherwise quantify every frame's latency.
     let mut follow_up = false;
     loop {
         let queue = shared.queue();
@@ -712,7 +714,7 @@ fn decode_loop(
             continue;
         };
 
-        follow_up = input_number.is_none() && matches!(&result, Ok(Some(_)));
+        follow_up = matches!(&result, Ok(Some(_)));
         if input_number.is_none() && matches!(&result, Ok(None)) && decoder.terminal_error().is_none() {
             continue;
         }
