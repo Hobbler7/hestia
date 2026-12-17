@@ -9,8 +9,11 @@
 //! size, and each one is exported once as a DMA-BUF. cros-codecs decodes
 //! into frames it gets from us, which import those DMA-BUFs back as VA
 //! surfaces, so every picture lives in memory that both libva and the
-//! window's renderer can reach. A frame returns to the pool when the decoder
-//! no longer needs it as a reference *and* the renderer has let it go.
+//! window's renderer can reach. Where a driver cannot decode into imported
+//! memory, frames decode into the driver's own surfaces instead, the ones
+//! their DMA-BUFs were exported from (see [`SurfaceMode`]). A frame returns
+//! to the pool when the decoder no longer needs it as a reference *and* the
+//! renderer has let it go.
 //!
 //! **Output**, chosen per picture like the software decoder does:
 //! * **zero-copy** (the window's renderer imports DMA-BUFs, Linux EGL): the
@@ -45,11 +48,11 @@ use cros_codecs::backend::vaapi::decoder::{VaapiBackend, VaapiDecodedHandle};
 use cros_codecs::decoder::stateless::av1::Av1;
 use cros_codecs::decoder::stateless::h264::H264;
 use cros_codecs::decoder::stateless::h265::H265;
-use cros_codecs::decoder::stateless::{DecodeError, StatelessDecoder, StatelessVideoDecoder};
+use cros_codecs::decoder::stateless::{DecodeError, StatelessBackendError, StatelessDecoder, StatelessVideoDecoder};
 use cros_codecs::decoder::{DecodedHandle, DecoderEvent};
 use cros_codecs::libva::{
     self, Display, DrmPrimeSurfaceDescriptorLayer, ExternalBufferDescriptor, MemoryType, Surface, UsageHint,
-    VADRMPRIMESurfaceDescriptor, VADRMPRIMESurfaceDescriptorLayer, VADRMPRIMESurfaceDescriptorObject,
+    VADRMPRIMESurfaceDescriptor, VADRMPRIMESurfaceDescriptorLayer, VADRMPRIMESurfaceDescriptorObject, VaError,
 };
 use cros_codecs::video_frame::{ReadMapping, VideoFrame, WriteMapping};
 use cros_codecs::{BlockingMode, Fourcc, Resolution};
@@ -77,13 +80,117 @@ thread_local! {
     /// The VA surface each frame memory is decoded through, by
     /// `FrameMemory::buffer_id`, on the decoder thread (see
     /// [`FrameMemory::shared_surface`]).
-    static IMPORTED: RefCell<HashMap<u64, Rc<Surface<VaImport>>>> = RefCell::new(HashMap::new());
+    static DECODE_SURFACES: RefCell<HashMap<u64, Owner>> = RefCell::new(HashMap::new());
 }
 
 /// Forgets the shared surfaces of earlier allocations. Pictures that still
 /// use one keep it alive until they are dropped.
-fn forget_imported_surfaces() {
-    IMPORTED.with(|imported| imported.borrow_mut().clear());
+fn forget_decode_surfaces() {
+    DECODE_SURFACES.with(|surfaces| surfaces.borrow_mut().clear());
+}
+
+/// Which VA surface cros-codecs decodes a frame's memory through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SurfaceMode {
+    /// The memory imported back as a surface of its own (Mesa, NVIDIA).
+    Imported,
+    /// The driver's own surface, the one the memory was exported from: how
+    /// most VA-API players decode. Used once decoding into imported memory
+    /// has failed on a device. With the Intel iHD driver 26.3.5 every
+    /// picture of every codec failed in `vaSyncSurface` that way.
+    Driver,
+}
+
+/// Render nodes whose pictures decode into the driver's own surfaces, for
+/// the rest of the process: the benchmark finds out, and the stream that
+/// follows starts in that mode.
+static DRIVER_SURFACE_NODES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// `HESTIA_VAAPI_SURFACES=driver` or `=imported` fixes the mode (and turns
+/// off the switch from imported memory).
+fn forced_surface_mode() -> Option<SurfaceMode> {
+    match std::env::var("HESTIA_VAAPI_SURFACES").ok()?.as_str() {
+        "driver" => Some(SurfaceMode::Driver),
+        "imported" => Some(SurfaceMode::Imported),
+        _ => None,
+    }
+}
+
+fn surface_mode(node: &Path) -> SurfaceMode {
+    forced_surface_mode().unwrap_or_else(|| {
+        let nodes = DRIVER_SURFACE_NODES.lock().unwrap_or_else(|p| p.into_inner());
+        if nodes.iter().any(|n| n == node) {
+            SurfaceMode::Driver
+        } else {
+            SurfaceMode::Imported
+        }
+    })
+}
+
+fn use_driver_surfaces(node: &Path) {
+    let mut nodes = DRIVER_SURFACE_NODES.lock().unwrap_or_else(|p| p.into_inner());
+    if !nodes.iter().any(|n| n == node) {
+        nodes.push(node.to_owned());
+    }
+}
+
+/// The surface frame memory is decoded through (see [`SurfaceMode`]).
+#[derive(Clone)]
+enum Owner {
+    Driver(Rc<Surface<()>>),
+    Imported(Rc<Surface<VaImport>>),
+}
+
+impl Owner {
+    fn id(&self) -> libva::VASurfaceID {
+        match self {
+            Self::Driver(surface) => surface.id(),
+            Self::Imported(surface) => surface.id(),
+        }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Driver(surface) => surface.size(),
+            Self::Imported(surface) => surface.size(),
+        }
+    }
+}
+
+type Cause<'a> = &'a (dyn std::error::Error + 'static);
+
+/// What went wrong in `error`, outermost first, each cause once: cros-codecs
+/// wraps its errors again on the way out (a `DecodeError` in an
+/// `anyhow::Error` in a `DecodeError`), and their transparent `source()`
+/// skips the wrapped error, so the libva status is only found by looking
+/// inside each wrapper.
+fn decode_causes<'a>(error: &'a DecodeError, out: &mut Vec<Cause<'a>>) {
+    match error {
+        DecodeError::DecoderError(inner) | DecodeError::BackendError(StatelessBackendError::Other(inner)) => {
+            push_causes(inner.chain(), out);
+        }
+        _ => out.push(error),
+    }
+}
+
+fn push_causes<'a>(chain: impl Iterator<Item = Cause<'a>>, out: &mut Vec<Cause<'a>>) {
+    for cause in chain {
+        if let Some(error) = cause.downcast_ref::<DecodeError>() {
+            decode_causes(error, out);
+        } else if let Some(StatelessBackendError::Other(inner)) = cause.downcast_ref::<StatelessBackendError>() {
+            push_causes(inner.chain(), out);
+        } else if !out.iter().any(|seen| std::ptr::addr_eq(*seen, cause)) {
+            out.push(cause);
+        }
+    }
+}
+
+/// `error` as one message, and whether a libva call failed.
+fn describe(error: &DecodeError) -> (String, bool) {
+    let mut causes = Vec::new();
+    decode_causes(error, &mut causes);
+    let why = causes.iter().map(ToString::to_string).collect::<Vec<_>>().join(": ");
+    (why, causes.iter().any(|cause| cause.is::<VaError>()))
 }
 
 /// How often one access unit may stop for decoder events (a format change,
@@ -143,10 +250,11 @@ struct FrameMemory {
     planes: Vec<PlaneLayout>,
     /// The surface's size (the coded size).
     coded: Resolution,
+    mode: SurfaceMode,
 }
 
 impl FrameMemory {
-    fn export(surface: &Surface<()>, generation: u64) -> Result<Self, String> {
+    fn export(surface: &Surface<()>, generation: u64, mode: SurfaceMode) -> Result<Self, String> {
         // One NV12 layer first; the NVIDIA VA-API driver refuses that and
         // only exports one layer per plane.
         let desc = match surface.export_prime() {
@@ -174,26 +282,38 @@ impl FrameMemory {
                 width: desc.width,
                 height: desc.height,
             },
+            mode,
         })
     }
 
-    /// The VA surface cros-codecs decodes into: imported the first time, the
-    /// same surface after that. The NVIDIA VA-API driver's releases (through
-    /// 0.0.15) give each new surface one of the decoder's 32 picture slots
-    /// and never hand it back, so a surface imported anew for every picture
-    /// failed every decode after about 31 pictures
-    /// (`VA_STATUS_ERROR_MAX_NUM_EXCEEDED`).
+    /// The VA surface cros-codecs decodes into: the driver's own surface
+    /// (registered when it was allocated), or with imported memory a surface
+    /// imported the first time and the same one after that. The NVIDIA
+    /// VA-API driver's releases (through 0.0.15) give each new surface one of
+    /// the decoder's 32 picture slots and never hand it back, so a surface
+    /// imported anew for every picture failed every decode after about 31
+    /// pictures (`VA_STATUS_ERROR_MAX_NUM_EXCEEDED`).
     fn shared_surface(self: &Arc<Self>, display: &Rc<Display>) -> Result<Surface<VaImport>, String> {
-        let owner = IMPORTED.with(|imported| -> Result<_, String> {
-            if let Some(owner) = imported.borrow().get(&self.buffer_id) {
+        let owner = DECODE_SURFACES.with(|surfaces| -> Result<_, String> {
+            if let Some(owner) = surfaces.borrow().get(&self.buffer_id) {
                 return Ok(owner.clone());
             }
-            let owner = Rc::new(self.import(display)?);
-            imported.borrow_mut().insert(self.buffer_id, owner.clone());
+            if self.mode == SurfaceMode::Driver {
+                return Err("frame memory without its driver surface".into());
+            }
+            let owner = Owner::Imported(Rc::new(self.import(display)?));
+            surfaces.borrow_mut().insert(self.buffer_id, owner.clone());
             Ok(owner)
         })?;
         let (width, height) = owner.size();
         let id = owner.id();
+        // A driver that cannot decode into imported memory: every libva
+        // call on the picture fails.
+        #[cfg(test)]
+        let id = match owner {
+            Owner::Imported(_) if tests::FAIL_IMPORTED_DECODES.get() => libva::VA_INVALID_SURFACE,
+            _ => id,
+        };
         let descriptor = VaImport {
             fds: Vec::new(),
             memory: self.clone(),
@@ -279,7 +399,7 @@ struct VaImport {
     memory: Arc<FrameMemory>,
     /// For a handle on a shared surface (see [`FrameMemory::shared_surface`]),
     /// the surface that owns it, kept alive while the handle is in use.
-    shared: Option<Rc<Surface<VaImport>>>,
+    shared: Option<Owner>,
 }
 
 impl ExternalBufferDescriptor for VaImport {
@@ -461,11 +581,44 @@ impl Capabilities {
         if codecs.is_empty() {
             return Err(format!("{vendor}: no supported hardware profiles"));
         }
-        Self::check_surface(&display, &vendor, 64, 64)?;
+        Self::check_node_surface(&display, &vendor, node, 64, 64)?;
         Ok(Self { vendor, codecs })
     }
 
-    fn check_surface(display: &Rc<Display>, vendor: &str, width: u32, height: u32) -> Result<(), String> {
+    /// [`Self::check_surface`] in the node's mode. When imported memory fails
+    /// there and the driver's own surfaces pass, the node switches to those.
+    fn check_node_surface(
+        display: &Rc<Display>,
+        vendor: &str,
+        node: &Path,
+        width: u32,
+        height: u32,
+    ) -> Result<SurfaceMode, String> {
+        let mode = surface_mode(node);
+        match Self::check_surface(display, vendor, width, height, mode) {
+            Err(imported) if mode == SurfaceMode::Imported && forced_surface_mode().is_none() => {
+                Self::check_surface(display, vendor, width, height, SurfaceMode::Driver)
+                    .map_err(|_| imported.clone())?;
+                info!(
+                    "VA-API on {}: {imported}; decoding into the driver's own surfaces",
+                    node.display()
+                );
+                use_driver_surfaces(node);
+                Ok(SurfaceMode::Driver)
+            }
+            result => result.map(|()| mode),
+        }
+    }
+
+    /// Whether a surface of this size exports as DMA-BUFs, and with imported
+    /// memory, whether those import back.
+    fn check_surface(
+        display: &Rc<Display>,
+        vendor: &str,
+        width: u32,
+        height: u32,
+        mode: SurfaceMode,
+    ) -> Result<(), String> {
         let surfaces = display
             .create_surfaces::<()>(
                 libva::VA_RT_FORMAT_YUV420,
@@ -476,8 +629,10 @@ impl Capabilities {
                 vec![()],
             )
             .map_err(|e| format!("{vendor}: creating a surface: {e}"))?;
-        let memory = Arc::new(FrameMemory::export(&surfaces[0], 0).map_err(|e| format!("{vendor}: {e}"))?);
-        memory.import(display).map_err(|e| format!("{vendor}: {e}"))?;
+        let memory = Arc::new(FrameMemory::export(&surfaces[0], 0, mode).map_err(|e| format!("{vendor}: {e}"))?);
+        if mode == SurfaceMode::Imported {
+            memory.import(display).map_err(|e| format!("{vendor}: {e}"))?;
+        }
         Ok(())
     }
 }
@@ -540,15 +695,52 @@ enum Event {
     FormatChanged,
 }
 
+/// Why an access unit was not decoded.
+enum FeedError {
+    /// A libva call failed.
+    Va(String),
+    Other(String),
+}
+
+impl From<FeedError> for String {
+    fn from(error: FeedError) -> Self {
+        match error {
+            FeedError::Va(why) | FeedError::Other(why) => why,
+        }
+    }
+}
+
+impl From<String> for FeedError {
+    fn from(why: String) -> Self {
+        Self::Other(why)
+    }
+}
+
+impl From<DecodeError> for FeedError {
+    fn from(error: DecodeError) -> Self {
+        // With every cause: cros-codecs puts its context ("while syncing
+        // picture") in front of the libva status.
+        match describe(&error) {
+            (why, true) => Self::Va(why),
+            (why, false) => Self::Other(why),
+        }
+    }
+}
+
 /// Everything that holds libva objects; lives on the decoder thread.
 struct Session {
     thread: ThreadId,
+    node: PathBuf,
+    kind: VideoCodec,
+    mode: SurfaceMode,
+    /// A picture came out of this session.
+    decoded: bool,
     display: Rc<Display>,
     codec: Codec,
     pool: Arc<FramePool>,
     /// The allocation the pool's memory was exported from; kept while the
     /// memory is in use.
-    surfaces: Vec<Surface<()>>,
+    surfaces: Vec<Rc<Surface<()>>>,
     generation: u64,
     /// Coded size and frame count of the current allocation.
     allocation: Option<(Resolution, usize)>,
@@ -567,15 +759,19 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        forget_imported_surfaces();
+        forget_decode_surfaces();
     }
 }
 
 impl Session {
     fn open(node: &Path, codec: VideoCodec) -> Result<Self, String> {
+        Self::open_in(node, codec, surface_mode(node))
+    }
+
+    fn open_in(node: &Path, kind: VideoCodec, mode: SurfaceMode) -> Result<Self, String> {
         let display = Display::open_drm_display(node).map_err(|e| e.to_string())?;
         let blocking = BlockingMode::Blocking;
-        let codec = match codec {
+        let codec = match kind {
             VideoCodec::H264 => {
                 let mut decoder = StatelessDecoder::<H264, VaapiBackend<VaFrame>>::new_vaapi(display.clone(), blocking)
                     .map_err(|e| e.to_string())?;
@@ -596,6 +792,10 @@ impl Session {
         };
         Ok(Self {
             thread: std::thread::current().id(),
+            node: node.to_owned(),
+            kind,
+            mode,
+            decoded: false,
             display,
             codec,
             pool: Arc::default(),
@@ -610,8 +810,29 @@ impl Session {
         })
     }
 
-    /// Feeds one access unit; returns the newest picture it completed.
+    /// Feeds one access unit; returns the newest picture it completed. When
+    /// a libva call fails before any picture came out of imported memory,
+    /// the node switches to the driver's own surfaces (see [`SurfaceMode`])
+    /// and the access unit goes to a new session in that mode.
     fn feed(&mut self, timestamp: u64, data: &[u8]) -> Result<Option<Output>, String> {
+        match self.feed_unit(timestamp, data) {
+            Err(FeedError::Va(why))
+                if self.mode == SurfaceMode::Imported && !self.decoded && forced_surface_mode().is_none() =>
+            {
+                warn!(
+                    "VA-API on {}: decoding into imported memory failed ({why}); \
+                     decoding into the driver's own surfaces",
+                    self.node.display()
+                );
+                use_driver_surfaces(&self.node);
+                *self = Self::open_in(&self.node, self.kind, SurfaceMode::Driver)?;
+                Ok(self.feed_unit(timestamp, data)?)
+            }
+            result => Ok(result?),
+        }
+    }
+
+    fn feed_unit(&mut self, timestamp: u64, data: &[u8]) -> Result<Option<Output>, FeedError> {
         let mut rest = data;
         let mut waits = 0;
         while !rest.is_empty() {
@@ -624,15 +845,17 @@ impl Session {
                 Err(DecodeError::CheckEvents) => {
                     waits += 1;
                     if waits > MAX_EVENT_WAITS {
-                        return Err("the decoder keeps waiting for events".into());
+                        return Err(FeedError::Other("the decoder keeps waiting for events".into()));
                     }
                     self.drain_events()?;
                 }
                 Err(DecodeError::NotEnoughOutputBuffers(_)) => {
                     self.drain_events()?;
-                    return Err("no free output frame (all are held as references or for display)".into());
+                    return Err(FeedError::Other(
+                        "no free output frame (all are held as references or for display)".into(),
+                    ));
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(e.into()),
             }
         }
         let ended = match &mut self.codec {
@@ -640,7 +863,7 @@ impl Session {
             Codec::H265(d) => d.end_access_unit(),
             Codec::Av1(_) => Ok(()),
         };
-        ended.map_err(|e| e.to_string())?;
+        ended?;
         self.drain_events()?;
         // Older pictures still in the queue (none in low-delay mode) are
         // superseded by the newest.
@@ -662,7 +885,10 @@ impl Session {
             }));
             match event {
                 None => return Ok(()),
-                Some(Event::Frame(output)) => self.ready.push(output),
+                Some(Event::Frame(output)) => {
+                    self.decoded = true;
+                    self.ready.push(output);
+                }
                 Some(Event::FormatChanged) => self.allocate()?,
             }
         }
@@ -691,15 +917,31 @@ impl Session {
                 vec![(); count],
             )
             .map_err(|e| format!("allocating {count} {}x{} surfaces: {e}", coded.width, coded.height))?;
+        let surfaces: Vec<_> = surfaces.into_iter().map(Rc::new).collect();
         self.generation += 1;
-        forget_imported_surfaces();
+        forget_decode_surfaces();
         let pool = Arc::new(FramePool::default());
         for surface in &surfaces {
-            pool.put(Arc::new(FrameMemory::export(surface, self.generation)?));
+            let memory = Arc::new(FrameMemory::export(surface, self.generation, self.mode)?);
+            if self.mode == SurfaceMode::Driver {
+                DECODE_SURFACES.with(|surfaces| {
+                    surfaces
+                        .borrow_mut()
+                        .insert(memory.buffer_id, Owner::Driver(surface.clone()))
+                });
+            }
+            pool.put(memory);
         }
         info!(
-            "VA-API: {count} frames of {}x{} ({}x{} shown)",
-            coded.width, coded.height, self.visible.width, self.visible.height
+            "VA-API: {count} frames of {}x{} ({}x{} shown{})",
+            coded.width,
+            coded.height,
+            self.visible.width,
+            self.visible.height,
+            match self.mode {
+                SurfaceMode::Imported => "",
+                SurfaceMode::Driver => ", decoded in the driver's own surfaces",
+            }
         );
         // Frames of the previous allocation still on screen keep their own
         // memory; they just don't come back to the new pool.
@@ -712,7 +954,7 @@ impl Session {
     /// Drops pending output and references; decoding resumes at the next
     /// keyframe.
     fn flush(&mut self) -> Result<(), String> {
-        with_decoder!(&mut self.codec, d => d.flush()).map_err(|e| e.to_string())?;
+        with_decoder!(&mut self.codec, d => d.flush()).map_err(|e| describe(&e).0)?;
         self.drain_events()?;
         self.ready.clear();
         Ok(())
@@ -738,9 +980,10 @@ impl Session {
                 *self.nv12.insert(format)
             }
         };
-        // The surface the picture was decoded into, not the one its memory was
-        // exported from: that one never had a decoding context, and NVIDIA's
-        // driver refuses to read it ("invalid VAContextID").
+        // The surface the picture was decoded into. With imported memory that
+        // is not the one the memory was exported from, which never had a
+        // decoding context: NVIDIA's driver refuses to read that one
+        // ("invalid VAContextID").
         let handle = output.handle.borrow();
         let surface = handle.surface();
         let visible = (frame.visible.width, frame.visible.height);
@@ -1026,7 +1269,9 @@ impl FrameDecoder for VaapiDecoder {
         // alone do not guarantee that the requested size can be imported.
         catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
             let mut trial = Session::open(&self.node, format.codec)?;
-            Capabilities::check_surface(&trial.display, &self.vendor, width, height)?;
+            // Before the first allocation, so the trial decodes in the mode
+            // this size works in.
+            trial.mode = Capabilities::check_node_surface(&trial.display, &self.vendor, &self.node, width, height)?;
             if format.codec != VideoCodec::H264 {
                 let sample = crate::benchmark::reference_access_units(format.codec, width, height)?[0];
                 trial.feed(1, sample)?.ok_or("no output from VA-API reference frame")?;
@@ -1279,6 +1524,160 @@ mod tests {
         for codec in caps.codecs {
             let session = Session::open(&node, codec).expect("opening decoder before first sequence");
             assert!(with_decoder!(&session.codec, d => d.stream_info().is_none()));
+        }
+    }
+
+    thread_local! {
+        /// See [`FrameMemory::shared_surface`].
+        pub(super) static FAIL_IMPORTED_DECODES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn only_libva_failures_switch_surfaces() {
+        let parse = FeedError::from(DecodeError::ParseFrameError("bad slice".into()));
+        assert!(matches!(parse, FeedError::Other(_)));
+        let other = FeedError::from(DecodeError::DecoderError(
+            std::io::Error::other("invalid stream").into(),
+        ));
+        assert!(matches!(other, FeedError::Other(why) if why == "invalid stream"));
+    }
+
+    #[test]
+    fn rewrapped_errors_read_once_with_their_context() {
+        use anyhow::Context;
+        // How a failed vaSyncSurface leaves cros-codecs' H.264 decoder.
+        let synced: Result<(), _> = Err(std::io::Error::other("operation failed"));
+        let inner = DecodeError::DecoderError(synced.context("while syncing picture").unwrap_err());
+        let outer = DecodeError::DecoderError(anyhow::Error::from(inner));
+        assert_eq!(outer.to_string(), "while syncing picture");
+        assert_eq!(
+            describe(&outer),
+            ("while syncing picture: operation failed".to_owned(), false)
+        );
+    }
+
+    fn va_node() -> (PathBuf, Capabilities) {
+        render_nodes(None)
+            .into_iter()
+            .find_map(|node| Capabilities::query(&node).ok().map(|caps| (node, caps)))
+            .expect("no usable VA-API render node")
+    }
+
+    /// Another name for `node`, so a test's switch to the driver's surfaces
+    /// (remembered by node path) never reaches tests running beside it.
+    fn private_name(node: &Path) -> PathBuf {
+        Path::new("/dev/../dev/dri").join(node.file_name().unwrap())
+    }
+
+    fn checksum(session: &mut Session, output: &Output) -> u64 {
+        let (width, height) = (
+            output.frame.visible.width as usize,
+            output.frame.visible.height as usize,
+        );
+        session
+            .read_back(output, |y, y_stride, uv, uv_stride| {
+                let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+                let rows = (0..height).map(|r| &y[r * y_stride..][..width]);
+                let uv_rows = (0..height.div_ceil(2)).map(|r| &uv[r * uv_stride..][..width.div_ceil(2) * 2]);
+                for byte in rows.chain(uv_rows).flatten() {
+                    hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+                }
+                hash
+            })
+            .unwrap()
+    }
+
+    fn inodes(memory: &FrameMemory) -> Vec<u64> {
+        use std::os::unix::fs::MetadataExt;
+        memory
+            .objects
+            .iter()
+            .map(|(fd, _, _)| std::fs::File::from(fd.try_clone().unwrap()).metadata().unwrap().ino())
+            .collect()
+    }
+
+    // Run explicitly on a Linux machine with a VA-API-capable render node.
+    #[test]
+    #[ignore = "requires a VA-API render node"]
+    fn driver_surfaces_decode_what_imported_memory_does() {
+        let (node, caps) = va_node();
+        for codec in caps.codecs {
+            let clip = crate::benchmark::reference_access_units(codec, 1280, 720).unwrap();
+            let mut pictures = Vec::new();
+            for mode in [SurfaceMode::Imported, SurfaceMode::Driver] {
+                let mut session = Session::open_in(&node, codec, mode).unwrap();
+                let mut sums = Vec::new();
+                for (i, unit) in clip.iter().enumerate() {
+                    let output = session
+                        .feed(i as u64, unit)
+                        .unwrap_or_else(|e| panic!("{codec:?} {mode:?} unit {i}: {e}"));
+                    let Some(output) = output else { continue };
+                    sums.push(checksum(&mut session, &output));
+                    if mode == SurfaceMode::Driver {
+                        // The renderer is handed the DMA-BUFs exported at
+                        // allocation: the driver must still decode into them.
+                        let owner = DECODE_SURFACES.with(|s| s.borrow().get(&output.frame.memory.buffer_id).cloned());
+                        let Some(Owner::Driver(surface)) = owner else {
+                            panic!("{codec:?}: picture without its driver surface");
+                        };
+                        assert_eq!(output.handle.borrow().surface().id(), surface.id());
+                        let again = FrameMemory::export(&surface, 0, mode).unwrap();
+                        assert_eq!(inodes(&again), inodes(&output.frame.memory), "{codec:?}: memory moved");
+                    }
+                }
+                assert!(
+                    sums.len() >= clip.len() / 2,
+                    "{codec:?} {mode:?}: {} pictures",
+                    sums.len()
+                );
+                assert_eq!(session.mode, mode);
+                pictures.push(sums);
+            }
+            assert_eq!(pictures[0], pictures[1], "{codec:?}");
+            println!("{codec:?}: {} pictures match", pictures[1].len());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a VA-API render node"]
+    fn switches_to_driver_surfaces_when_imported_memory_fails() {
+        let (node, caps) = va_node();
+        let node = private_name(&node);
+        for codec in caps.codecs {
+            FAIL_IMPORTED_DECODES.set(true);
+            let mut session = Session::open_in(&node, codec, SurfaceMode::Imported).unwrap();
+            let clip = crate::benchmark::reference_access_units(codec, 1280, 720).unwrap();
+            // The first picture fails in imported memory and comes out of
+            // the driver's surfaces, from the same call.
+            let first = session.feed(0, clip[0]).unwrap_or_else(|e| panic!("{codec:?}: {e}"));
+            assert!(first.is_some(), "{codec:?}: no first picture");
+            assert_eq!(session.mode, SurfaceMode::Driver);
+            assert_eq!(surface_mode(&node), SurfaceMode::Driver);
+            drop(first);
+            for (i, unit) in clip.iter().enumerate().skip(1) {
+                session
+                    .feed(i as u64, unit)
+                    .unwrap_or_else(|e| panic!("{codec:?} unit {i}: {e}"));
+            }
+            FAIL_IMPORTED_DECODES.set(false);
+            DRIVER_SURFACE_NODES.lock().unwrap().retain(|n| *n != node);
+
+            // Once a picture came out of imported memory, a failure is the
+            // stream's: no switch.
+            let mut session = Session::open_in(&node, codec, SurfaceMode::Imported).unwrap();
+            assert!(session.feed(0, clip[0]).unwrap().is_some());
+            FAIL_IMPORTED_DECODES.set(true);
+            let mut failure = None;
+            for (i, unit) in clip.iter().enumerate().skip(1) {
+                if let Err(e) = session.feed(i as u64, unit) {
+                    failure.get_or_insert(e);
+                }
+            }
+            FAIL_IMPORTED_DECODES.set(false);
+            let failure = failure.unwrap_or_else(|| panic!("{codec:?}: no failure injected"));
+            println!("{codec:?} after a picture: {failure}");
+            assert_eq!(session.mode, SurfaceMode::Imported);
+            assert_eq!(surface_mode(&node), SurfaceMode::Imported);
         }
     }
 }
