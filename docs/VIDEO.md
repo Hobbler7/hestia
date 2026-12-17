@@ -104,8 +104,9 @@ and OpenH264 decodes.
   names it; DMA-BUFs import only within one GPU), then every
   `/dev/dri/renderD*`. A device must decode one of H.264, HEVC or AV1 and
   let a surface be exported as a DMA-BUF and imported back, which decoding
-  into shared memory needs (the NVIDIA driver exports one layer per plane
-  and its pictures are always copied out, see `copies_only`). The formats
+  into shared memory needs, or at least exported (see **Memory**; the
+  NVIDIA driver exports one layer per plane and its pictures are always
+  copied out, see `copies_only`). The formats
   offered to the host are the codecs the device decodes, plus OpenH264's
   H.264 when the device has none.
 * **Negotiation**: during the RTSP handshake each candidate format is
@@ -119,6 +120,14 @@ and OpenH264 decodes.
   those DMA-BUFs back, so every picture is in memory the window can sample.
   A frame goes back to the pool when the decoder no longer needs it as a
   reference and the window has let it go.
+  Some drivers cannot decode into imported memory: with the Intel iHD
+  driver 26.3.5 every picture of every codec failed in `vaSyncSurface`. So
+  when a libva call fails before the first picture has come out, or an
+  import is refused, the device switches to decoding into the driver's own
+  surfaces, the ones the DMA-BUFs were exported from, and the access unit
+  is decoded again at once; the device stays in that mode for the rest of
+  the process, so the benchmark's discovery carries over to the stream.
+  `HESTIA_VAAPI_SURFACES=driver` or `=imported` fixes the mode instead.
 * **Latency**: upstream cros-codecs finishes a picture only when the next
   one starts and outputs it only when its DPB needs the room (one to
   sixteen frames late for a game stream). The vendored copy has a

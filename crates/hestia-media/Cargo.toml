@@ -34,6 +34,10 @@ alsa = { version = "0.10", optional = true }
 cros-codecs = { workspace = true, optional = true }
 hestia-ffmpeg-sys = { path = "../hestia-ffmpeg-sys", optional = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# To build cros-codecs' errors in tests (it already depends on anyhow).
+anyhow = "1.0.75"
+
 [target.'cfg(target_os = "android")'.dependencies]
 # AMediaCodec + AImageReader (hardware video, Opus) and AAudio (playback).
 libc = "0.2"
