@@ -1128,17 +1128,22 @@ public final class HestiaHelper {
             if (imm == null) {
                 return;
             }
-            KeyboardView view = keyboardView(activity);
             if (visible) {
+                KeyboardView view = keyboardView(activity);
                 view.setFocusable(true);
                 view.setFocusableInTouchMode(true);
                 view.requestFocus();
                 imm.restartInput(view);
                 imm.showSoftInput(view, 0);
-            } else {
-                imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
-                view.clearFocus();
-                view.setFocusable(false);
+            } else if (sKeyboardView != null && sKeyboardView.getContext() == activity
+                    && sKeyboardView.getWindowToken() != null) {
+                // Only tear down a keyboard that was actually built: creating the
+                // text-editor view just to hide it would park a text-input surface
+                // in the window, which the TV's remote service reacts to with its
+                // "use the keyboard on your mobile device" prompt.
+                imm.hideSoftInputFromWindow(sKeyboardView.getWindowToken(), 0);
+                sKeyboardView.clearFocus();
+                sKeyboardView.setFocusable(false);
             }
         });
     }
