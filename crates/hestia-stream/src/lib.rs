@@ -104,6 +104,10 @@ pub struct StreamConfig {
     /// Experimental: keep decoding delta frames after a lost frame while
     /// the keyframe is on its way (artifacts) instead of freezing.
     pub show_video_through_loss: bool,
+    /// Ask the host to publish cursor state so the app can draw the host
+    /// cursor locally (cursor mode). Hosts that do not know the capability
+    /// ignore it and keep burning the cursor into video.
+    pub cursor_mode: bool,
 }
 
 impl StreamConfig {
@@ -160,6 +164,18 @@ pub enum StreamEvent {
         hz: u16,
     },
     HdrMode(bool),
+    /// The host published its cursor's position and visibility (cursor mode).
+    /// `x`, `y` are pixels of the captured output; `width`, `height` are that
+    /// output's dimensions, so listeners can normalize the position against
+    /// the frame they show.
+    CursorState {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        visible: bool,
+        position_valid: bool,
+    },
     /// A received HEVC picture contains registered HDR10+ dynamic metadata.
     Hdr10PlusMetadata,
     DolbyVisionMetadata,

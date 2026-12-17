@@ -252,6 +252,7 @@ pub fn settings_form(s: &StreamSettings, native: Option<(u32, u32, u32)>) -> Set
         show_video_through_loss: s.show_video_through_loss,
         strict_gpu_only: s.strict_gpu_only,
         vulkan_decode: s.vulkan_decode,
+        draw_host_cursor: s.draw_host_cursor,
         orientation: index(
             hestia_core::StreamOrientation::ALL
                 .iter()
@@ -341,6 +342,7 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
         show_video_through_loss: form.show_video_through_loss,
         strict_gpu_only: form.strict_gpu_only,
         vulkan_decode: form.vulkan_decode,
+        draw_host_cursor: form.draw_host_cursor,
         orientation: hestia_core::StreamOrientation::ALL
             [pick(form.orientation, hestia_core::StreamOrientation::ALL.len())],
         ..base.clone()

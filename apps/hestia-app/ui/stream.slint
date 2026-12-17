@@ -210,6 +210,17 @@ export component StreamView inherits Rectangle {
     // 0 fit, 1 fill (crop), 2 stretch.
     in property <int> video-scale: 0;
     callback cycle-scale();
+    // Cursor mode: the host-cursor overlay's visibility and its position
+    // normalized (0..1) against the captured output. The overlay is placed
+    // against the video rectangle, so it tracks the picture through resizes,
+    // zoom and pan.
+    in property <bool> cursor-visible: false;
+    in property <float> cursor-nx: 0;
+    in property <float> cursor-ny: 0;
+    // The overlay arrow: displayed size (logical px) and where the tip sits
+    // in the 48px source canvas (the tip is at pixel (4, 4)).
+    private property <length> cursor-size: 24px;
+    private property <float> cursor-hotspot: 4.0 / 48.0;
     // The on-screen keyboard (Android) is up; the shortcut row shows.
     in-out property <bool> keyboard-open: false;
     // Always show the menu button (otherwise Back / Escape open the menu).
@@ -428,6 +439,18 @@ export component StreamView inherits Rectangle {
                 source: root.frame;
                 image-fit: fill;
             }
+        }
+
+        // Cursor mode: the host's cursor, drawn locally from the state
+        // messages the host publishes. Placed against the video rectangle so
+        // it tracks the picture through resizes, zoom and pan; the arrow's
+        // tip (its hotspot) lands on the host's cursor position.
+        if root.cursor-visible: Image {
+            width: root.cursor-size;
+            height: root.cursor-size;
+            x: video.x + root.cursor-nx * video.width - root.cursor-size * root.cursor-hotspot;
+            y: video.y + root.cursor-ny * video.height - root.cursor-size * root.cursor-hotspot;
+            source: @image-url("../artwork/cursor-arrow.png");
         }
 
         // The whole view takes input: in trackpad mode the black bars are

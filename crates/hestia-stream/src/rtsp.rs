@@ -323,6 +323,9 @@ pub struct HandshakeConfig {
     pub audio_channel_mask: u32,
     pub microphone: bool,
     pub streaming_remotely: bool,
+    /// Ask the host to publish cursor state (cursor mode); see
+    /// [`crate::StreamConfig::cursor_mode`].
+    pub cursor_mode: bool,
 }
 
 /// What the handshake negotiated; everything the UDP/ENet streams need.
@@ -854,6 +857,7 @@ pub(crate) fn handshake_with_decoder(
         host_address: remote.ip().to_string(),
         video_port: negotiated.video_port,
         refresh_rate_x100: cfg.fps * 100,
+        cursor_mode: cfg.cursor_mode,
         encoder_csc_mode: if video_format.codec == crate::sink::VideoCodec::PyroWave {
             2
         } else {
@@ -991,6 +995,7 @@ mod tests {
             audio_channel_mask: 3,
             microphone: false,
             streaming_remotely: false,
+            cursor_mode: false,
         }
     }
 

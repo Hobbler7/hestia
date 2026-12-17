@@ -299,6 +299,8 @@ pub struct AnnounceParams {
     pub refresh_rate_x100: u32,
     /// `(colorSpace << 1) | colorRange`; 0 = Rec. 601 limited range.
     pub encoder_csc_mode: u32,
+    /// Ask the host to publish cursor state (cursor mode).
+    pub cursor_mode: bool,
 }
 
 const HEVC_DOLBY_VISION_ATTRIBUTE: &str = "a=x-hermes-video[0].dolbyVision81:1";
@@ -396,6 +398,9 @@ pub fn build_announce(p: &AnnounceParams) -> String {
         }
     }
     a("x-nv-video[0].dynamicRangeMode", u8::from(p.format.ten_bit).to_string());
+    if p.cursor_mode {
+        a("x-hermes-video[0].cursorMode", "1".into());
+    }
     if p.format.ten_bit && !p.format.yuv444 {
         match p.format.codec {
             VideoCodec::Hevc if p.hevc_dolby_vision => a("x-hermes-video[0].dolbyVision81", "1".into()),
@@ -629,9 +634,14 @@ a=fmtp:97 surround-params=88001234567\n";
             video_port: 47998,
             refresh_rate_x100: 6000,
             encoder_csc_mode: 0,
+            cursor_mode: false,
         };
         let sdp = build_announce(&p);
         assert!(!sdp.contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        let mut cursor = p.clone();
+        cursor.cursor_mode = true;
+        assert!(build_announce(&cursor).contains("a=x-hermes-video[0].cursorMode:1"));
+        assert!(!sdp.contains("a=x-hermes-video[0].cursorMode:1"));
         let mut hdr10plus = p.clone();
         hdr10plus.hdr10plus = true;
         assert!(!build_announce(&hdr10plus).contains(HEVC_HDR10PLUS_ATTRIBUTE));

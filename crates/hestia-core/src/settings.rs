@@ -409,6 +409,12 @@ pub struct StreamSettings {
     /// VA-API. The way to keep pictures on NVIDIA GPUs, whose VA-API driver
     /// copies every one through CPU memory.
     pub vulkan_decode: bool,
+    /// Draw the host's cursor as a local overlay positioned from the cursor
+    /// state messages the host publishes, instead of the cursor burned into
+    /// the video. The overlay tracks the host pointer at control-channel
+    /// latency instead of video-pipeline latency. Hosts without cursor mode
+    /// never publish state, so the overlay simply stays hidden there.
+    pub draw_host_cursor: bool,
     /// Touch mode; unset in settings saved before it existed, which only
     /// had `touch_trackpad` (see [`StreamSettings::touch`]).
     pub touch_mode: Option<TouchMode>,
@@ -468,6 +474,7 @@ impl Default for StreamSettings {
             show_video_through_loss: false,
             strict_gpu_only: false,
             vulkan_decode: false,
+            draw_host_cursor: true,
             touch_mode: None,
             onscreen_controller: false,
             controller_model: None,
@@ -548,6 +555,7 @@ impl StreamSettings {
                 if self.vulkan_decode { "on" } else { "off" },
             );
         }
+        r.field("Settings", "host cursor", if self.draw_host_cursor { "on" } else { "off" });
         let on = if self.gpu_video { "on" } else { "off" };
         if cfg!(target_os = "android") {
             r.field("Settings", "zero-copy video", on);

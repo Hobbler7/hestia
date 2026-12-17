@@ -40,6 +40,9 @@ pub const PT_TERMINATION: u16 = 0x0109;
 pub const PT_HDR_MODE: u16 = 0x010e;
 pub const PT_RUMBLE_TRIGGERS: u16 = 0x5500;
 pub const PT_SET_MOTION: u16 = 0x5501;
+/// Host cursor state (cursor mode): position and visibility of the host's
+/// cursor, published by the host's cursor watcher.
+pub const PT_CURSOR_STATE: u16 = 0x5506;
 pub const PT_LOSS_STATS: u16 = 0x0201;
 const PT_FRAME_FEC_STATUS: u16 = 0x5502;
 const PT_ENCRYPTED: u16 = 0x0001;
@@ -87,6 +90,19 @@ pub enum ControlEvent {
     /// trip in microseconds (chain-audit P8 instrumentation).
     InputRtt {
         rtt_us: u64,
+    },
+    /// The host published its cursor's position and visibility (cursor mode).
+    /// `x`, `y` are pixels of the captured output; `width`, `height` are that
+    /// output's dimensions, so the app can normalize the position against the
+    /// very frame it shows. `position_valid` false means the position fields
+    /// carry no meaning (the cursor is off-screen or unpositioned).
+    CursorState {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        visible: bool,
+        position_valid: bool,
     },
     /// The ENet connection dropped without a termination message.
     ConnectionLost,
@@ -481,6 +497,21 @@ pub fn parse_host_message(ptype: u16, payload: &[u8]) -> Option<ControlEvent> {
             let now_us = echo_epoch().elapsed().as_micros() as u64;
             Some(ControlEvent::InputRtt {
                 rtt_us: now_us.saturating_sub(sent_us),
+            })
+        }
+        PT_CURSOR_STATE => {
+            // x i32, y i32, width u32, height u32, visible u8, position_valid
+            // u8 — padding-free, mirroring the host's control_cursor_state_t.
+            if payload.len() < 18 {
+                return None;
+            }
+            Some(ControlEvent::CursorState {
+                x: i32::from_le_bytes(payload[0..4].try_into().unwrap()),
+                y: i32::from_le_bytes(payload[4..8].try_into().unwrap()),
+                width: u32::from_le_bytes(payload[8..12].try_into().unwrap()),
+                height: u32::from_le_bytes(payload[12..16].try_into().unwrap()),
+                visible: payload[16] != 0,
+                position_valid: payload[17] != 0,
             })
         }
         _ => None,

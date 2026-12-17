@@ -196,6 +196,7 @@ pub struct SettingsForm {
     pub show_video_through_loss: bool,
     pub strict_gpu_only: bool,
     pub vulkan_decode: bool,
+    pub draw_host_cursor: bool,
     pub orientation: i32,
 }
 
@@ -314,6 +315,10 @@ pub trait View {
     fn set_stream_stats(&self, text: String);
     fn set_stream_stats_position(&self, position: i32);
     fn set_stream_status(&self, text: String);
+    /// Cursor mode: the host-cursor overlay's visibility and position. `nx`,
+    /// `ny` are normalized (0..1) against the captured output, so the view can
+    /// place the overlay against the frame it shows at any size.
+    fn set_stream_cursor(&self, _visible: bool, _nx: f32, _ny: f32) {}
     /// The stream's picture is on the direct video surface behind the
     /// window: the stream view leaves its area clear.
     fn set_stream_direct_video(&self, _on: bool) {}

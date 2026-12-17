@@ -270,6 +270,11 @@ export component AppWindow inherits Window {
     }
     in property <string> stream-stats;
     in property <int> stream-stats-position;
+    // Cursor mode: the host-cursor overlay's visibility and normalized
+    // position (0..1 against the captured output).
+    in property <bool> cursor-visible;
+    in property <float> cursor-nx;
+    in property <float> cursor-ny;
     in property <string> stream-status;
     in-out property <bool> stream-show-stats: true;
     in property <bool> stream-fullscreen;
@@ -353,6 +358,7 @@ export component AppWindow inherits Window {
     in-out property <bool> cfg-show-video-through-loss: false;
     in-out property <bool> cfg-strict-gpu-only: false;
     in-out property <bool> cfg-vulkan-decode: false;
+    in-out property <bool> cfg-draw-host-cursor: true;
     callback settings-save-profile(string) -> bool;
     callback settings-load-profile(int);
     callback settings-delete-profile(int);
@@ -757,6 +763,9 @@ export component AppWindow inherits Window {
             subtitle: root.host-name;
             show-stats: root.stream-show-stats;
             stats-position: root.stream-stats-position;
+            cursor-visible: root.cursor-visible;
+            cursor-nx: root.cursor-nx;
+            cursor-ny: root.cursor-ny;
             fullscreen: root.stream-fullscreen;
             touch-mode: root.stream-touch-mode;
             menu-open <=> root.stream-menu-open;
@@ -997,6 +1006,7 @@ export component AppWindow inherits Window {
             show-video-through-loss <=> root.cfg-show-video-through-loss;
             strict-gpu-only <=> root.cfg-strict-gpu-only;
             vulkan-decode <=> root.cfg-vulkan-decode;
+            draw-host-cursor <=> root.cfg-draw-host-cursor;
             android: root.is-android;
             keyboard-overlap: root.keyboard-overlap;
             physical-keyboard: root.cfg-physical-keyboard;

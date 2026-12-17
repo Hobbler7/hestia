@@ -71,6 +71,7 @@ impl StreamSession {
             audio_channel_mask: config.audio_channel_mask,
             microphone: config.microphone,
             streaming_remotely: config.streaming_remotely,
+            cursor_mode: config.cursor_mode,
         };
         let negotiated = rtsp::handshake_with_decoder(&offer, |format, dolby| {
             video_sink.prepare_format(format, config.width, config.height, config.fps, dolby)
@@ -303,6 +304,24 @@ impl StreamSession {
                                 input_rtt_us = rtt_us;
                                 (None, false)
                             }
+                            Ok(SessionFeedback::Control(ControlEvent::CursorState {
+                                x,
+                                y,
+                                width,
+                                height,
+                                visible,
+                                position_valid,
+                            })) => {
+                                listener.on_event(StreamEvent::CursorState {
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                    visible,
+                                    position_valid,
+                                });
+                                (None, false)
+                            }
                             Ok(SessionFeedback::Control(ControlEvent::TriggerRumble { .. }))
                             | Err(RecvTimeoutError::Timeout) => (None, false),
                             Ok(SessionFeedback::Stop) | Err(RecvTimeoutError::Disconnected) => return,
@@ -493,6 +512,7 @@ mod tests {
             remote_input_key_id: 7,
             streaming_remotely: false,
             show_video_through_loss: false,
+            cursor_mode: false,
         }
     }
 
