@@ -351,7 +351,7 @@ pub struct StreamSettings {
     /// Show the on-screen controller over the stream.
     pub onscreen_controller: bool,
     pub orientation: StreamOrientation,
-    /// Local keyboard commands. Never sent to a host profile.
+    /// Local keyboard and controller commands. Never sent to a host profile.
     pub shortcuts: crate::shortcuts::Shortcuts,
 }
 

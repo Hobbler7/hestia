@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use hestia_core::diagnosis::{self, Bottleneck, SpikeHistory};
 use hestia_core::report::StatsSample;
 use hestia_core::shortcuts::{ShortcutAction, Shortcuts};
-use hestia_core::stream::input::Modifiers;
+use hestia_core::stream::input::{GamepadState, Modifiers};
 use hestia_core::stream::{InputEvent, SessionListener, StreamEvent, StreamStats};
 use hestia_core::{HostSnapshot, LaunchedSession, ManagedStream, StreamHost};
 use hestia_core::{StatsLayout, TouchMode, VideoRange};
@@ -19,6 +19,7 @@ use log::{info, warn};
 use super::launch::{Launch, LaunchAudio, LaunchStatus};
 use super::report::{self, SharedReport};
 use super::{Controller, Shared, spawn};
+use crate::gamepad::{MAX_CONTROLLERS, ShortcutState};
 use crate::input::{PointerPhase, RawPointer};
 use crate::presentation::{Presentation, UiPresenter};
 use crate::stream_input::{self, GestureAction, Held, ImeEvent, Picture, StreamInput, VideoRect};
@@ -62,6 +63,7 @@ pub(super) struct ActiveStream {
     /// Type printable ASCII from the on-screen keyboard as key taps.
     ascii_as_keys: bool,
     input: StreamInput,
+    pad_shortcuts: [ShortcutState; MAX_CONTROLLERS],
     report: SharedReport,
     decode: Arc<DecodeStats>,
     present: Arc<Presentation>,
@@ -918,6 +920,7 @@ impl Controller {
             host_id,
             ascii_as_keys: listener.ascii_as_keys,
             input,
+            pad_shortcuts: Default::default(),
             report: session_report,
             decode,
             present,
@@ -1797,10 +1800,18 @@ impl Controller {
         }
     }
 
-    /// A game controller's new state, for the host.
-    pub(super) fn stream_gamepad(&self, state: hestia_core::stream::input::GamepadState) {
-        if let Some(active) = self.active_stream().as_ref() {
+    /// Take local commands out of the controller state before forwarding it.
+    pub(super) fn stream_gamepad(self: &Shared, mut state: GamepadState) {
+        let action = {
+            let mut guard = self.active_stream();
+            let Some(active) = guard.as_mut() else { return };
+            let pad = &mut active.pad_shortcuts[usize::from(state.index)];
+            let action = pad.route(&mut state, active.out.shortcuts.gamepad, active.input.focused);
             active.out.send(&InputEvent::Gamepad(state));
+            action
+        };
+        if let Some(action) = action {
+            self.run_shortcut(action);
         }
     }
 

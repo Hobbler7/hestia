@@ -489,6 +489,16 @@ impl View for SlintView<'_> {
         self.0.set_cfg_shortcut_stats(stats.into());
         self.0.set_cfg_shortcut_capture(capture.into());
     }
+    fn set_gamepad_shortcut_labels(&self, labels: [String; 3]) {
+        self.0.set_cfg_gamepad_shortcuts(strings(labels.into()));
+    }
+    fn finish_gamepad_recording(&self, which: i32) -> bool {
+        if self.screen() != Screen::Settings || self.0.get_gamepad_recording() != which {
+            return false;
+        }
+        self.0.set_gamepad_recording(-1);
+        true
+    }
     fn show_settings(&self, form: SettingsForm) {
         let w = self.0;
         w.set_cfg_resolution_options(strings(form.resolution_options));
@@ -733,6 +743,10 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     ui.on_settings_preset_changed(move |index| c.apply_preset(index));
     let c = controller.clone();
     ui.on_settings_update_shortcut(move |which, text| c.update_shortcut(which, text.to_string()));
+    let c = controller.clone();
+    ui.on_settings_record_gamepad(move |which| c.record_gamepad_shortcut(which));
+    let c = controller.clone();
+    ui.on_settings_clear_gamepad(move |which| c.clear_gamepad_shortcut(which));
     let c = controller.clone();
     ui.on_stream_cycle_scale(move || c.cycle_video_scale());
 }

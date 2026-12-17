@@ -1483,6 +1483,14 @@ export component SettingsPage inherits Page {
     in-out property <string> shortcut-stats;
     in-out property <string> shortcut-capture;
     callback update-shortcut(int, string);
+    in property <[string]> gamepad-shortcuts;
+    in-out property <int> gamepad-recording: -1;
+    in property <bool> mouse-capture-available;
+    callback clear-gamepad(int);
+    private property <[string]> gamepad-actions: root.mouse-capture-available
+        ? ["Disconnect", "Toggle statistics", "Toggle mouse capture"]
+        : ["Disconnect", "Toggle statistics"];
+    private property <int> gamepad-row: 49;
     in property <bool> touch-controls;
     // The PyroWave decoder renders planar frames, including on Android.
     property <bool> mediacodec: root.android && root.hardware-decoding && root.codec != 4;
@@ -1549,7 +1557,7 @@ export component SettingsPage inherits Page {
     // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28),
     // Strict GPU-only (48), Vulkan Video decoding (49, desktop), 9…14,
     // Vulkan Video (47), Host audio (16), Media encryption (44), Optimize (17), 18,
-    // saved profiles (100…), keyboard shortcuts (25…27), Report (20),
+    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts (49…51), Report (20),
     // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33) once unlocked.
     property <int> nav: -1;
     focus-first => {
@@ -1571,8 +1579,13 @@ export component SettingsPage inherits Page {
         }
     }
     property <int> profile-count: root.profile-names.length;
-    // The shortcut rows, shown with a physical keyboard only.
-    property <int> shortcut-count: root.physical-keyboard ? 3 : 0;
+    changed gamepad-recording => {
+        if (root.gamepad-recording < 0 && root.nav == -1) {
+            home-scope.focus();
+        }
+    }
+    property <int> keyboard-count: root.physical-keyboard ? 3 : 0;
+    property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length;
     property <int> debug-count: root.debug-options ? 3 : 0;
     changed debug-options => {
         if (!root.debug-options && root.nav >= 29 && root.nav <= 33) {
@@ -1595,12 +1608,13 @@ export component SettingsPage inherits Page {
         }
     }
     pure function at(i: int) -> bool {
-        return root.sheet < 0 && root.bitrate-editor < 0 && !root.managing-themes && root.nav == i;
+        return root.sheet < 0 && root.gamepad-recording < 0 && root.bitrate-editor < 0 && !root.managing-themes && root.nav == i;
     }
     // Step handles the platform-specific rows and the video-through-loss switch.
     pure function pos(i: int) -> int {
         return i < 19 ? i
             : i >= 100 ? 19 + (i - 100)
+            : i >= root.gamepad-row ? 19 + root.profile-count + root.keyboard-count + (i - root.gamepad-row)
             : i >= 31 ? 23 + root.profile-count + root.shortcut-count + (i - 31)
             : i >= 25 ? 19 + root.profile-count + (i - 25)
             : 19 + root.profile-count + root.shortcut-count + (i - 20);
@@ -1608,7 +1622,8 @@ export component SettingsPage inherits Page {
     pure function index-at(p: int) -> int {
         return p < 19 ? p
             : p < 19 + root.profile-count ? 100 + (p - 19)
-            : p < 19 + root.profile-count + root.shortcut-count ? 25 + (p - 19 - root.profile-count)
+            : p < 19 + root.profile-count + root.keyboard-count ? 25 + (p - 19 - root.profile-count)
+            : p < 19 + root.profile-count + root.shortcut-count ? root.gamepad-row + (p - 19 - root.profile-count - root.keyboard-count)
             : p < 23 + root.profile-count + root.shortcut-count ? 20 + (p - 19 - root.profile-count - root.shortcut-count)
             : 31 + (p - 23 - root.profile-count - root.shortcut-count);
     }
@@ -2368,6 +2383,25 @@ export component SettingsPage inherits Page {
                     }
 
                     Group {
+                        title: "Controller shortcuts";
+                        for action[i] in root.gamepad-actions: ActionRow {
+                            label: action;
+                            hint: root.gamepad-shortcuts[i] == "" ? "Off" : root.gamepad-shortcuts[i];
+                            value: root.gamepad-shortcuts[i] == "" ? "Set" : "Edit";
+                            want-focus: root.at(root.gamepad-row + i);
+                            nav(k) => { return root.move(root.gamepad-row + i, k); }
+                            entered => { root.nav = root.gamepad-row + i; }
+                            clicked => {
+                                if (root.gamepad-shortcuts[i] == "") {
+                                    root.gamepad-recording = i;
+                                } else {
+                                    root.sheet = root.gamepad-row + i;
+                                }
+                            }
+                        }
+                    }
+
+                    Group {
                         title: "Diagnostics";
                         SwitchRow {
                             label: "Report after each stream";
@@ -2562,7 +2596,34 @@ export component SettingsPage inherits Page {
         }
     }
 
-    if root.sheet >= 0: OptionSheet {
+    if root.gamepad-recording >= 0: OptionSheet {
+        width: 100%;
+        height: 100%;
+        title: root.gamepad-actions[root.gamepad-recording];
+        description: "Hold two or more controller buttons together, then release to save. Press B alone to cancel.";
+        options: ["Cancel"];
+        current: -1;
+        picked(i) => { root.gamepad-recording = -1; }
+        dismissed => { root.gamepad-recording = -1; }
+    }
+    if root.sheet >= root.gamepad-row: OptionSheet {
+        width: 100%;
+        height: 100%;
+        title: root.gamepad-actions[root.sheet - root.gamepad-row];
+        options: ["Record new combination", "Disable shortcut"];
+        current: -1;
+        picked(i) => {
+            let which = root.sheet - root.gamepad-row;
+            root.sheet = -1;
+            if (i == 0) {
+                root.gamepad-recording = which;
+            } else {
+                root.clear-gamepad(which);
+            }
+        }
+        dismissed => { root.sheet = -1; }
+    }
+    if root.sheet >= 0 && root.sheet < root.gamepad-row: OptionSheet {
         width: 100%;
         height: 100%;
         title: root.sheet == root.theme-row ? "Theme" : root.sheet == root.launch-row ? "Loading screen animation"

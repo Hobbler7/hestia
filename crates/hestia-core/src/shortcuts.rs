@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::stream::input::{Modifiers, vk};
+use crate::stream::input::{Modifiers, buttons, vk};
 
 /// The function keys a shortcut can use, F1 to F24.
 const FUNCTION_KEYS: std::ops::RangeInclusive<u16> = vk::F1..=vk::F1 + 23;
@@ -127,12 +127,92 @@ impl ShortcutBinding {
     }
 }
 
+/// GameStream button masks. Zero leaves the action unbound. Triggers
+/// travel as axes, so their two high bits are local to the shortcut editor.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GamepadShortcuts {
+    disconnect: u32,
+    stats: u32,
+    mouse_capture: u32,
+}
+
+impl GamepadShortcuts {
+    pub const LT: u32 = 1 << 30;
+    pub const RT: u32 = 1 << 31;
+
+    fn get(self, action: ShortcutAction) -> u32 {
+        match action {
+            ShortcutAction::Disconnect => self.disconnect,
+            ShortcutAction::Stats => self.stats,
+            ShortcutAction::MouseCapture => self.mouse_capture,
+        }
+    }
+
+    pub fn label(self, action: ShortcutAction) -> String {
+        let mask = self.get(action);
+        [
+            (buttons::BACK, "Back"),
+            (buttons::PLAY, "Start"),
+            (buttons::SPECIAL, "Guide"),
+            (buttons::LB, "LB"),
+            (buttons::RB, "RB"),
+            (Self::LT, "LT"),
+            (Self::RT, "RT"),
+            (buttons::LS_CLICK, "L3"),
+            (buttons::RS_CLICK, "R3"),
+            (buttons::UP, "Up"),
+            (buttons::DOWN, "Down"),
+            (buttons::LEFT, "Left"),
+            (buttons::RIGHT, "Right"),
+            (buttons::A, "A"),
+            (buttons::B, "B"),
+            (buttons::X, "X"),
+            (buttons::Y, "Y"),
+            (buttons::MISC, "Misc"),
+        ]
+        .into_iter()
+        .filter_map(|(bit, name)| (mask & bit != 0).then_some(name))
+        .collect::<Vec<_>>()
+        .join("+")
+    }
+
+    pub fn action(self, mask: u32) -> Option<ShortcutAction> {
+        if mask.count_ones() < 2 {
+            return None;
+        }
+        ShortcutAction::ALL.into_iter().find(|&action| self.get(action) == mask)
+    }
+
+    pub fn assign(&mut self, action: ShortcutAction, mask: u32) -> Result<(), &'static str> {
+        if mask != 0 {
+            if mask.count_ones() < 2 {
+                return Err("hold at least two controller buttons together");
+            }
+            // A shorter combination could fire while pressing a longer one.
+            for other in ShortcutAction::ALL {
+                let used = self.get(other);
+                if other != action && used != 0 && (used & mask == used || used & mask == mask) {
+                    return Err("that combination overlaps another controller shortcut");
+                }
+            }
+        }
+        match action {
+            ShortcutAction::Disconnect => self.disconnect = mask,
+            ShortcutAction::Stats => self.stats = mask,
+            ShortcutAction::MouseCapture => self.mouse_capture = mask,
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Shortcuts {
     pub disconnect: ShortcutBinding,
     pub stats: ShortcutBinding,
     pub mouse_capture: ShortcutBinding,
+    pub gamepad: GamepadShortcuts,
 }
 
 impl Default for Shortcuts {
@@ -141,6 +221,7 @@ impl Default for Shortcuts {
             disconnect: ShortcutBinding::default_for(u16::from(b'Q')),
             stats: ShortcutBinding::default_for(u16::from(b'S')),
             mouse_capture: ShortcutBinding::default_for(u16::from(b'Z')),
+            gamepad: GamepadShortcuts::default(),
         }
     }
 }
@@ -187,6 +268,36 @@ impl Shortcuts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gamepad_shortcuts_are_optional_and_independent_of_keyboard_bindings() {
+        use ShortcutAction::*;
+        let mut keys: Shortcuts =
+            serde_json::from_str(r#"{"stats":{"key":120,"ctrl":false,"alt":false,"shift":false,"meta":false}}"#)
+                .unwrap();
+        assert_eq!(keys.gamepad, GamepadShortcuts::default());
+        assert_eq!(keys.gamepad.action(0), None);
+        let combo = buttons::BACK | buttons::X;
+        assert!(keys.gamepad.assign(Disconnect, buttons::X).is_err());
+        keys.gamepad.assign(Stats, combo).unwrap();
+        assert_eq!(keys.gamepad.label(Stats), "Back+X");
+        assert_eq!(keys.gamepad.action(combo), Some(Stats));
+        assert_eq!(keys.gamepad.action(combo | buttons::A), None);
+        assert!(keys.gamepad.assign(Disconnect, combo).is_err());
+        assert!(keys.gamepad.assign(Disconnect, combo | buttons::A).is_err());
+        keys.gamepad.assign(Disconnect, buttons::BACK | buttons::Y).unwrap();
+        keys.gamepad
+            .assign(MouseCapture, GamepadShortcuts::LT | buttons::X)
+            .unwrap();
+        assert_eq!(keys.stats.label(), "F9");
+        assert_eq!(
+            serde_json::from_str::<Shortcuts>(&serde_json::to_string(&keys).unwrap()).unwrap(),
+            keys
+        );
+        keys.gamepad.assign(Stats, 0).unwrap();
+        assert_eq!(keys.gamepad.action(combo), None);
+        assert!(keys.gamepad.label(Stats).is_empty());
+    }
 
     #[test]
     fn parses_and_formats_shortcuts() {

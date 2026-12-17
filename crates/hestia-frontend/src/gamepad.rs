@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+use hestia_core::shortcuts::{GamepadShortcuts, ShortcutAction};
 use hestia_core::stream::input::{GamepadState, buttons};
 
 /// Most controllers GameStream addresses.
@@ -13,6 +14,99 @@ pub const MAX_CONTROLLERS: usize = 4;
 
 /// Device id used for the on-screen controller's slot.
 pub const ON_SCREEN: i32 = i32::MIN;
+
+/// Trigger hysteresis keeps small axis changes from repeating a command.
+fn shortcut_buttons(state: GamepadState, previous: u32) -> u32 {
+    let mut held = state.buttons;
+    for (bit, value) in [
+        (GamepadShortcuts::LT, state.left_trigger),
+        (GamepadShortcuts::RT, state.right_trigger),
+    ] {
+        let threshold = if previous & bit == 0 { 160 } else { 96 };
+        if value >= threshold {
+            held |= bit;
+        }
+    }
+    held
+}
+
+/// Tracks one controller while recording. Remember the largest simultaneous
+/// combination, then wait for neutral so releases cannot navigate Settings.
+#[derive(Default)]
+pub(crate) struct Recording {
+    index: Option<u8>,
+    previous: u32,
+    combination: u32,
+}
+
+impl Recording {
+    pub fn update(&mut self, state: GamepadState) -> Option<u32> {
+        if self.index.is_some_and(|index| index != state.index) {
+            return None;
+        }
+        if state.active_mask & (1 << state.index) == 0 {
+            *self = Self::default();
+            return None;
+        }
+        self.previous = shortcut_buttons(state, self.previous);
+        if self.previous == 0 {
+            return (self.combination != 0).then_some(self.combination);
+        }
+        self.index = Some(state.index);
+        if self.previous.count_ones() > self.combination.count_ones() {
+            self.combination = self.previous;
+        }
+        None
+    }
+}
+
+/// Per controller, per stream. A combination fires only on a new press.
+/// Release buttons already forwarded to the host when the chord completes,
+/// and keep them released there until they are physically released.
+#[derive(Default)]
+pub(crate) struct ShortcutState {
+    previous: u32,
+    consumed: u32,
+}
+
+impl ShortcutState {
+    pub fn route(
+        &mut self,
+        state: &mut GamepadState,
+        bindings: GamepadShortcuts,
+        focused: bool,
+    ) -> Option<ShortcutAction> {
+        let held = shortcut_buttons(*state, self.previous);
+        let pressed = held & !self.previous;
+        self.previous = held;
+        // A releasing trigger still has travel below its digital threshold.
+        // Keep that tail local until the trigger returns to rest.
+        let mut down = held;
+        if state.left_trigger > 8 {
+            down |= GamepadShortcuts::LT;
+        }
+        if state.right_trigger > 8 {
+            down |= GamepadShortcuts::RT;
+        }
+        self.consumed &= down;
+        let action = if focused && pressed != 0 {
+            bindings.action(held)
+        } else {
+            None
+        };
+        if action.is_some() {
+            self.consumed |= held;
+        }
+        state.buttons &= !self.consumed;
+        if self.consumed & GamepadShortcuts::LT != 0 {
+            state.left_trigger = 0;
+        }
+        if self.consumed & GamepadShortcuts::RT != 0 {
+            state.right_trigger = 0;
+        }
+        action
+    }
+}
 
 /// Stick travel ignored around the centre (a worn stick rests off-centre).
 const DEADZONE: f32 = 0.07;
@@ -261,6 +355,78 @@ impl Controllers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_requires_simultaneous_buttons_on_one_connected_pad() {
+        let mut rec = Recording::default();
+        let mut pads = Controllers::new();
+        assert_eq!(rec.update(pads.key(1, 96, true).unwrap()), None);
+        assert_eq!(rec.update(pads.key(2, 97, true).unwrap()), None);
+        assert_eq!(rec.update(pads.remove(1).unwrap()), None);
+        assert_eq!(rec.update(pads.key(2, 97, false).unwrap()), None);
+        assert_eq!(rec.update(pads.key(2, 109, true).unwrap()), None);
+        assert_eq!(rec.update(pads.key(2, 104, true).unwrap()), None);
+        assert_eq!(rec.update(pads.key(2, 109, false).unwrap()), None);
+        assert_eq!(
+            rec.update(pads.key(2, 104, false).unwrap()),
+            Some(buttons::BACK | GamepadShortcuts::LT)
+        );
+    }
+
+    #[test]
+    fn shortcuts_fire_on_press_and_filter_only_the_consumed_buttons() {
+        let mut shortcuts = GamepadShortcuts::default();
+        let combo = buttons::BACK | buttons::Y;
+        shortcuts.assign(ShortcutAction::Stats, combo).unwrap();
+        let mut pad = ShortcutState::default();
+        let mut route = |buttons, focused| {
+            let mut state = GamepadState {
+                buttons,
+                left_trigger: 42,
+                right_stick: (1, 2),
+                ..Default::default()
+            };
+            let action = pad.route(&mut state, shortcuts, focused);
+            assert_eq!((state.left_trigger, state.right_stick), (42, (1, 2)));
+            (action, state.buttons)
+        };
+        assert_eq!(route(buttons::BACK, true), (None, buttons::BACK));
+        assert_eq!(route(combo, true), (Some(ShortcutAction::Stats), 0));
+        assert_eq!(route(combo, true), (None, 0));
+        assert_eq!(route(combo | buttons::X, true), (None, buttons::X));
+        assert_eq!(route(combo, true), (None, 0));
+        assert_eq!(route(buttons::Y, true), (None, 0));
+        assert_eq!(route(0, true), (None, 0));
+        assert_eq!(route(combo, false), (None, combo));
+        assert_eq!(route(combo, true), (None, combo));
+        assert_eq!(route(0, true), (None, 0));
+        assert_eq!(route(combo, true), (Some(ShortcutAction::Stats), 0));
+    }
+
+    #[test]
+    fn trigger_noise_does_not_repeat_shortcuts() {
+        let mut shortcuts = GamepadShortcuts::default();
+        shortcuts
+            .assign(ShortcutAction::MouseCapture, buttons::Y | GamepadShortcuts::RT)
+            .unwrap();
+        let mut pad = ShortcutState::default();
+        for (value, expected) in [
+            (200, true),
+            (150, false),
+            (170, false),
+            (70, false),
+            (0, false),
+            (255, true),
+        ] {
+            let mut state = GamepadState {
+                buttons: buttons::Y,
+                right_trigger: value,
+                ..Default::default()
+            };
+            assert_eq!(pad.route(&mut state, shortcuts, true).is_some(), expected);
+            assert_eq!((state.buttons, state.right_trigger), (0, 0));
+        }
+    }
 
     #[test]
     fn sources() {

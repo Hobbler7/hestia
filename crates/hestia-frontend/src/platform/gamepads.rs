@@ -10,7 +10,15 @@ mod controllers {
 
     use hestia_core::stream::input::GamepadState;
 
-    use crate::gamepad::Controllers;
+    use crate::gamepad::{Controllers, Recording};
+
+    // Settings has its own slots so a recording never joins the next stream.
+    pub(super) struct Recorder {
+        pub pads: Controllers,
+        pub recording: Recording,
+        pub done: Option<Box<dyn FnOnce(u32) + Send>>,
+    }
+    pub(super) static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
 
     pub(super) static ACTIVE: AtomicBool = AtomicBool::new(false);
     pub(super) static STATE: Mutex<Controllers> = Mutex::new(Controllers::new());
@@ -32,12 +40,32 @@ mod controllers {
         if active() {
             // Queue this update before another device can reuse the slot.
             send(change(&mut controllers));
+            return;
+        }
+        drop(controllers);
+        let mut slot = RECORDER.lock().unwrap();
+        let Some(recorder) = slot.as_mut() else { return };
+        if let Some(state) = change(&mut recorder.pads)
+            && let Some(mask) = recorder.recording.update(state)
+            && let Some(done) = recorder.done.take()
+        {
+            drop(slot);
+            done(mask);
         }
     }
 
     pub(super) fn active() -> bool {
         ACTIVE.load(Ordering::Relaxed)
     }
+}
+
+/// Intercept gamepad input outside a stream only while the dialog is open.
+pub(crate) fn record_gamepad(done: Option<Box<dyn FnOnce(u32) + Send>>) {
+    *controllers::RECORDER.lock().unwrap() = done.map(|done| controllers::Recorder {
+        pads: Default::default(),
+        recording: Default::default(),
+        done: Some(done),
+    });
 }
 
 /// Where controller state goes (the controller sends it to the stream).
@@ -148,7 +176,7 @@ pub(super) fn streaming() -> bool {
     controllers::active()
 }
 
-/// Game controller buttons and sticks while a stream runs; true when taken.
+/// Controller input while streaming or recording a shortcut. True when taken.
 /// Part of [`super::android_input_hook`].
 #[cfg(target_os = "android")]
 pub(super) fn android_gamepad_event(event: &android_activity::input::InputEvent<'_>) -> bool {
@@ -156,7 +184,7 @@ pub(super) fn android_gamepad_event(event: &android_activity::input::InputEvent<
 
     use crate::gamepad::{self, Axes};
 
-    if !controllers::active() {
+    if !controllers::active() && controllers::RECORDER.lock().unwrap().is_none() {
         return false;
     }
     match event {
@@ -204,4 +232,24 @@ pub(super) fn android_gamepad_event(event: &android_activity::input::InputEvent<
         }
         _ => false,
     }
+}
+
+#[test]
+fn recording_is_one_shot_and_keeps_the_stream_slots_free() {
+    use hestia_core::stream::input::buttons;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    record_gamepad(Some(Box::new(move |mask| tx.send(mask).unwrap())));
+    let update = |buttons| gamepad_state(12, buttons, (0, 0), (0, 0), (0, 0));
+    let combo = buttons::LB | buttons::RB;
+    update(buttons::LB);
+    update(combo);
+    update(buttons::RB);
+    assert!(rx.try_recv().is_err());
+    update(0);
+    update(combo);
+    update(0);
+    record_gamepad(None);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [combo]);
+    assert_eq!(controllers::state().device_of(0), None);
 }
