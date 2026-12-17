@@ -26,6 +26,7 @@ use crate::presentation::GpuWindow;
 use crate::ui::{Art, Screen, UiHandle, View};
 use crate::{platform, view};
 
+mod artwork;
 mod clipboard;
 mod debug;
 mod hdr_check;
@@ -41,6 +42,7 @@ struct State {
     snapshots: HashMap<String, HostSnapshot>,
     checking: HashSet<String>,
     current_host: Option<String>,
+    apps_generation: u64,
     editing_host: Option<String>,
     apps: Vec<AppInfo>,
     /// Host being paired and a generation counter that invalidates results
@@ -64,11 +66,42 @@ struct State {
     shared_band_acknowledged: bool,
 }
 
+impl State {
+    fn shows_apps(&self, generation: u64, host: &str) -> bool {
+        self.apps_generation == generation && self.current_host.as_deref() == Some(host)
+    }
+}
+
+#[cfg(test)]
+mod apps_view_tests {
+    use super::State;
+
+    #[test]
+    fn reopening_a_host_invalidates_previous_artwork() {
+        let mut state = State {
+            current_host: Some("host".into()),
+            apps_generation: 1,
+            ..State::default()
+        };
+        assert!(state.shows_apps(1, "host"));
+
+        state.current_host = None;
+        assert!(!state.shows_apps(1, "host"));
+
+        state.current_host = Some("host".into());
+        state.apps_generation += 1;
+        assert!(!state.shows_apps(1, "host"));
+        assert!(state.shows_apps(2, "host"));
+        assert!(!state.shows_apps(2, "other-host"));
+    }
+}
+
 pub struct Controller {
     /// The UI shell's side of the port.
     handle: Arc<dyn UiHandle>,
     core: OnceLock<Arc<HestiaClient>>,
     state: Mutex<State>,
+    artwork_workers: artwork::Workers,
     stream: Mutex<Option<streaming::ActiveStream>>,
     stream_generation: AtomicU64,
     /// Each worker holds its sender until it has finished writing its report.
@@ -110,6 +143,7 @@ impl Controller {
             handle,
             core: OnceLock::new(),
             state: Mutex::new(State::default()),
+            artwork_workers: artwork::Workers::default(),
             stream: Mutex::new(None),
             stream_generation: AtomicU64::new(0),
             #[cfg(not(target_os = "android"))]
@@ -792,15 +826,36 @@ impl Controller {
     // Apps
     // ------------------------------------------------------------------
 
+    /// Applies a background result only to the app grid that requested it.
+    fn ui_for_apps(
+        self: &Shared,
+        generation: u64,
+        host: &Arc<str>,
+        apply: impl FnOnce(&Shared, &dyn View) + Send + 'static,
+    ) {
+        let c = self.clone();
+        let host = host.clone();
+        self.ui(move |ui| {
+            if c.state().shows_apps(generation, &host) {
+                apply(&c, ui);
+            }
+        });
+    }
+
     fn show_apps(self: &Shared, snapshot: HostSnapshot) {
-        let id = snapshot.record.id.clone();
-        self.state().current_host = Some(id.clone());
+        let id: Arc<str> = Arc::from(snapshot.record.id.as_str());
+        let generation = {
+            let mut state = self.state();
+            state.current_host = Some(snapshot.record.id.clone());
+            state.apps_generation += 1;
+            state.apps_generation
+        };
         let name = snapshot.record.display_name().to_owned();
         let detail = view::host_detail(&snapshot);
         let chips = view::host_chips(&snapshot);
         let running = snapshot.info.as_ref().is_some_and(|i| i.is_busy());
         let hermes = snapshot.capabilities.is_some();
-        self.ui(move |ui| {
+        self.ui_for_apps(generation, &id, move |_, ui| {
             ui.set_host_hermes(hermes);
             ui.set_host_name(name);
             ui.set_host_detail(detail);
@@ -819,34 +874,43 @@ impl Controller {
             let apps = match core.apps(&id) {
                 Ok(apps) => apps,
                 Err(e) => {
-                    c.ui(|ui| ui.set_apps_loading(false));
-                    c.toast(format!("Could not load apps: {e}"));
+                    c.ui_for_apps(generation, &id, move |c, ui| {
+                        ui.set_apps_loading(false);
+                        c.toast(format!("Could not load apps: {e}"));
+                    });
                     return;
                 }
             };
-            c.state().apps = apps.clone();
-            let cards: Vec<_> = apps.iter().map(|a| view::app_card(a, running_app)).collect();
-            c.ui(move |ui| {
+            {
+                let mut state = c.state();
+                if !state.shows_apps(generation, &id) {
+                    return;
+                }
+                state.apps.clone_from(&apps);
+            }
+            let cards = apps.iter().map(|app| view::app_card(app, running_app)).collect();
+            c.ui_for_apps(generation, &id, move |_, ui| {
                 ui.set_apps(cards);
                 ui.set_apps_loading(false);
             });
 
-            for (index, app) in apps.iter().enumerate() {
-                if c.state().current_host.as_deref() != Some(id.as_str()) {
-                    return; // user left the page
+            let is_current = || c.state().shows_apps(generation, &id);
+            c.artwork_workers.for_each(apps.len(), is_current, |index| {
+                let app_id = apps[index].id;
+                let Ok(bytes) = core.box_art(&id, app_id) else { return };
+                if !is_current() {
+                    return;
                 }
-                let Ok(bytes) = core.box_art(&id, app.id) else { continue };
                 let Some((raw, w, h)) = view::decode_art(&bytes) else {
-                    continue;
+                    return;
                 };
-                let app_id = app.id as i32;
                 let art = Art {
                     rgba: raw.into(),
                     width: w,
                     height: h,
                 };
-                c.ui(move |ui| ui.set_app_art(index, app_id, art));
-            }
+                c.ui_for_apps(generation, &id, move |_, ui| ui.set_app_art(index, app_id as i32, art));
+            });
         });
     }
 
