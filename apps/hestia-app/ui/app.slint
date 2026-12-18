@@ -359,7 +359,9 @@ export component AppWindow inherits Window {
     callback debug-hide();
     callback debug-verbose-log-toggled(bool);
     callback debug-copy-info();
+    // The offline tester opens from Home or Settings → Controllers.
     in property <bool> desktop-gamepads;
+    private property <bool> tester-available: root.is-android || root.desktop-gamepads;
     in-out property <bool> controller-tester;
     callback controller-tester-toggle(bool);
     in-out property <bool> tuning-controller;
@@ -573,6 +575,9 @@ export component AppWindow inherits Window {
         }
 
         if root.screen == 0: HostsPage {
+            visible: !root.controller-tester;
+            tester-available: root.tester-available;
+            testing-controller <=> root.controller-tester;
             width: 100%;
             height: 100%;
             refocus: root.nav-refocus;
@@ -969,7 +974,7 @@ export component AppWindow inherits Window {
             debug-hide => {
                 root.debug-hide();
             }
-            tester-available: root.is-android || root.desktop-gamepads;
+            tester-available: root.tester-available;
             testing-controller <=> root.controller-tester;
             open-deadzones => {
                 root.deadzones-only = true;
@@ -1001,7 +1006,7 @@ export component AppWindow inherits Window {
 
         if Theme.frost-effects && root.effects-motion: FrostGlints { }
 
-        if root.screen == 3 && root.controller-tester: ControllerTester {
+        if (root.screen == 0 || root.screen == 3) && root.controller-tester: ControllerTester {
             width: 100%;
             height: 100%;
             android: root.is-android;

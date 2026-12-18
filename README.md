@@ -208,6 +208,29 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   switch between saved profiles and **Host defaults**. Hardware decoding,
   touch and orientation apply across hosts on this device.
 
+### Controller tester
+
+- On Linux, Android and Android TV, select **Controller tester** on the home
+  screen (the gamepad icon on small screens) or go to **Settings → Controllers
+  → Controller tester**. You can test a gamepad offline before adding a host.
+  The 2D preview follows the active controller and shows the GameStream
+  mapping alongside the last Linux evdev key or
+  Android key and scan code. For example, pressing Cross on a DualShock
+  should light up Cross and show A in the button list. Navigate with a
+  mouse, keyboard, touchscreen or TV remote while testing. **Report** shows
+  raw axes, key history and device details. Before leaving the tester,
+  copy the report, share it on Android or save it on Linux. Saving opens
+  the reports folder.
+- Open **Settings → Controllers → Controller deadzones** or choose
+  **Deadzones** in the controller tester. Rest the sticks and release the
+  triggers. Each row shows input → output. Raise its
+  cutoff just until the output stays at zero. Each stick uses a radial
+  deadzone and each trigger has its own linear cutoff (0–90%). The remaining
+  travel still reaches full output. **Save** applies these settings to all
+  physical controllers on this device. The on-screen controller is unaffected.
+  **Back** discards edits. **Reset** restores the defaults in the preview
+  (7% for Android sticks, 0% elsewhere). Choose **Save** to keep them.
+
 ### Diagnostics
 
 - **Live diagnosis**: every second the client works out whether the network,
@@ -230,24 +253,6 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   keeps every library's Debug lines in the app log and
   reports (verbose log), and shows this device's details, display and
   decoders, copied with a tap. It stays until hidden again.
-- On Linux, Android and Android TV, open **Settings → Controllers → Controller
-  deadzones** or choose **Deadzones** in the controller tester. Rest the
-  sticks and release the triggers. Each row shows input → output. Raise its
-  cutoff just until the output stays at zero. Each stick uses a radial
-  deadzone and each trigger has its own linear cutoff (0–90%). The remaining
-  travel still reaches full output. **Save** applies these settings to all
-  physical controllers on this device. The on-screen controller is unaffected.
-  **Back** discards edits. **Reset** restores the defaults in the preview
-  (7% for Android sticks, 0% elsewhere). Choose **Save** to keep them.
-- On Linux, Android and Android TV, open **Settings → Debug → Controller tester**
-  to test a gamepad offline. The 2D preview follows the active controller
-  and shows the GameStream mapping alongside the last Linux evdev key or
-  Android key and scan code. For example, pressing Cross on a DualShock
-  should light up Cross and show A in the button list. Navigate with a
-  mouse, keyboard, touchscreen or TV remote while testing. **Report** shows
-  raw axes, key history and device details. Before leaving the tester,
-  copy the report, share it on Android or save it on Linux. Saving opens
-  the reports folder.
 
 ### Platforms and UI
 

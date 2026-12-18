@@ -231,7 +231,7 @@ pub(super) fn android_gamepad_event(event: &android_activity::input::InputEvent<
     }
 }
 
-/// Shared sampling: the debug tester must inspect exactly the same axes as streaming.
+/// Shared sampling: the controller tester must inspect exactly the same axes as streaming.
 #[cfg(target_os = "android")]
 pub(super) fn android_axes(motion: &android_activity::input::MotionEvent<'_>) -> crate::gamepad::Axes {
     use crate::gamepad::Axes;

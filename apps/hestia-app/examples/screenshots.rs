@@ -329,6 +329,7 @@ fn main() {
     // (name, logical width, height, scale): a 412dp phone and a desktop window.
     for (form, lw, lh, scale) in [("phone", 412u32, 915u32, 2.0f32), ("desktop", 1180, 760, 1.0)] {
         ui.set_is_android(form == "phone");
+        ui.set_desktop_gamepads(form == "desktop");
         ui.set_has_touch_input(form == "phone");
         ui.set_stream_soft_keyboard(form == "phone");
         ui.set_stream_pointer_capture_available(form == "desktop");

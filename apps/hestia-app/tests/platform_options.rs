@@ -707,3 +707,54 @@ fn controller_shortcuts_work_without_a_keyboard_and_follow_pointer_support() {
     settle();
     assert_eq!(recording.get(), -1);
 }
+
+#[test]
+fn controller_tester_is_available_only_on_supported_platforms_and_independent_of_debug() {
+    use slint::{LogicalSize, platform::PointerEventButton};
+    use std::time::Duration;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_starting(false);
+    ui.show().unwrap();
+    let settle = || {
+        for ms in [20, 400] {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    ui.window().set_size(LogicalSize::new(360.0, 780.0));
+    settle();
+    row(&ui, "Controller tester", false);
+    ui.set_is_android(true);
+    settle();
+    ElementHandle::find_by_accessible_label(&ui, "Controller tester")
+        .next()
+        .expect("gamepad button on a small phone")
+        .mock_single_click(PointerEventButton::Left);
+    settle();
+    assert!(ui.get_controller_tester());
+    assert_eq!(ui.get_screen(), 0);
+    ui.set_controller_tester(false);
+    settle();
+
+    ui.set_is_android(false);
+    ui.set_screen(3);
+    ui.window().set_size(LogicalSize::new(1180.0, 8000.0));
+    settle();
+    row(&ui, "Controller tester", false);
+    row(&ui, "Controller deadzones", false);
+    ui.set_desktop_gamepads(true);
+    for debug in [false, true, false] {
+        ui.set_debug_options(debug);
+        settle();
+        row(&ui, "Hide debug options", debug);
+        row(&ui, "Controller deadzones", true);
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "Controller tester")
+                .filter(|item| item.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+                .count(),
+            1
+        );
+    }
+}

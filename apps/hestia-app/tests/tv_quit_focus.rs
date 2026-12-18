@@ -87,6 +87,43 @@ fn dpad_can_open_an_app_after_quitting_the_running_app() {
     assert_eq!(launched.get(), 1, "the D-pad should reach the Desktop tile after Quit");
 }
 
+fn focus_deadzones(ui: &AppWindow) {
+    // From About, pass the statistics, report and other settings rows.
+    for _ in 0..60 {
+        press(ui, Key::DownArrow);
+    }
+    for _ in 0..7 {
+        press(ui, Key::UpArrow);
+    }
+}
+
+#[test]
+fn tester_opens_from_home_without_hosts_and_returns_focus() {
+    let ui = tv_window();
+    settle();
+    // Empty state, then Refresh, Settings, Controller tester.
+    for key in [
+        Key::DownArrow,
+        Key::UpArrow,
+        Key::RightArrow,
+        Key::RightArrow,
+        Key::Return,
+    ] {
+        press(&ui, key);
+    }
+    assert!(ui.get_controller_tester());
+    assert!(!ui.get_debug_options());
+    press(&ui, Key::Back);
+    assert_eq!(ui.get_screen(), 0);
+    assert!(!ui.get_controller_tester());
+    press(&ui, Key::Return);
+    assert!(ui.get_controller_tester());
+    press(&ui, Key::Escape);
+    press(&ui, Key::RightArrow);
+    press(&ui, Key::Return);
+    assert!(ui.get_add_visible());
+}
+
 #[test]
 fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
     exercise_controller_tester(true);
@@ -139,13 +176,11 @@ fn exercise_controller_tester(android: bool) {
         save.set(report.lines().count() == 100);
         "Exported".into()
     });
-    ui.set_debug_options(true);
     ui.set_screen(3);
     settle();
-    // The tester is the last Debug row.
-    for _ in 0..60 {
-        press(&ui, Key::DownArrow);
-    }
+    // The tester is directly above deadzones, without unlocking Debug.
+    focus_deadzones(&ui);
+    press(&ui, Key::UpArrow);
     press(&ui, Key::Return);
     assert!(active.get());
     assert!(previews.get() > 0);
@@ -243,13 +278,7 @@ fn controller_deadzones_can_be_saved_without_debug_or_a_connected_pad() {
         Default::default()
     });
     settle();
-    // From About, pass the statistics, report and other settings rows.
-    for _ in 0..60 {
-        press(&ui, Key::DownArrow);
-    }
-    for _ in 0..7 {
-        press(&ui, Key::UpArrow);
-    }
+    focus_deadzones(&ui);
     press(&ui, Key::Return);
     assert!(ui.get_tuning_controller());
     for i in 1..=4 {
