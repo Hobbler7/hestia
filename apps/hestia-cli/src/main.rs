@@ -100,6 +100,21 @@ enum Command {
         #[arg(long)]
         audio: bool,
     },
+    /// Decode a bundled reference clip without pairing or opening a stream.
+    CheckDecode {
+        #[arg(long, value_enum, default_value = "software")]
+        backend: CheckBackend,
+        /// Use VA-API hardware decode with CPU output instead of DMA-BUF.
+        #[arg(long)]
+        readback: bool,
+        #[arg(long, value_enum, default_value = "h264")]
+        codec: CheckCodec,
+        /// Reference resolution height (720, 1080, or 2160).
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+        #[arg(long, default_value_t = 60)]
+        fps: u32,
+    },
     /// Test UDP media bandwidth on a paired Hermes host without launching a game.
     NetworkTest {
         host: String,
@@ -154,6 +169,20 @@ enum Command {
     Forget { host: String },
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CheckBackend {
+    Software,
+    Vaapi,
+    VulkanVideo,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CheckCodec {
+    H264,
+    Hevc,
+    Av1,
+}
+
 fn default_data_dir() -> PathBuf {
     directories::ProjectDirs::from("io.github", "MrOz59", "hestia-rs")
         .map(|d| d.data_dir().to_path_buf())
@@ -182,6 +211,33 @@ fn run(cli: Cli) -> Result<()> {
     // A plain scan doesn't need (or create) an identity.
     if let Command::Discover { seconds, save: false } = cli.command {
         return discover(None, seconds);
+    }
+    if let Command::CheckDecode {
+        backend,
+        readback,
+        codec,
+        height,
+        fps,
+    } = cli.command
+    {
+        use hestia_media::VideoCodec;
+        use hestia_media::benchmark;
+
+        if readback && !matches!(backend, CheckBackend::Vaapi) {
+            return Err("--readback requires --backend vaapi".into());
+        }
+        let backend = match backend {
+            CheckBackend::Software => benchmark::CheckBackend::Software,
+            CheckBackend::Vaapi => benchmark::CheckBackend::Vaapi { readback },
+            CheckBackend::VulkanVideo => benchmark::CheckBackend::VulkanVideo,
+        };
+        let codec = match codec {
+            CheckCodec::H264 => VideoCodec::H264,
+            CheckCodec::Hevc => VideoCodec::Hevc,
+            CheckCodec::Av1 => VideoCodec::Av1,
+        };
+        println!("{}", benchmark::check_reference(backend, codec, height, fps)?);
+        return Ok(());
     }
     let client = HestiaClient::open(&data_dir)?;
 
@@ -394,6 +450,7 @@ fn run(cli: Cli) -> Result<()> {
                 None => print!("{}", client.with_api(&id, |api| api.clipboard())??),
             }
         }
+        Command::CheckDecode { .. } => unreachable!("handled before opening the client"),
         Command::NetworkTest {
             host,
             bitrate,
