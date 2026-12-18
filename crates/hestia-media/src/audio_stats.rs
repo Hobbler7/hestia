@@ -39,6 +39,8 @@ pub struct AudioStats {
     pub device_xruns: AtomicU64,
     pub min_callback_frames: AtomicU64,
     pub max_callback_frames: AtomicU64,
+    /// Playback failed after a successful start (one per failed stream).
+    pub output_errors: AtomicU64,
     /// The output was opened again (route change, headphones, Bluetooth).
     pub reopened: AtomicU64,
 }
@@ -119,6 +121,9 @@ impl AudioStats {
                     ms(max_callback)
                 ),
             ));
+        }
+        if get(&self.output_errors) > 0 {
+            lines.push(("output stream failures", get(&self.output_errors).to_string()));
         }
         lines.push(("output reopened", get(&self.reopened).to_string()));
         lines

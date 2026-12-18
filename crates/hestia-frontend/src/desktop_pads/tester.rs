@@ -18,6 +18,10 @@ static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 // Keep the input thread off the diagnostic mutex outside the tester.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
+pub(super) fn enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
+
 fn session() -> std::sync::MutexGuard<'static, Option<Session>> {
     SESSION.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -41,10 +45,13 @@ pub fn controller_tester_report() -> String {
 
 // Already connected, idle controllers need a snapshot too. The poll loop
 // visits them even without EV_KEY/EV_ABS, including after a tester restart.
-pub(super) fn inventory(pads: &[Pad]) {
+pub(super) fn inventory(pads: &[Pad], scan: &str) {
     if ENABLED.load(Ordering::Acquire)
         && let Some(s) = session().as_mut()
     {
+        if s.scan != scan {
+            scan.clone_into(&mut s.scan);
+        }
         for pad in pads {
             s.attach(pad);
         }
@@ -69,6 +76,7 @@ pub(super) fn record(pad: &Pad, event: Event) {
 
 #[derive(Default)]
 struct Session {
+    scan: String,
     active: Option<i32>,
     devices: BTreeMap<i32, Device>,
     keys: VecDeque<String>,
@@ -333,6 +341,9 @@ impl Session {
     fn report(&self, zones: ControllerDeadzones) -> String {
         let mut out = String::from("Hestia controller tester — Linux evdev\n");
         out.push_str(&crate::platform::controller_diagnostics::describe_deadzones(zones));
+        if !self.scan.is_empty() {
+            let _ = writeln!(out, "{}", self.scan);
+        }
         if !self.devices.values().any(|d| d.connected) {
             out.push_str("No gamepads detected. Check the connection and access to /dev/input/event*.\n");
         }
@@ -377,6 +388,7 @@ mod tests {
             sent: None,
             rumble: None,
             can_rumble: false,
+            menu: Default::default(),
         }
     }
 
@@ -397,7 +409,10 @@ mod tests {
         let mut pad = pad(1, "DualSense");
         pad.state.key(BTN_SOUTH, true);
         controller_tester_active(true);
-        inventory(std::slice::from_ref(&pad));
+        inventory(&[], "2 nodes denied");
+        assert!(controller_tester_report().contains("2 nodes denied"));
+        inventory(std::slice::from_ref(&pad), "1 gamepad");
+        assert!(!controller_tester_report().contains("2 nodes denied"));
         let preview = controller_tester_preview();
         assert!(preview.playstation);
         assert_eq!(preview.buttons, "A");
@@ -407,7 +422,7 @@ mod tests {
         record(&pad, Event::Key(BTN_SOUTH, false));
         assert!(controller_tester_report().is_empty());
         controller_tester_active(true);
-        inventory(std::slice::from_ref(&pad));
+        inventory(std::slice::from_ref(&pad), "1 gamepad");
         assert!(controller_tester_preview().last_key.is_empty());
         super::super::stream_started();
         assert!(controller_tester_preview().device.is_empty());

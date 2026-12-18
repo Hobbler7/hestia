@@ -87,7 +87,7 @@ fn run_window(
     desktop_input::connect(&controller);
     // Desktop: game controllers straight from evdev.
     #[cfg(target_os = "linux")]
-    hestia_frontend::desktop_pads::start();
+    desktop_input::start_gamepads(&ui);
     controller.start(data_dir);
     let result = ui.run();
     #[cfg(any(target_os = "android", target_os = "linux"))]

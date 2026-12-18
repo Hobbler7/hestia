@@ -41,6 +41,63 @@ pub(crate) fn connect(controller: &Arc<Controller>) {
     let _ = CONTROLLER.set(controller.clone());
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
+    use hestia_frontend::desktop_pads::Navigation;
+    use slint::ComponentHandle;
+    let weak = ui.as_weak();
+    hestia_frontend::desktop_pads::start_with_navigation(move |action| {
+        let queued = std::time::Instant::now();
+        // evdev is global. Check focus on the UI thread just before dispatch.
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let focused = ui.window().with_winit_window(Window::has_focus).unwrap_or(false);
+            match action {
+                Navigation::ExitTester if focused && ui.get_controller_tester() => {
+                    ui.invoke_go_back();
+                }
+                Navigation::Press(button) => navigate(&ui, focused, button),
+                Navigation::Repeat(button) if queued.elapsed() < std::time::Duration::from_millis(100) => {
+                    navigate(&ui, focused, button);
+                }
+                _ => {}
+            }
+        });
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn navigate(ui: &crate::AppWindow, focused: bool, pressed: u32) {
+    use hestia_core::stream::input::buttons;
+    use hestia_frontend::ui::Screen;
+    use slint::ComponentHandle;
+    use slint::platform::{Key, WindowEvent};
+
+    if !focused
+        || ui.get_starting()
+        || (ui.get_controller_tester() && (!ui.get_tuning_controller() || pressed == buttons::B))
+        || ui.get_gamepad_recording() >= 0
+        || matches!(Screen::from_index(ui.get_screen()), Screen::Stream | Screen::Launching)
+    {
+        return;
+    }
+    // Use the same focus traversal and activation as a keyboard or TV remote.
+    let key = match pressed {
+        buttons::UP => Key::UpArrow,
+        buttons::DOWN => Key::DownArrow,
+        buttons::LEFT => Key::LeftArrow,
+        buttons::RIGHT => Key::RightArrow,
+        buttons::A => Key::Return,
+        buttons::B => Key::Escape,
+        buttons::X => Key::Menu,
+        buttons::LB => Key::PageUp,
+        buttons::RB => Key::PageDown,
+        _ => return,
+    };
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+}
+
 /// Locks the pointer where it is (Wayland pointer constraints; confines it
 /// to the window where locking isn't supported) or frees it. The stream
 /// view hides the cursor itself.
@@ -141,6 +198,63 @@ impl CustomApplicationHandler for Handler {
 #[cfg(test)]
 mod tests {
     use super::finger_id;
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[test]
+    fn gamepad_can_launch_an_app_and_go_back_only_in_focused_menus() {
+        use crate::{AppCard, AppWindow};
+        use hestia_core::stream::input::buttons;
+        use hestia_frontend::ui::Screen;
+        use slint::platform::WindowEvent;
+        use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        ui.set_starting(false);
+        ui.window().set_size(LogicalSize::new(1280.0, 720.0));
+        ui.set_apps(ModelRc::new(VecModel::from(vec![
+            AppCard {
+                id: 1,
+                title: "First".into(),
+                ..Default::default()
+            },
+            AppCard {
+                id: 2,
+                title: "Second".into(),
+                ..Default::default()
+            },
+        ])));
+        ui.show().unwrap();
+        ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.set_screen(Screen::Apps.index());
+        let launched = Rc::new(Cell::new(0));
+        let last = launched.clone();
+        ui.on_launch_app(move |id| last.set(id));
+        let back = Rc::new(Cell::new(false));
+        let called = back.clone();
+        ui.on_back_to_hosts(move || called.set(true));
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
+            slint::platform::update_timers_and_animations();
+        };
+        settle();
+        super::navigate(&ui, true, buttons::DOWN);
+        settle();
+        super::navigate(&ui, true, buttons::RIGHT);
+        settle();
+        super::navigate(&ui, false, buttons::A);
+        ui.set_gamepad_recording(0);
+        super::navigate(&ui, true, buttons::A);
+        ui.set_gamepad_recording(-1);
+        assert_eq!(launched.get(), 0);
+        super::navigate(&ui, true, buttons::A);
+        assert_eq!(launched.get(), 2);
+        super::navigate(&ui, true, buttons::B);
+        assert!(back.get());
+    }
 
     #[test]
     fn finger_ids_fit() {

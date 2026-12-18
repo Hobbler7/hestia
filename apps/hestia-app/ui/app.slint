@@ -391,7 +391,7 @@ export component AppWindow inherits Window {
 
     // Escape (and the Android back key) closes dialogs and walks back
     // through the screens.
-    function go-back() -> bool {
+    public function go-back() -> bool {
         if (root.band-warning-visible) {
             root.band-warning-visible = false;
             root.band-warning-cancel();
@@ -464,6 +464,12 @@ export component AppWindow inherits Window {
     // Pages hold the focus themselves (remote navigation) and take it on
     // creation; after a dialog closes they get it back.
     property <int> nav-refocus;
+    private property <bool> dialog-open: root.add-visible || root.pair-visible || root.host-edit-visible || root.band-warning-visible;
+    private property <int> last-host;
+    private property <string> last-host-id;
+    private property <int> last-tile;
+    private property <int> last-app-id;
+    private property <string> grid-host;
     function take-focus() {
         if (root.screen != 4) {
             root.nav-refocus += 1;
@@ -580,14 +586,21 @@ export component AppWindow inherits Window {
             testing-controller <=> root.controller-tester;
             width: 100%;
             height: 100%;
-            refocus: root.nav-refocus;
+            dialog-open: root.dialog-open;
             enter-dir: root.slide-dir(0);
             init => {
                 root.page-depth = 0;
             }
             hosts: root.hosts;
+            last-host <=> root.last-host;
+            last-host-id <=> root.last-host-id;
             scanning: root.scanning;
             open-host(id) => {
+                if (root.grid-host != id) {
+                    root.grid-host = id;
+                    root.last-tile = 0;
+                    root.last-app-id = 0;
+                }
                 root.open-host(id);
             }
             edit-host(id) => {
@@ -612,7 +625,7 @@ export component AppWindow inherits Window {
         if root.screen == 1: AppsPage {
             width: 100%;
             height: 100%;
-            refocus: root.nav-refocus;
+            dialog-open: root.dialog-open;
             enter-dir: root.slide-dir(1);
             init => {
                 root.page-depth = 1;
@@ -621,6 +634,8 @@ export component AppWindow inherits Window {
             host-detail: root.host-detail;
             chips: root.host-chips;
             apps: root.apps;
+            last-tile <=> root.last-tile;
+            last-app-id <=> root.last-app-id;
             loading: root.apps-loading;
             app-running: root.app-running;
             hermes: root.host-hermes;

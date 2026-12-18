@@ -1,9 +1,10 @@
 //! Desktop PCM playback, with position-aware surround on Linux.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::thread::JoinHandle;
+use std::sync::{Arc, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use log::{info, warn};
@@ -80,113 +81,208 @@ fn raise_callback_once() {
     }
 }
 
-fn run_output(reader: PcmReader, stop: Arc<AtomicBool>, ready: mpsc::Sender<Result<(), String>>) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Output {
     #[cfg(target_os = "linux")]
-    if reader.channels() > 2 {
-        match crate::alsa_surround::SurroundOutput::open(reader.channels()) {
-            Ok(output) => {
-                let _ = ready.send(Ok(()));
-                match output.play(&reader, &stop) {
-                    Ok(()) => return,
-                    Err(e) => warn!("ALSA surround output stopped, trying stereo: {e}"),
-                }
-            }
-            Err(e) => info!("surround unavailable on the default ALSA device, trying stereo: {e}"),
+    Surround,
+    CpalFixed,
+    CpalDefault,
+    #[cfg(target_os = "linux")]
+    AlsaStereo,
+}
+
+impl Output {
+    // Some devices accept a fixed buffer but fail as soon as playback starts.
+    // If CPAL's default also fails, use ALSA's PCM recovery path on Linux.
+    fn fallback(self) -> Self {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Surround => Self::CpalFixed,
+            #[cfg(target_os = "linux")]
+            Self::CpalDefault => Self::AlsaStereo,
+            _ => Self::CpalDefault,
         }
     }
 
-    if stop.load(Ordering::Relaxed) {
-        return;
+    fn play(self, reader: &PcmReader, stop: &AtomicBool, started: impl FnOnce()) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::Surround | Self::AlsaStereo) {
+            let channels = if self == Self::Surround { reader.channels() } else { 2 };
+            let output = crate::alsa_surround::SurroundOutput::open(channels)?;
+            started();
+            return output.play(reader, stop).map_err(|e| e.to_string());
+        }
+        play_cpal(reader, stop, self == Self::CpalFixed, started)
     }
+}
+
+const FIRST_RETRY: Duration = Duration::from_millis(100);
+const MAX_RETRY: Duration = Duration::from_secs(5);
+
+fn run_output(reader: PcmReader, stop: Arc<AtomicBool>, ready: mpsc::Sender<Result<(), String>>) {
+    let mut output = Output::CpalFixed;
+    #[cfg(target_os = "linux")]
+    if reader.channels() > 2 {
+        output = Output::Surround;
+    }
+    let mut ready = Some(ready);
+    let mut delay = FIRST_RETRY;
+    while !stop.load(Ordering::Relaxed) {
+        let mut opened = None;
+        let result = output.play(&reader, &stop, || {
+            opened = Some(Instant::now());
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(Ok(()));
+            } else {
+                reader.stats().reopened.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        // The old stream and its callback thread are gone before any retry.
+        let Err(error) = result else { return };
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let next = output.fallback();
+        if let Some(tx) = &ready {
+            // Keep setup synchronous. Never make the network thread wait for retries.
+            if output == Output::CpalDefault {
+                let _ = tx.send(Err(format!("audio output: {error}")));
+                return;
+            }
+            info!("audio output: {output:?} unavailable ({error}), trying {next:?}");
+        } else {
+            if let Some(start) = opened {
+                reader.stats().output_errors.fetch_add(1, Ordering::Relaxed);
+                if start.elapsed() >= MAX_RETRY {
+                    delay = FIRST_RETRY;
+                }
+            }
+            warn!("audio output: {output:?} failed ({error}), retrying {next:?} in {delay:?}");
+            let deadline = Instant::now() + delay;
+            while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                thread::park_timeout(deadline.saturating_duration_since(Instant::now()));
+            }
+            delay = (delay * 2).min(MAX_RETRY);
+        }
+        output = next;
+    }
+}
+
+// CPAL may report POLLERR continuously from its worker. Hand just the first
+// failure to the stream owner, which can safely drop and join that worker.
+fn error_callback(error: Arc<OnceLock<cpal::StreamError>>) -> impl FnMut(cpal::StreamError) + Send + 'static {
+    let owner = thread::current();
+    move |e| {
+        if error.set(e).is_ok() {
+            owner.unpark();
+        }
+    }
+}
+
+fn play_cpal(reader: &PcmReader, stop: &AtomicBool, fixed: bool, started: impl FnOnce()) -> Result<(), String> {
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
-        let _ = ready.send(Err("no audio output device".into()));
-        return;
+        return Err("no audio output device".into());
     };
     let wanted = cpal::SampleRate(SAMPLE_RATE);
     let config = device
         .supported_output_configs()
-        .ok()
-        .and_then(|configs| {
-            configs
-                .filter(|c| {
-                    c.min_sample_rate() <= wanted
-                        && c.max_sample_rate() >= wanted
-                        && matches!(c.sample_format(), cpal::SampleFormat::F32 | cpal::SampleFormat::I16)
-                })
-                .min_by_key(|c| (c.channels().abs_diff(2), c.sample_format() != cpal::SampleFormat::F32))
+        .map_err(|e| format!("cannot query output formats: {e}"))?
+        .filter(|c| {
+            c.min_sample_rate() <= wanted
+                && c.max_sample_rate() >= wanted
+                && matches!(c.sample_format(), cpal::SampleFormat::F32 | cpal::SampleFormat::I16)
         })
+        .min_by_key(|c| (c.channels().abs_diff(2), c.sample_format() != cpal::SampleFormat::F32))
         .map(|c| c.with_sample_rate(wanted));
     let Some(config) = config else {
-        let _ = ready.send(Err("the audio device does not support 48 kHz output".into()));
-        return;
+        return Err("the audio device does not support 48 kHz output".into());
     };
     let format = config.sample_format();
-    let buffer = device_buffer(config.buffer_size());
+    let buffer = if fixed {
+        device_buffer(config.buffer_size())
+    } else {
+        cpal::BufferSize::Default
+    };
     let mut stream_config: cpal::StreamConfig = config.into();
     stream_config.buffer_size = buffer;
     let channels = stream_config.channels as usize;
-    let build = |stream_config: &cpal::StreamConfig| {
-        let on_error = |e: cpal::StreamError| warn!("audio output error: {e}");
-        let reader = reader.clone();
-        match format {
-            cpal::SampleFormat::I16 => device.build_output_stream(
-                stream_config,
-                move |out: &mut [i16], _: &cpal::OutputCallbackInfo| {
-                    raise_callback_once();
-                    reader.stats().note_callback((out.len() / channels.max(1)) as u64);
-                    reader.read_stereo(out, channels, |s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16, 0)
-                },
-                on_error,
-                None,
-            ),
-            _ => device.build_output_stream(
-                stream_config,
-                move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    raise_callback_once();
-                    reader.stats().note_callback((out.len() / channels.max(1)) as u64);
-                    reader.read_stereo(out, channels, |s| s, 0.0)
-                },
-                on_error,
-                None,
-            ),
-        }
-    };
-    let stream = match build(&stream_config) {
-        Err(e) if stream_config.buffer_size != cpal::BufferSize::Default => {
-            info!("audio output: the device refused a {buffer:?} buffer ({e}); using its default");
-            stream_config.buffer_size = cpal::BufferSize::Default;
-            build(&stream_config)
-        }
-        built => built,
-    };
-    let stream = match stream
-        .map_err(|e| e.to_string())
-        .and_then(|s| s.play().map(|()| s).map_err(|e| e.to_string()))
-    {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = ready.send(Err(format!("audio output: {e}")));
-            return;
-        }
-    };
+    let error = Arc::new(OnceLock::new());
+    let on_error = error_callback(error.clone());
+    let playback = reader.clone();
+    let stream = match format {
+        cpal::SampleFormat::I16 => device.build_output_stream(
+            &stream_config,
+            move |out: &mut [i16], _: &cpal::OutputCallbackInfo| {
+                raise_callback_once();
+                playback.stats().note_callback((out.len() / channels.max(1)) as u64);
+                playback.read_stereo(out, channels, |s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16, 0)
+            },
+            on_error,
+            None,
+        ),
+        _ => device.build_output_stream(
+            &stream_config,
+            move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                raise_callback_once();
+                playback.stats().note_callback((out.len() / channels.max(1)) as u64);
+                playback.read_stereo(out, channels, |s| s, 0.0)
+            },
+            on_error,
+            None,
+        ),
+    }
+    .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
     info!(
         "audio output: cpal {} (host {} ch, device {channels} ch, {format:?}, buffer {:?})",
         device.name().unwrap_or_else(|_| "default".into()),
         reader.channels(),
         stream_config.buffer_size
     );
-    let _ = ready.send(Ok(()));
-    // cpal streams are not Send on every platform: keep it on this thread.
+    started();
     while !stop.load(Ordering::Relaxed) {
-        std::thread::park_timeout(std::time::Duration::from_millis(100));
+        if let Some(e) = error.get() {
+            return Err(e.to_string());
+        }
+        thread::park_timeout(Duration::from_millis(100));
     }
-    drop(stream);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flood_of_backend_errors_keeps_only_the_first_failure_per_stream() {
+        let failure = Arc::new(OnceLock::new());
+        let mut report = error_callback(failure.clone());
+        thread::spawn(move || {
+            report(
+                cpal::BackendSpecificError {
+                    description: "POLLERR".into(),
+                }
+                .into(),
+            );
+            for _ in 0..10_000 {
+                report(cpal::StreamError::DeviceNotAvailable);
+            }
+        })
+        .join()
+        .unwrap();
+        assert!(failure.get().unwrap().to_string().contains("POLLERR"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_retries_stereo_without_returning_to_a_failed_fixed_buffer() {
+        use Output::*;
+        assert_eq!(Surround.fallback(), CpalFixed);
+        assert_eq!(CpalFixed.fallback(), CpalDefault);
+        assert_eq!(CpalDefault.fallback(), AlsaStereo);
+        assert_eq!(AlsaStereo.fallback(), CpalDefault);
+    }
 
     #[test]
     fn the_device_buffer_is_twenty_milliseconds_within_its_range() {

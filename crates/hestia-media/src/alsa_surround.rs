@@ -22,12 +22,17 @@ pub struct SurroundOutput {
 impl SurroundOutput {
     pub fn open(requested: usize) -> Result<Self, String> {
         let mut error = String::new();
-        for &channels in if requested == 8 { &[8, 6][..] } else { &[6][..] } {
+        let layouts: &[usize] = match requested {
+            8 => &[8, 6],
+            6 => &[6],
+            _ => &[2],
+        };
+        for &channels in layouts {
             for format in [Format::float(), Format::s16()] {
                 match Self::open_format(channels, format) {
                     Ok(output) => {
                         info!(
-                            "audio output: ALSA default (host {requested} ch, device {channels} ch, {format:?}, {} frame period)",
+                            "audio output: ALSA default (device {channels} ch, {format:?}, {} frame period)",
                             output.period
                         );
                         return Ok(output);
@@ -67,6 +72,14 @@ impl SurroundOutput {
             ));
         }
 
+        // Stereo devices need not expose a channel map. The default pair is L/R.
+        if channels == 2 {
+            return Ok(Self {
+                pcm,
+                order: vec![0, 1],
+                period,
+            });
+        }
         let map = pcm.get_chmap().map_err(|e| e.to_string())?;
         let positions = Vec::from(&map);
         let order =
@@ -101,6 +114,16 @@ impl SurroundOutput {
         let channels = self.order.len();
         let mut samples = vec![silence; self.period * channels];
         let mut written = self.period;
+        let mut recovering = false;
+        // ALSA expects a negative errno. Do not retry indefinitely if the
+        // device claims to recover but cannot accept even one frame.
+        let recover = |e: alsa::Error, recovering: &mut bool| {
+            if *recovering {
+                return Err(e);
+            }
+            *recovering = true;
+            self.pcm.recover(-e.errno().abs(), true)
+        };
         while !stop.load(Ordering::Relaxed) {
             let avail = match self.pcm.wait(Some(20)) {
                 Ok(true) => self.pcm.avail_update(),
@@ -111,28 +134,35 @@ impl SurroundOutput {
                 Ok(frames) if frames > 0 => frames as usize,
                 Ok(_) => continue,
                 Err(e) => {
-                    self.pcm.try_recover(e, true)?;
+                    recover(e, &mut recovering)?;
                     written = self.period;
                     continue;
                 }
             };
             if written == self.period {
                 reader.read(&mut samples, channels, &convert, silence);
-                let mut frame = [silence; MAX_CHANNELS];
-                for samples in samples.chunks_exact_mut(channels) {
-                    frame[..channels].copy_from_slice(samples);
-                    for (dst, &index) in samples.iter_mut().zip(&self.order) {
-                        *dst = frame[index];
+                if channels > 2 {
+                    let mut frame = [silence; MAX_CHANNELS];
+                    for samples in samples.chunks_exact_mut(channels) {
+                        frame[..channels].copy_from_slice(samples);
+                        for (dst, &index) in samples.iter_mut().zip(&self.order) {
+                            *dst = frame[index];
+                        }
                     }
                 }
                 written = 0;
             }
             let end = self.period.min(written + avail);
             match write(&samples[written * channels..end * channels]) {
-                Ok(frames) => written += frames,
+                Ok(frames) => {
+                    written += frames;
+                    if frames > 0 {
+                        recovering = false;
+                    }
+                }
                 Err(e) if std::io::Error::from_raw_os_error(e.errno()).kind() == ErrorKind::WouldBlock => continue,
                 Err(e) => {
-                    self.pcm.try_recover(e, true)?;
+                    recover(e, &mut recovering)?;
                     written = self.period;
                 }
             }
