@@ -264,11 +264,12 @@ fn main() {
     ui.set_controller_tester(true);
     for (form, w, h, sony) in [
         ("desktop", 1180, 760, false),
+        ("desktop-playstation", 1180, 760, true),
         ("tv", 960, 540, true),
         ("phone", 412, 915, false),
         ("phone-landscape", 915, 412, true),
     ] {
-        let desktop = form == "desktop";
+        let desktop = form.starts_with("desktop");
         ui.set_is_android(!desktop);
         ui.set_desktop_gamepads(desktop);
         ui.on_controller_tester_preview(move || ControllerPreview {
