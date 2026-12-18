@@ -1,3 +1,5 @@
+import { ControllerTester, ControllerPreview } from "controller-tester.slint";
+export { ControllerPreview } from "controller-tester.slint";
 import { Theme, ThemeStyle, Nav, FrostBackdrop, FrostGlints, Icon, ActionButton, Loader, TextField, Modal, DialogTitle, DialogText } from "theme.slint";
 import { HostCard, AppCard, CommandRow, PreflightRow, HostsPage, AppsPage, SessionPage, SettingsPage, ToolsPage, ReportPage } from "pages.slint";
 import { SessionLaunch } from "session-launch.slint";
@@ -229,6 +231,7 @@ export component AppWindow inherits Window {
             root.settings-save-error = "";
         } else {
             root.launch-preview = false;
+            root.controller-tester = false;
             root.gamepad-recording = -1;
             root.discard-theme-preview();
         }
@@ -356,6 +359,15 @@ export component AppWindow inherits Window {
     callback debug-hide();
     callback debug-verbose-log-toggled(bool);
     callback debug-copy-info();
+    in-out property <bool> controller-tester;
+    callback controller-tester-toggle(bool);
+    callback controller-tester-preview() -> ControllerPreview;
+    callback controller-tester-read() -> string;
+    callback controller-tester-copy(string) -> string;
+    callback controller-tester-share(string) -> string;
+    changed controller-tester => {
+        root.controller-tester-toggle(root.controller-tester);
+    }
     // Settings → Loading screen preview: the launch page with no
     // stream behind it, stepping through the launch stages, until Back.
     property <bool> launch-preview;
@@ -372,6 +384,10 @@ export component AppWindow inherits Window {
         if (root.band-warning-visible) {
             root.band-warning-visible = false;
             root.band-warning-cancel();
+            return true;
+        }
+        if (root.controller-tester) {
+            root.controller-tester = false;
             return true;
         }
         if (root.launch-preview) {
@@ -825,6 +841,7 @@ export component AppWindow inherits Window {
         }
 
         if root.screen == 3: SettingsPage {
+            visible: !root.controller-tester;
             width: 100%;
             height: 100%;
             refocus: root.nav-refocus;
@@ -939,6 +956,7 @@ export component AppWindow inherits Window {
             debug-hide => {
                 root.debug-hide();
             }
+            testing-controller <=> root.controller-tester;
             back => {
                 root.screen = root.settings-return;
             }
@@ -963,6 +981,16 @@ export component AppWindow inherits Window {
         }
 
         if Theme.frost-effects && root.effects-motion: FrostGlints { }
+
+        if root.screen == 3 && root.controller-tester: ControllerTester {
+            width: 100%;
+            height: 100%;
+            close => { root.controller-tester = false; }
+            preview => { return root.controller-tester-preview(); }
+            read => { return root.controller-tester-read(); }
+            copy-report(report) => { return root.controller-tester-copy(report); }
+            share-report(report) => { return root.controller-tester-share(report); }
+        }
 
         if root.screen == 3 && root.launch-preview: SessionLaunch {
             width: 100%;

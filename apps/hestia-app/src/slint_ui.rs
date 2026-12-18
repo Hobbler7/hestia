@@ -47,6 +47,37 @@ impl UiHandle for SlintUi {
     }
 }
 
+#[cfg(any(target_os = "android", test))]
+fn controller_inputs(state: hestia_core::stream::input::GamepadState) -> crate::ControllerPreview {
+    use hestia_core::stream::input::buttons;
+    let held = |bit| state.buttons & bit != 0;
+    let axis = |v: i16| (f32::from(v) / f32::from(i16::MAX)).clamp(-1.0, 1.0);
+    crate::ControllerPreview {
+        a: held(buttons::A),
+        b: held(buttons::B),
+        x: held(buttons::X),
+        y: held(buttons::Y),
+        up: held(buttons::UP),
+        down: held(buttons::DOWN),
+        left: held(buttons::LEFT),
+        right: held(buttons::RIGHT),
+        lb: held(buttons::LB),
+        rb: held(buttons::RB),
+        ls: held(buttons::LS_CLICK),
+        rs: held(buttons::RS_CLICK),
+        back: held(buttons::BACK),
+        start: held(buttons::PLAY),
+        guide: held(buttons::SPECIAL),
+        lx: axis(state.left_stick.0),
+        ly: axis(state.left_stick.1),
+        rx: axis(state.right_stick.0),
+        ry: axis(state.right_stick.1),
+        lt: f32::from(state.left_trigger) / 255.0,
+        rt: f32::from(state.right_trigger) / 255.0,
+        ..Default::default()
+    }
+}
+
 fn strings(items: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(
         items.into_iter().map(SharedString::from).collect::<Vec<_>>(),
@@ -641,6 +672,37 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     ui.on_debug_verbose_log_toggled(move |on| c.set_verbose_log(on));
     let c = controller.clone();
     ui.on_debug_copy_info(move || c.copy_debug_info());
+    #[cfg(target_os = "android")]
+    {
+        use hestia_frontend::platform;
+        ui.on_controller_tester_toggle(platform::controller_tester_active);
+        ui.on_controller_tester_preview(|| {
+            let preview = platform::controller_tester_preview();
+            crate::ControllerPreview {
+                device: preview.device.into(),
+                playstation: preview.playstation,
+                buttons: preview.buttons.into(),
+                last_key: preview.last_key.into(),
+                touch_click: preview.touch_click,
+                ..controller_inputs(preview.state)
+            }
+        });
+        ui.on_controller_tester_read(|| platform::controller_tester_report().into());
+        ui.on_controller_tester_copy(|report| {
+            log::info!("Controller tester report:\n{report}");
+            match platform::set_clipboard_text(report.as_str()) {
+                Ok(()) => "Controller report copied".into(),
+                Err(e) => format!("Could not copy: {e}").into(),
+            }
+        });
+        ui.on_controller_tester_share(|report| {
+            log::info!("Controller tester report:\n{report}");
+            match platform::export_report("Hestia controller tester", report.as_str(), None) {
+                Ok(()) => "Controller report sent to Android share sheet".into(),
+                Err(e) => format!("Could not share: {e}").into(),
+            }
+        });
+    }
 
     let c = controller.clone();
     ui.on_stream_key(move |text, pressed, repeat, ctrl, alt, shift, meta| {
@@ -776,4 +838,26 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     ui.on_settings_clear_gamepad(move |which| c.clear_gamepad_shortcut(which));
     let c = controller.clone();
     ui.on_stream_cycle_scale(move || c.cycle_video_scale());
+}
+
+#[test]
+fn controller_preview_normalizes_travel_and_keeps_simultaneous_presses() {
+    use hestia_core::stream::input::{GamepadState, buttons};
+    let pad = controller_inputs(GamepadState {
+        buttons: buttons::X | buttons::BACK | buttons::LS_CLICK | buttons::UP | buttons::RIGHT,
+        left_stick: (i16::MIN, i16::MAX),
+        right_stick: (0, -16384),
+        left_trigger: 128,
+        right_trigger: 255,
+        ..Default::default()
+    });
+    assert!(pad.x && pad.back && pad.ls && pad.up && pad.right);
+    assert!(!pad.a && !pad.start && !pad.rs && !pad.down && !pad.left);
+    assert_eq!((pad.lx, pad.ly, pad.rx, pad.rt), (-1.0, 1.0, 0.0, 1.0));
+    assert!((pad.ry + 0.5).abs() < 0.001);
+    assert!((pad.lt - 0.5).abs() < 0.002);
+    assert_eq!(
+        controller_inputs(GamepadState::default()),
+        crate::ControllerPreview::default()
+    );
 }

@@ -4,6 +4,8 @@
 #[cfg(target_os = "android")]
 mod android;
 mod clipboard;
+#[cfg(any(target_os = "android", test))]
+mod controller_tester;
 mod display;
 mod gamepads;
 mod input;
@@ -18,6 +20,8 @@ pub(crate) use android::{compressed_audio_summary, hdr_display_luminance, stream
 #[cfg(target_os = "android")]
 pub use android::{set_android_app, video_decoders};
 pub use clipboard::{clipboard_stamp, clipboard_text, set_clipboard_text};
+#[cfg(target_os = "android")]
+pub use controller_tester::{controller_tester_active, controller_tester_preview, controller_tester_report};
 
 #[cfg(target_os = "android")]
 pub(crate) use android::hdr_display_peak_nits;
