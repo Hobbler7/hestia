@@ -294,3 +294,149 @@ fn controller_deadzones_can_be_saved_without_debug_or_a_connected_pad() {
     press(&ui, Key::Return);
     assert!(ui.get_tuning_controller(), "focus returned to the deadzones row");
 }
+
+#[test]
+fn host_settings_can_leave_the_profile_section_and_jump_between_groups() {
+    let ui = tv_window();
+    ui.set_is_android(false);
+    ui.set_desktop_gamepads(true);
+    ui.set_cfg_host_name("Gaming PC".into());
+    ui.set_screen(3);
+    settle();
+    // Start on Create profile. With no saved profiles, Down must reach Theme.
+    press(&ui, Key::DownArrow);
+    press(&ui, Key::DownArrow);
+    press(&ui, Key::RightArrow);
+    assert_eq!(ui.global::<hestia_app::Theme>().get_selection(), 1);
+    // Theme -> Loading screen -> Stream quality -> Decoding.
+    for _ in 0..3 {
+        press(&ui, Key::PageDown);
+    }
+    press(&ui, Key::Return);
+    assert!(!ui.get_cfg_hardware_decoding());
+    press(&ui, Key::PageUp);
+    press(&ui, Key::DownArrow);
+    press(&ui, Key::RightArrow);
+    assert_eq!(ui.get_cfg_resolution(), 2);
+}
+
+#[test]
+fn host_profile_list_does_not_pull_focus_back_from_theme() {
+    let ui = tv_window();
+    ui.set_cfg_host_name("Gaming PC".into());
+    ui.set_apps_profile_options(ModelRc::new(VecModel::from(vec!["Host defaults".into(), "TV".into()])));
+    ui.set_screen(3);
+    settle();
+    for _ in 0..4 {
+        press(&ui, Key::DownArrow);
+    }
+    press(&ui, Key::RightArrow);
+    assert_eq!(ui.global::<hestia_app::Theme>().get_selection(), 1);
+}
+
+#[test]
+fn app_grid_takes_focus_after_loading_and_remembers_the_launched_tile() {
+    let ui = tv_window();
+    ui.set_is_android(false);
+    ui.window().set_size(LogicalSize::new(1280.0, 720.0));
+    let launched = Rc::new(Cell::new(0));
+    let last = launched.clone();
+    ui.on_launch_app(move |id| last.set(id));
+    settle();
+    press(&ui, Key::DownArrow);
+    ui.set_apps_loading(true);
+    ui.set_screen(1);
+    settle();
+    ui.set_apps(ModelRc::new(VecModel::from(
+        (1..=30)
+            .map(|id| AppCard {
+                id,
+                title: format!("App {id}").into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_apps_loading(false);
+    settle();
+    press(&ui, Key::RightArrow);
+    press(&ui, Key::Return);
+    assert_eq!(launched.replace(0), 2);
+    ui.set_screen(2);
+    settle();
+    ui.set_screen(1);
+    settle();
+    press(&ui, Key::Return);
+    assert_eq!(launched.replace(0), 2);
+    press(&ui, Key::PageDown);
+    press(&ui, Key::Return);
+    assert!(launched.replace(0) > 2);
+    press(&ui, Key::PageUp);
+    press(&ui, Key::Return);
+    assert_eq!(launched.get(), 2);
+}
+
+#[test]
+fn grid_edges_do_not_wrap_and_host_actions_restore_the_same_tile() {
+    use hestia_app::HostCard;
+    let ui = tv_window();
+    ui.set_is_android(false);
+    // A narrow window forces one column. Left and right must stay on this host.
+    ui.window().set_size(LogicalSize::new(480.0, 720.0));
+    ui.set_hosts(ModelRc::new(VecModel::from(
+        (0..14)
+            .map(|id| HostCard {
+                id: id.to_string().into(),
+                name: format!("Host {id}").into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    let chosen = Rc::new(Cell::new(-1));
+    let last = chosen.clone();
+    ui.on_open_host(move |id| last.set(id.parse::<i32>().unwrap()));
+    settle();
+    press(&ui, Key::DownArrow);
+    press(&ui, Key::RightArrow);
+    press(&ui, Key::Return);
+    assert_eq!(chosen.replace(-1), 0);
+    for _ in 0..11 {
+        press(&ui, Key::DownArrow);
+    }
+    press(&ui, Key::Menu);
+    assert!(
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Edit host and connections")
+            .next()
+            .is_some()
+    );
+    press(&ui, Key::Escape);
+    press(&ui, Key::Return);
+    assert_eq!(chosen.replace(-1), 11);
+    ui.set_screen(1);
+    settle();
+    ui.set_screen(0);
+    settle();
+    press(&ui, Key::Return);
+    assert_eq!(chosen.get(), 11);
+}
+
+#[test]
+fn add_host_dialog_restores_the_header_button() {
+    let ui = tv_window();
+    settle();
+    // Empty state -> refresh -> settings -> tester -> add.
+    for key in [
+        Key::DownArrow,
+        Key::UpArrow,
+        Key::RightArrow,
+        Key::RightArrow,
+        Key::RightArrow,
+        Key::Return,
+    ] {
+        press(&ui, key);
+    }
+    assert!(ui.get_add_visible());
+    ui.set_add_visible(false);
+    settle();
+    press(&ui, Key::Return);
+    assert!(ui.get_add_visible());
+}

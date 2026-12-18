@@ -119,13 +119,20 @@ install_gpu_renderer(&window, gpu_window.clone());   // optional, see Video
 let controller = Controller::new(Arc::new(MyUi::new(&window)), gpu_window);
 wire_callbacks(&window, &controller);                 // callbacks → intents
 #[cfg(target_os = "linux")]
-hestia_frontend::desktop_pads::start();               // evdev controllers
+desktop_input::start_gamepads(&window);               // evdev controllers
 controller.start(data_dir);                           // opens the core, fills the screens
 run_event_loop();
 ```
 
 Logging goes through `hestia_core::logcapture::install` before anything
 else, so stream reports carry every line (see `main.rs`).
+
+On Linux, `desktop_pads::start_with_navigation` delivers menu actions on
+the evdev thread outside a stream. Queue them on the UI thread and check
+window focus before dispatching. Only directions repeat. The Slint shell
+keeps shortcuts and the live tester isolated from menu presses and handles
+`Navigation::ExitTester` when B is held in the tester. Shells that handle
+menu navigation separately can use `desktop_pads::start()`.
 
 ### Android
 

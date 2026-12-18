@@ -862,11 +862,12 @@ export component ControllerTester inherits Rectangle {
         }
         Text {
             text: root.status != "" ? root.status
+                : root.tuning && !root.android ? "Use the D-pad to adjust, A to select and hold B to go back. Save applies to all controllers."
                 : root.tuning ? (root.pad.device == "" ? "Connect a controller to preview. Save applies to all physical controllers on this device."
                     : "Input → output. Raise each deadzone until the resting output is zero. Save applies to all physical controllers.")
                 : !root.android ? (root.details
                     ? "Scroll with the mouse wheel or arrow keys. Copy or save the full report."
-                    : "Test buttons, sticks and triggers. Use the mouse or keyboard to navigate and Esc to return.")
+                    : "Test buttons, sticks and triggers. Hold B or press Esc to return.")
                 : root.details
                 ? "Use the remote or keyboard to scroll. Copy or share to export the full report."
                 : "Test buttons, sticks and triggers. Navigate with touch, a keyboard or the TV remote.";

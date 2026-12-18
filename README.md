@@ -162,9 +162,12 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 - **Game controllers**: up to four, with rumble. On Android, rumble goes to
   the controller's motor or the phone's. On desktop Linux, controllers are
   read straight from evdev (no SDL or libudev), with force feedback and hot
-  plugging; virtual keyboards that announce gamepad buttons (uinput tools)
-  don't take a slot. Outside a stream (Android) they navigate the app: A confirms, B
-  goes back.
+  plugging. Virtual keyboards that announce gamepad buttons (uinput tools)
+  don't take a slot. Outside a stream on Linux and Android, use the D-pad
+  to navigate menus, A to confirm and B to go back.
+  Linux also supports the left stick. Hold a direction to repeat, press
+  LB/RB to page through hosts or apps and jump between settings groups,
+  or press X on a host to open its options.
 - **Controller shortcuts** are off by default. In **Settings → Controller
   shortcuts**, select Disconnect, Toggle statistics or (on desktop) Toggle
   mouse capture. Hold two or more buttons on one controller, then release
@@ -219,7 +222,9 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   mapping alongside the last Linux evdev key or
   Android key and scan code. For example, pressing Cross on a DualShock
   should light up Cross and show A in the button list. Navigate with a
-  mouse, keyboard, touchscreen or TV remote while testing. **Report** shows
+  mouse, keyboard, touchscreen or TV remote while testing. On Linux,
+  hold B to go back. The D-pad adjusts deadzones while the sticks stay
+  available for testing. **Report** shows
   raw axes, key history and device details. Before leaving the tester,
   copy the report, share it on Android or save it on Linux. Saving opens
   the reports folder.

@@ -5,6 +5,8 @@
 //! plugging is picked up every couple of seconds. Rumble goes through the
 //! kernel's force feedback (`FF_RUMBLE`).
 
+mod navigation;
+pub use navigation::Navigation;
 pub(crate) mod tester;
 
 use std::fs::{File, OpenOptions};
@@ -68,6 +70,7 @@ struct Pad {
     sent: Option<(u32, (i16, i16), (i16, i16), (u8, u8))>,
     rumble: Option<i16>,
     can_rumble: bool,
+    menu: navigation::MenuInput,
 }
 
 /// Rumble requests from the stream, applied by the controller thread.
@@ -116,9 +119,21 @@ fn abs_info(fd: RawFd, axis: u16) -> io::Result<libc::input_absinfo> {
     Ok(info)
 }
 
+enum Skip {
+    NoSouthButton,
+    Incompatible,
+    Io(io::Error),
+}
+
+impl From<io::Error> for Skip {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
 impl Pad {
     /// Opens `path` if it is a game controller.
-    fn open(path: PathBuf, id: i32) -> Option<Self> {
+    fn open(path: PathBuf, id: i32) -> Result<Self, Skip> {
         let open = |write| {
             OpenOptions::new()
                 .read(true)
@@ -128,7 +143,7 @@ impl Pad {
         };
         let (file, can_write) = match open(true) {
             Ok(f) => (f, true),
-            Err(_) => (open(false).ok()?, false),
+            Err(_) => (open(false)?, false),
         };
         let fd = file.as_raw_fd();
         let mut keys = [0u8; 0x300 / 8];
@@ -140,8 +155,11 @@ impl Pad {
                 keys.as_mut_ptr(),
             )
         };
-        if n < 0 || !has_bit(&keys, usize::from(padmap::BTN_SOUTH)) {
-            return None;
+        if n < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        if !has_bit(&keys, usize::from(padmap::BTN_SOUTH)) {
+            return Err(Skip::NoSouthButton);
         }
         let mut name = [0u8; 128];
         // SAFETY: EVIOCGNAME writes a NUL-terminated name within the buffer.
@@ -150,7 +168,7 @@ impl Pad {
 
         let mut abs = [0u8; 0x40 / 8];
         // SAFETY: as above, for the absolute axes.
-        unsafe {
+        let n = unsafe {
             libc::ioctl(
                 fd,
                 ioc(IOC_READ, 0x20 + u64::from(EV_ABS), abs.len()) as _,
@@ -158,7 +176,10 @@ impl Pad {
             )
         };
         if !gamepad_capabilities(&keys, &abs) {
-            return None;
+            if n < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            return Err(Skip::Incompatible);
         }
         let mut ranges = [None; 0x20];
         for axis in padmap::AXES {
@@ -193,18 +214,16 @@ impl Pad {
             sent: None,
             rumble: None,
             can_rumble,
+            menu: Default::default(),
         };
-        if let Err(e) = pad.sync_state() {
-            debug!("controller state unavailable on {}: {e}", pad.path.display());
-            return None;
-        }
+        pad.sync_state()?;
         info!(
             "controller connected: {} ({}){}",
             pad.name,
             pad.path.display(),
             if can_rumble { ", rumble" } else { "" }
         );
-        Some(pad)
+        Ok(pad)
     }
 
     /// EVIOCGKEY and EVIOCGABS report the current state, including releases
@@ -232,7 +251,7 @@ impl Pad {
     }
 
     /// Reads what's pending; false once the device is gone.
-    fn read(&mut self) -> bool {
+    fn read(&mut self, navigate: &impl Fn(Navigation)) -> bool {
         // SAFETY: input_event is plain old data.
         let mut events: [libc::input_event; 64] = unsafe { std::mem::zeroed() };
         'read: loop {
@@ -285,10 +304,21 @@ impl Pad {
                             self.state.axis(&self.layout, e.code, e.value, *range);
                         }
                     }
-                    EV_SYN if e.code == SYN_DROPPED => self.sync_lost = true,
+                    EV_SYN if e.code == SYN_DROPPED => {
+                        self.sync_lost = true;
+                        self.menu = Default::default();
+                    }
                     EV_SYN if e.code == SYN_REPORT => {
                         tester::record(self, tester::Event::Report);
-                        self.report();
+                        let pressed = self.report();
+                        if !platform::streaming()
+                            && let Some((buttons, stick, ..)) = self.sent
+                            && let Some(action) =
+                                self.menu
+                                    .update(buttons, pressed, stick, tester::enabled(), Instant::now())
+                        {
+                            navigate(action);
+                        }
                     }
                     _ => {}
                 }
@@ -299,15 +329,17 @@ impl Pad {
         }
     }
 
-    /// A complete update: to the host when it changed (and a stream runs).
-    fn report(&mut self) {
+    /// Only live reports drive navigation. Initial and resync snapshots
+    /// update the held buttons without turning them into menu actions.
+    fn report(&mut self) -> u32 {
         let now = self.state.snapshot();
         if self.sent == Some(now) {
-            return;
+            return 0;
         }
-        self.sent = Some(now);
+        let previous = self.sent.replace(now);
         let (buttons, left, right, triggers) = now;
         platform::gamepad_state(self.id, buttons, left, right, triggers);
+        previous.map_or(0, |(held, ..)| buttons & !held)
     }
 
     /// Starts, changes or stops the rumble (strong = low frequency motor).
@@ -364,17 +396,35 @@ impl Pad {
 
 /// Watches for controllers on a thread of its own.
 pub fn start() {
-    let spawned = std::thread::Builder::new().name("hestia-gamepads".into()).spawn(run);
+    start_with_navigation(|_| {});
+}
+
+/// The UI receives menu actions outside a stream.
+pub fn start_with_navigation(navigate: impl Fn(Navigation) + Send + 'static) {
+    let spawned = std::thread::Builder::new()
+        .name("hestia-gamepads".into())
+        .spawn(move || run(navigate));
     if let Err(e) = spawned {
         log::warn!("controller support unavailable: {e}");
     }
 }
 
-fn scan(pads: &mut Vec<Pad>, next_id: &mut i32) {
-    let Ok(dir) = std::fs::read_dir("/dev/input") else {
-        return;
+fn scan(pads: &mut Vec<Pad>, next_id: &mut i32) -> String {
+    let dir = match std::fs::read_dir("/dev/input") {
+        Ok(dir) => dir,
+        Err(e) => return format!("cannot scan /dev/input ({e})"),
     };
-    for entry in dir.flatten() {
+    // Unreadable nodes can also be keyboards or mice. Report counts only,
+    // without identifying those devices or implying they are gamepads.
+    let mut denied = 0;
+    let mut failed = 0;
+    let mut other = 0;
+    let mut filtered = 0;
+    for entry in dir {
+        let Ok(entry) = entry else {
+            failed += 1;
+            continue;
+        };
         let path = entry.path();
         let is_event = path
             .file_name()
@@ -383,15 +433,26 @@ fn scan(pads: &mut Vec<Pad>, next_id: &mut i32) {
         if !is_event || pads.iter().any(|p| p.path == path) {
             continue;
         }
-        if let Some(mut pad) = Pad::open(path, *next_id) {
-            *next_id += 1;
-            pad.report();
-            pads.push(pad);
+        match Pad::open(path, *next_id) {
+            Ok(mut pad) => {
+                *next_id += 1;
+                pad.report();
+                pads.push(pad);
+            }
+            Err(Skip::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied => denied += 1,
+            Err(Skip::Io(_)) => failed += 1,
+            Err(Skip::NoSouthButton) => other += 1,
+            Err(Skip::Incompatible) => filtered += 1,
         }
     }
+    format!(
+        "/dev/input scan found {} gamepads, {denied} nodes denied, {failed} I/O errors, \
+         {other} without BTN_SOUTH, {filtered} rejected by capability checks",
+        pads.len()
+    )
 }
 
-fn run() {
+fn run(navigate: impl Fn(Navigation)) {
     hestia_core::stream::thread_priority::raise_current(
         "hestia-gamepads",
         hestia_core::stream::thread_priority::Role::Interactive,
@@ -399,21 +460,28 @@ fn run() {
     let mut pads: Vec<Pad> = Vec::new();
     let mut next_id = 1;
     let mut scanned: Option<Instant> = None;
+    let mut summary = String::new();
     let mut stream_serial = STREAM_SERIAL.load(Ordering::Acquire);
     loop {
-        if scanned.is_none_or(|at| at.elapsed() >= RESCAN) {
-            scan(&mut pads, &mut next_id);
-            scanned = Some(Instant::now());
-        }
-        tester::inventory(&pads);
         let current_serial = STREAM_SERIAL.load(Ordering::Acquire);
-        if current_serial != stream_serial {
+        let started = current_serial != stream_serial;
+        if started {
             stream_serial = current_serial;
             for pad in &mut pads {
+                pad.menu = Default::default();
                 pad.sent = None;
                 pad.report();
             }
         }
+        if started || scanned.is_none_or(|at| at.elapsed() >= RESCAN) {
+            let latest = scan(&mut pads, &mut next_id);
+            if latest != summary || started {
+                info!("controller detection: {latest}");
+                summary = latest;
+            }
+            scanned = Some(Instant::now());
+        }
+        tester::inventory(&pads, &summary);
         let requests = std::mem::take(&mut *RUMBLE.lock().unwrap_or_else(|p| p.into_inner()));
         for (device, low, high) in requests {
             for pad in pads.iter_mut().filter(|p| device < 0 || p.id == device) {
@@ -434,13 +502,13 @@ fn run() {
             .collect();
         // SAFETY: `fds` is a valid array of pollfd for its length.
         let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, POLL_MS) };
-        if ready <= 0 {
+        if ready < 0 {
             continue;
         }
         let mut gone = Vec::new();
         for (i, fd) in fds.iter().enumerate() {
             let broken = fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0;
-            if broken || (fd.revents & libc::POLLIN != 0 && !pads[i].read()) {
+            if broken || (fd.revents & libc::POLLIN != 0 && !pads[i].read(&navigate)) {
                 gone.push(i);
             }
         }
@@ -450,7 +518,21 @@ fn run() {
             tester::record(&pad, tester::Event::Disconnected);
             platform::gamepad_gone(pad.id);
         }
+        if !platform::streaming() {
+            let now = Instant::now();
+            for pad in &mut pads {
+                if let Some(action) = pad.menu.tick(now) {
+                    navigate(action);
+                }
+            }
+        }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn evdev_query_errors_are_distinct_from_incompatible_capabilities() {
+    assert!(matches!(Pad::open("/dev/null".into(), 1), Err(Skip::Io(_))));
 }
 
 #[cfg(test)]

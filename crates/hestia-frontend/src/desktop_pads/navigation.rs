@@ -1,0 +1,152 @@
+//! Linux menu input. Never filter or repeat the state sent to a stream.
+use std::time::{Duration, Instant};
+
+use hestia_core::stream::input::buttons::*;
+
+const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
+const INITIAL_DELAY: Duration = Duration::from_millis(360);
+const REPEAT: Duration = Duration::from_millis(100);
+const HOLD_BACK: Duration = Duration::from_millis(750);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Navigation {
+    Press(u32),
+    Repeat(u32),
+    ExitTester,
+}
+
+#[derive(Default)]
+pub(super) struct MenuInput {
+    direction: u32,
+    repeat: Option<Instant>,
+    exit: Option<Instant>,
+}
+
+impl MenuInput {
+    // Give the D-pad priority. A stick must cross the outer threshold
+    // to start, then fall below the inner one to release. Keep the axis
+    // through small diagonal changes instead of zigzagging down a list.
+    fn direction(&self, buttons: u32, stick: (i16, i16)) -> u32 {
+        let digital = buttons & DIRECTIONS;
+        if digital != 0 {
+            if digital & self.direction != 0 {
+                return self.direction;
+            }
+            return digital & digital.wrapping_neg();
+        }
+        let (x, y) = (i32::from(stick.0), i32::from(stick.1));
+        let along = match self.direction {
+            UP => y,
+            DOWN => -y,
+            LEFT => -x,
+            RIGHT => x,
+            _ => 0,
+        };
+        let peak = x.abs().max(y.abs());
+        if along >= 10500 && peak < along + 5000 {
+            self.direction
+        } else if peak < 18000 {
+            0
+        } else if x.abs() > y.abs() {
+            if x > 0 { RIGHT } else { LEFT }
+        } else if y > 0 {
+            UP
+        } else {
+            DOWN
+        }
+    }
+
+    pub(super) fn update(
+        &mut self,
+        buttons: u32,
+        pressed: u32,
+        stick: (i16, i16),
+        testing: bool,
+        now: Instant,
+    ) -> Option<Navigation> {
+        let dir = self.direction(buttons, if testing { (0, 0) } else { stick });
+        let changed = dir != self.direction;
+        self.direction = dir;
+        if !testing || buttons & B == 0 {
+            self.exit = None;
+        } else if pressed & B != 0 {
+            self.exit = Some(now + HOLD_BACK);
+        }
+        if let Some(action) = [B, A, X, LB, RB].into_iter().find(|key| pressed & key != 0) {
+            self.repeat = None;
+            return Some(Navigation::Press(action));
+        }
+        if changed {
+            self.repeat = (dir != 0).then_some(now + INITIAL_DELAY);
+            if dir != 0 {
+                return Some(Navigation::Press(dir));
+            }
+        }
+        None
+    }
+
+    pub(super) fn tick(&mut self, now: Instant) -> Option<Navigation> {
+        if self.exit.is_some_and(|at| now >= at) {
+            self.exit = None;
+            self.repeat = None;
+            return Some(Navigation::ExitTester);
+        }
+        if self.repeat.is_some_and(|at| now >= at) {
+            // No catch-up burst after a stall.
+            self.repeat = Some(now + REPEAT);
+            return Some(Navigation::Repeat(self.direction));
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stick_ignores_drift_and_locks_one_axis_through_diagonals() {
+        let mut nav = MenuInput::default();
+        let mut stick = |x, y| nav.update(0, 0, (x, y), false, Instant::now());
+        assert_eq!(stick(8000, -6000), None);
+        assert_eq!(stick(0, i16::MIN), Some(Navigation::Press(DOWN)));
+        assert_eq!(stick(22000, -21000), None);
+        assert_eq!(stick(31000, -17000), Some(Navigation::Press(RIGHT)));
+        assert_eq!(stick(14000, 0), None);
+        assert_eq!(stick(0, 0), None);
+        assert_eq!(stick(21000, 0), Some(Navigation::Press(RIGHT)));
+    }
+
+    #[test]
+    fn only_directions_repeat_and_an_action_cancels_a_hold() {
+        let mut nav = MenuInput::default();
+        let now = Instant::now();
+        assert_eq!(
+            nav.update(DOWN, DOWN, (31000, 0), false, now),
+            Some(Navigation::Press(DOWN))
+        );
+        assert_eq!(nav.tick(now + INITIAL_DELAY / 2), None);
+        assert_eq!(nav.tick(now + INITIAL_DELAY), Some(Navigation::Repeat(DOWN)));
+        let later = now + Duration::from_secs(2);
+        assert_eq!(nav.tick(later), Some(Navigation::Repeat(DOWN)));
+        assert_eq!(nav.tick(later), None);
+        assert_eq!(
+            nav.update(DOWN | A, A, (0, 0), false, later),
+            Some(Navigation::Press(A))
+        );
+        assert_eq!(nav.tick(later + INITIAL_DELAY), None);
+    }
+
+    #[test]
+    fn tester_keeps_sticks_free_and_requires_a_continuous_hold_to_exit() {
+        let mut nav = MenuInput::default();
+        let now = Instant::now();
+        assert_eq!(nav.update(0, 0, (32000, 0), true, now), None);
+        nav.update(B, B, (0, 0), true, now);
+        nav.update(0, 0, (0, 0), true, now);
+        assert_eq!(nav.tick(now + HOLD_BACK), None);
+        nav.update(B, B, (0, 0), true, now);
+        assert_eq!(nav.tick(now + HOLD_BACK), Some(Navigation::ExitTester));
+        assert_eq!(nav.tick(now + HOLD_BACK * 2), None);
+    }
+}

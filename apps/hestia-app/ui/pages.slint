@@ -171,6 +171,19 @@ component HostTile inherits Focusable {
 export component HostsPage inherits Page {
     in property <[HostCard]> hosts;
     in property <bool> scanning;
+    in-out property <int> last-host;
+    in-out property <string> last-host-id;
+    private property <int> count: root.hosts.length;
+    pure function first-item() -> int {
+        if (root.count == 0) { return -6; }
+        return root.last-host >= 0 && root.last-host < root.count && root.hosts[root.last-host].id == root.last-host-id
+            ? root.last-host : 0;
+    }
+    changed count => {
+        if (Nav.keyboard && (root.nav >= root.count || (root.nav <= -6 && root.count > 0))) {
+            root.nav = root.first-item();
+        }
+    }
     callback open-host(string);
     callback edit-host(string);
     callback delete-host(string);
@@ -195,23 +208,25 @@ export component HostsPage inherits Page {
     function close-host-actions() {
         root.actions-open = false;
         root.delete-open = false;
-        home-scope.focus();
-        root.nav = -1;
+        if (!Nav.keyboard) { home-scope.focus(); root.nav = -1; }
     }
 
     // Header order is Refresh (-2), Settings (-3), optional tester (-4),
     // then Add host (floating on phones). Host cards start at 0 and the
-    // empty page's actions use 10 and 11.
+    // empty page's actions use -6 and -7.
     property <int> nav: -1;
     focus-first => {
         if (root.nav == -1) {
-            root.nav = root.hosts.length > 0 ? 0 : 10;
+            root.nav = root.first-item();
         }
     }
-    in property <int> refocus;
-    changed refocus => {
-        home-scope.focus();
-        root.nav = -1;
+    in property <bool> dialog-open;
+    changed dialog-open => {
+        if (!root.dialog-open && (!Nav.keyboard || root.nav == -1)) {
+            home-scope.focus();
+            root.nav = -1;
+            if (Nav.keyboard) { root.focus-first(); }
+        }
     }
 
     property <length> pad: Theme.page-padding;
@@ -225,11 +240,11 @@ export component HostsPage inherits Page {
 
     function move(from: int, key: string) -> bool {
         let n = root.hosts.length;
-        if (from >= 10) {
-            if (key == Key.RightArrow && from == 10) {
-                root.nav = 11;
-            } else if (key == Key.LeftArrow && from == 11) {
-                root.nav = 10;
+        if (n == 0 && from <= -6) {
+            if (key == Key.RightArrow && from == -6) {
+                root.nav = -7;
+            } else if (key == Key.LeftArrow && from == -7) {
+                root.nav = -6;
             } else if (key == Key.UpArrow) {
                 root.nav = -2;
             } else {
@@ -238,9 +253,12 @@ export component HostsPage inherits Page {
             return true;
         }
         if (from >= 0) {
-            if (key == Key.RightArrow && from + 1 < n) {
+            if (key == Key.PageDown || key == Key.PageUp) {
+                let rows = Math.max(1, Math.floor(root.height / (root.tile-h + root.gap)));
+                root.nav = Math.clamp(from + (key == Key.PageDown ? 1 : -1) * rows * root.cols, 0, n - 1);
+            } else if (key == Key.RightArrow && from + 1 < n && Math.mod(from + 1, root.cols) != 0) {
                 root.nav = from + 1;
-            } else if (key == Key.LeftArrow && from > 0) {
+            } else if (key == Key.LeftArrow && Math.mod(from, root.cols) > 0) {
                 root.nav = from - 1;
             } else if (key == Key.DownArrow && from + root.cols < n) {
                 root.nav = from + root.cols;
@@ -273,7 +291,7 @@ export component HostsPage inherits Page {
         } else if (key == Key.LeftArrow && from < -2) {
             root.nav = from + 1;
         } else if (key == Key.DownArrow) {
-            root.nav = n > 0 ? 0 : 10;
+            root.nav = root.first-item();
         } else {
             return false;
         }
@@ -287,8 +305,9 @@ export component HostsPage inherits Page {
             self.focus();
         }
         key-pressed(event) => {
-            if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
-                root.nav = root.hosts.length > 0 ? 0 : 10;
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow
+                || event.text == Key.RightArrow || event.text == Key.Return || event.text == Key.PageDown || event.text == Key.PageUp) {
+                root.nav = root.first-item();
                 return accept;
             }
             return reject;
@@ -355,7 +374,7 @@ export component HostsPage inherits Page {
                 IconButton {
                     icon: "refresh";
                     label: "Search again";
-                    want-focus: root.nav == -2;
+                    want-focus: !root.dialog-open && root.nav == -2;
                     nav(key) => {
                         return root.move(-2, key);
                     }
@@ -372,7 +391,7 @@ export component HostsPage inherits Page {
                 IconButton {
                     icon: "settings";
                     label: "Settings";
-                    want-focus: root.nav == -3;
+                    want-focus: !root.dialog-open && root.nav == -3;
                     nav(key) => {
                         return root.move(-3, key);
                     }
@@ -391,7 +410,7 @@ export component HostsPage inherits Page {
                     text: root.width >= 840px ? "Controller tester" : "";
                     accessible-label: "Controller tester";
                     kind: self.text == "" ? 3 : 0;
-                    want-focus: root.nav == -4;
+                    want-focus: !root.dialog-open && root.nav == -4;
                     nav(key) => { return root.move(-4, key); }
                     entered => { root.nav = -4; }
                     clicked => {
@@ -406,7 +425,7 @@ export component HostsPage inherits Page {
                     text: "Add host";
                     icon: "add";
                     kind: 1;
-                    want-focus: root.nav == root.add-row;
+                    want-focus: !root.dialog-open && root.nav == root.add-row;
                     nav(key) => {
                         return root.move(root.add-row, key);
                     }
@@ -433,12 +452,12 @@ export component HostsPage inherits Page {
                     text: "Add host";
                     icon: "add";
                     kind: 1;
-                    want-focus: root.nav == 10;
+                    want-focus: !root.dialog-open && root.nav == -6;
                     nav(key) => {
-                        return root.move(10, key);
+                        return root.move(-6, key);
                     }
                     entered => {
-                        root.nav = 10;
+                        root.nav = -6;
                     }
                     clicked => {
                         root.add-host();
@@ -447,12 +466,12 @@ export component HostsPage inherits Page {
                 ActionButton {
                     text: "Search again";
                     icon: "refresh";
-                    want-focus: root.nav == 11;
+                    want-focus: !root.dialog-open && root.nav == -7;
                     nav(key) => {
-                        return root.move(11, key);
+                        return root.move(-7, key);
                     }
                     entered => {
-                        root.nav = 11;
+                        root.nav = -7;
                     }
                     clicked => {
                         root.refresh();
@@ -472,12 +491,14 @@ export component HostsPage inherits Page {
                 width: root.tile-w;
                 height: root.tile-h;
                 host: host;
-                want-focus: root.nav == i;
+                want-focus: !root.dialog-open && root.nav == i && !root.actions-open && !root.delete-open;
                 nav(key) => {
                     return root.move(i, key);
                 }
                 entered => {
                     root.nav = i;
+                    root.last-host = i;
+                    root.last-host-id = host.id;
                 }
                 clicked => {
                     root.open-host(host.id);
@@ -501,7 +522,7 @@ export component HostsPage inherits Page {
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 6px;
         drop-shadow-color: self.focused ? Theme.glow : #00000090;
-        want-focus: root.nav == root.add-row;
+        want-focus: !root.dialog-open && root.nav == root.add-row;
         nav(key) => {
             return root.move(root.add-row, key);
         }
@@ -825,6 +846,17 @@ export component AppsPage inherits Page {
     in property <[string]> chips;
     in property <[AppCard]> apps;
     in property <bool> loading;
+    in-out property <int> last-tile;
+    in-out property <int> last-app-id;
+    pure function grid-entry() -> int {
+        return root.last-tile >= 0 && root.last-tile < root.apps.length && root.apps[root.last-tile].id == root.last-app-id
+            ? root.last-tile : 0;
+    }
+    // The host list and the app grid arrive in separate UI updates.
+    // Do not take focus away from a user who already moved to the toolbar.
+    changed loading => {
+        if (!root.loading && Nav.keyboard && root.nav == -1 && !root.overlay) { root.focus-first(); }
+    }
     in property <bool> app-running;
     in property <bool> hermes;
     // Host defaults first, then the saved profiles.
@@ -850,14 +882,17 @@ export component AppsPage inherits Page {
         }
     }
     focus-first => {
-        if (root.nav == -1) {
-            root.nav = root.app-running ? -6 : (root.apps.length > 0 ? 0 : -2);
+        if (root.nav == -1 && !root.loading) {
+            root.nav = root.app-running && root.apps.length > 0 ? -6 : (root.apps.length > 0 ? root.grid-entry() : -2);
         }
     }
-    in property <int> refocus;
-    changed refocus => {
-        home-scope.focus();
-        root.nav = -1;
+    in property <bool> dialog-open;
+    changed dialog-open => {
+        if (!root.dialog-open && (!Nav.keyboard || root.nav == -1)) {
+            home-scope.focus();
+            root.nav = -1;
+            if (Nav.keyboard) { root.focus-first(); }
+        }
     }
     // Overlays: 1 confirm quitting the app, 2 confirm forgetting the host;
     // the profile list.
@@ -871,7 +906,7 @@ export component AppsPage inherits Page {
         }
     }
     pure function at(i: int) -> bool {
-        return !root.overlay && root.nav == i;
+        return !root.dialog-open && !root.overlay && root.nav == i;
     }
 
     property <length> pad: Theme.page-padding;
@@ -891,9 +926,12 @@ export component AppsPage inherits Page {
     function move(from: int, key: string) -> bool {
         let n = root.apps.length;
         if (from >= 0) {
-            if (key == Key.RightArrow && from + 1 < n) {
+            if (key == Key.PageDown || key == Key.PageUp) {
+                let rows = Math.max(1, Math.floor(root.height / (root.tile-h + root.gap)));
+                root.nav = Math.clamp(from + (key == Key.PageDown ? 1 : -1) * rows * root.cols, 0, n - 1);
+            } else if (key == Key.RightArrow && from + 1 < n && Math.mod(from + 1, root.cols) != 0) {
                 root.nav = from + 1;
-            } else if (key == Key.LeftArrow && from > 0) {
+            } else if (key == Key.LeftArrow && Math.mod(from, root.cols) > 0) {
                 root.nav = from - 1;
             } else if (key == Key.DownArrow && from + root.cols < n) {
                 root.nav = from + root.cols;
@@ -922,7 +960,7 @@ export component AppsPage inherits Page {
             if (key == Key.UpArrow) {
                 root.nav = root.has-profiles ? -7 : -2;
             } else if (key == Key.DownArrow && (root.app-running || n > 0)) {
-                root.nav = root.app-running ? -6 : 0;
+                root.nav = root.app-running ? -6 : root.grid-entry();
             } else {
                 return false;
             }
@@ -936,7 +974,7 @@ export component AppsPage inherits Page {
             } else if (key == Key.UpArrow) {
                 root.nav = -10;
             } else if (key == Key.DownArrow && n > 0) {
-                root.nav = 0;
+                root.nav = root.grid-entry();
             } else {
                 return false;
             }
@@ -974,8 +1012,9 @@ export component AppsPage inherits Page {
             self.focus();
         }
         key-pressed(event) => {
-            if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
-                root.nav = root.app-running ? -6 : (root.apps.length > 0 ? 0 : -2);
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow
+                || event.text == Key.RightArrow || event.text == Key.Return || event.text == Key.PageDown || event.text == Key.PageUp) {
+                root.focus-first();
                 return accept;
             }
             return reject;
@@ -1200,6 +1239,8 @@ export component AppsPage inherits Page {
                         }
                         entered => {
                             root.nav = i;
+                            root.last-tile = i;
+                            root.last-app-id = app.id;
                         }
                         clicked => {
                             root.launch(app.id);
@@ -1678,7 +1719,7 @@ export component SettingsPage inherits Page {
         if ((from == 14 && dir > 0) || (from == 16 && dir < 0)) { return root.vulkan-video-row; }
         if (from == root.media-encryption-row) { return dir > 0 ? 17 : 16; }
         if ((from == 16 && dir > 0) || (from == 17 && dir < 0)) { return root.media-encryption-row; }
-        if (from == 18) { return dir > 0 && root.profile-count > 0 ? 100 : 18; }
+        if (from == 18) { return dir < 0 ? 18 : root.profile-count > 0 ? 100 : root.theme-row; }
         if (from >= 100) {
             if (dir < 0) { return from == 100 ? 18 : from - 1; }
             return from + 1 < 100 + root.profile-count ? from + 1 : root.theme-row;
@@ -1728,7 +1769,35 @@ export component SettingsPage inherits Page {
         }
         return root.index-at(p + dir);
     }
+    // Bumpers and Page Up/Down jump between sections. The first stop
+    // above the form is Save, including on hosts with no saved profiles.
+    pure function section(from: int, forward: bool) -> int {
+        let first = root.host-name == "" ? root.theme-row : 18;
+        let shortcuts = root.physical-keyboard ? 25 : root.gamepad-row;
+        if (from < 0) { return forward ? first : -3; }
+        if (from == 18 || from >= 100) { return forward ? root.theme-row : -3; }
+        if (from == root.theme-row) { return forward ? root.launch-row : first == 18 ? 18 : -3; }
+        if (from == root.launch-row || from == root.preview-row) { return forward ? 0 : root.theme-row; }
+        if (from >= root.controller-tester-row) { return forward ? 20 : root.gamepad-row; }
+        if (from >= root.gamepad-row) { return forward ? (root.tester-available ? root.controller-tester-row : 20) : root.physical-keyboard ? 25 : 16; }
+        if (from >= 25 && from <= 27) { return forward ? root.gamepad-row : 16; }
+        if (from == 16 || from == 17 || from == root.media-encryption-row) { return forward ? shortcuts : 12; }
+        if ((from >= 12 && from <= 14) || from == root.vulkan-video-row) { return forward ? 16 : 9; }
+        if (from >= 9 && from <= 11) { return forward ? 12 : 7; }
+        if (from == 7 || from == 8 || from == 19 || from == 28 || from == 34 || from == root.strict-gpu-row || from == root.vulkan-decode-row) {
+            return forward ? 9 : 0;
+        }
+        if (from == 23 || (from >= 31 && from <= 33)) { return forward ? -3 : 20; }
+        if ((from >= 20 && from <= 22) || from == root.statistics-row || from == root.stats-layout-row || from == root.stats-position-row) {
+            return forward ? 23 : root.tester-available ? root.controller-tester-row : root.gamepad-row;
+        }
+        return forward ? 7 : root.launch-row;
+    }
     function move(from: int, key: string) -> bool {
+        if (key == Key.PageDown || key == Key.PageUp) {
+            root.nav = root.section(from, key == Key.PageDown);
+            return true;
+        }
         if (from == -2 || from == -3) {
             if (key == Key.RightArrow && from == -2) {
                 root.nav = -3;
@@ -1805,7 +1874,8 @@ export component SettingsPage inherits Page {
             self.focus();
         }
         key-pressed(event) => {
-            if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow
+                || event.text == Key.RightArrow || event.text == Key.Return || event.text == Key.PageDown || event.text == Key.PageUp) {
                 root.nav = root.host-name == "" ? root.theme-row : 18;
                 return accept;
             }
@@ -1914,7 +1984,7 @@ export component SettingsPage inherits Page {
                                 return root.move(root.theme-row, k);
                             }
                             entered => {
-                                root.nav = root.host-name == "" ? root.theme-row : 18;
+                                root.nav = root.theme-row;
                             }
                             open => {
                                 root.sheet = root.theme-row;
