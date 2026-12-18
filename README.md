@@ -133,7 +133,9 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
     and only the newest picture is shown. Keyframe requests back off when
     they don't fix a failing decoder.
 - **Audio**: stereo, 5.1 and 7.1 Opus. On Linux, surround uses the speaker
-  layout reported by the default ALSA device. On Android, AAudio uses
+  layout reported by the default ALSA device. If stereo playback fails
+  during a stream, Hestia retries with the default buffer size and then
+  tries direct ALSA playback on Linux. On Android, AAudio uses
   positional surround on Android 12L (API 32) and newer. Playback falls
   back to 5.1 or stereo when the requested layout cannot be opened; Android
   can also mix the stream to fit the current route.
