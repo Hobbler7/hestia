@@ -52,10 +52,8 @@ pub(super) fn begin(title: &str, host_name: &str, device: &DeviceInfo) -> Shared
             device.platform
         ),
     );
-    // What the streaming presets start from: on Linux the largest connected
-    // screen's EDID preferred mode, on Android the current mode at its
-    // highest refresh, else the window size. Not the rate the stream is
-    // shown at, and not necessarily the screen the window is on.
+    // Presets use the detected or default mode. Presentation feedback
+    // describes the output actually showing the stream.
     r.field(
         "Client",
         "display mode hint (for presets)",
@@ -64,6 +62,7 @@ pub(super) fn begin(title: &str, host_name: &str, device: &DeviceInfo) -> Shared
             device.display_width, device.display_height, device.refresh_rate
         ),
     );
+    r.field("Client", "display mode hint source", platform::display_hint_source());
     let decoders: Vec<&str> = hestia_media::video_backends()
         .into_iter()
         .filter(|b| b.available)

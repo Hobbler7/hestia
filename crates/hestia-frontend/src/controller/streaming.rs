@@ -1236,13 +1236,12 @@ impl Controller {
                         glass.without_vsync.load(Ordering::Relaxed),
                     );
                     let refresh_ns = glass.refresh_ns.load(Ordering::Relaxed);
-                    if refresh_ns > 0 {
-                        r.field(
-                            "GPU video",
-                            "display refresh (as the compositor reports it)",
-                            format!("{:.2} ms ({:.1} Hz)", refresh_ns as f64 / 1e6, 1e9 / refresh_ns as f64),
-                        );
-                    }
+                    let refresh = if refresh_ns > 0 {
+                        format!("{:.2} ms ({:.1} Hz)", refresh_ns as f64 / 1e6, 1e9 / refresh_ns as f64)
+                    } else {
+                        "interval unavailable in latest Wayland feedback".to_owned()
+                    };
+                    r.field("GPU video", "display refresh (as the compositor reports it)", refresh);
                     for (label, slots) in [
                         ("refreshes between new pictures (1 / 2 / 3+)", &glass.refreshes_between),
                         (

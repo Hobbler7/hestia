@@ -3,12 +3,30 @@
 #[cfg(target_os = "android")]
 use super::android::{with_activity, with_helper};
 
+#[derive(Clone, Copy, Debug)]
+struct DisplayHint {
+    mode: (u32, u32, u32),
+    source: &'static str,
+}
+
 /// This device's display as `(width, height, refresh)`, landscape, for the
 /// streaming presets. Looked up once; `None` when it can't be told.
 pub fn native_display() -> Option<(u32, u32, u32)> {
-    static NATIVE: std::sync::OnceLock<Option<(u32, u32, u32)>> = std::sync::OnceLock::new();
+    native_display_hint().map(|hint| hint.mode)
+}
+
+pub(crate) fn display_hint_source() -> &'static str {
+    native_display_hint().map_or("Window dimensions or defaults, assumed 60 Hz", |hint| hint.source)
+}
+
+fn native_display_hint() -> Option<DisplayHint> {
+    static NATIVE: std::sync::OnceLock<Option<DisplayHint>> = std::sync::OnceLock::new();
     *NATIVE.get_or_init(|| {
-        let found = detect_display().map(|(w, h, hz)| (w.max(h), w.min(h), hz));
+        let found = detect_display().map(|mut hint| {
+            let (w, h, hz) = hint.mode;
+            hint.mode = (w.max(h), w.min(h), hz);
+            hint
+        });
         log::info!("native display: {found:?}");
         found
     })
@@ -17,8 +35,8 @@ pub fn native_display() -> Option<(u32, u32, u32)> {
 /// Largest connected screen, from the kernel's DRM connectors: the EDID's
 /// preferred mode, or the first listed mode at 60 Hz without one.
 #[cfg(not(target_os = "android"))]
-fn detect_display() -> Option<(u32, u32, u32)> {
-    let mut best: Option<(u32, u32, u32)> = None;
+fn detect_display() -> Option<DisplayHint> {
+    let mut best: Option<DisplayHint> = None;
     for entry in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
         let dir = entry.path();
         let connected = std::fs::read_to_string(dir.join("status")).is_ok_and(|s| s.trim() == "connected");
@@ -27,16 +45,24 @@ fn detect_display() -> Option<(u32, u32, u32)> {
         }
         let from_edid = std::fs::read(dir.join("edid"))
             .ok()
-            .and_then(|edid| hestia_core::presets::edid_preferred_mode(&edid));
+            .and_then(|edid| hestia_core::presets::edid_preferred_mode(&edid))
+            .map(|mode| DisplayHint {
+                mode,
+                source: "DRM connector EDID preferred mode",
+            });
         let mode = from_edid.or_else(|| {
             let modes = std::fs::read_to_string(dir.join("modes")).ok()?;
             let (w, h) = modes.lines().next()?.split_once('x')?;
-            Some((w.trim().parse().ok()?, h.trim().trim_end_matches('i').parse().ok()?, 60))
+            Some(DisplayHint {
+                mode: (w.trim().parse().ok()?, h.trim().trim_end_matches('i').parse().ok()?, 60),
+                source: "DRM connector mode list, assumed 60 Hz",
+            })
         });
-        if let Some(mode) = mode
-            && best.is_none_or(|b| u64::from(mode.0) * u64::from(mode.1) > u64::from(b.0) * u64::from(b.1))
-        {
-            best = Some(mode);
+        if let Some(hint) = mode {
+            let (w, h, _) = hint.mode;
+            if best.is_none_or(|b| u64::from(w) * u64::from(h) > u64::from(b.mode.0) * u64::from(b.mode.1)) {
+                best = Some(hint);
+            }
         }
     }
     best
@@ -45,7 +71,7 @@ fn detect_display() -> Option<(u32, u32, u32)> {
 /// `Display.getMode()`: the physical panel size, with the highest refresh
 /// rate the panel offers at that size.
 #[cfg(target_os = "android")]
-fn detect_display() -> Option<(u32, u32, u32)> {
+fn detect_display() -> Option<DisplayHint> {
     let mut found = None;
     let result = with_activity(|env, activity| {
         let wm = env
@@ -81,7 +107,10 @@ fn detect_display() -> Option<(u32, u32, u32)> {
     if let Err(e) = result {
         log::warn!("reading the display mode failed: {e}");
     }
-    found
+    found.map(|mode| DisplayHint {
+        mode,
+        source: "Android panel dimensions and highest matching supported refresh",
+    })
 }
 
 /// The phone or tablet, for reports: "samsung SM-X710, Android 14 (SDK 34),
