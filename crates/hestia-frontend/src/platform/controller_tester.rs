@@ -23,6 +23,8 @@ const SOURCE_TOUCHPAD: u32 = 0x0010_0008;
 
 #[derive(Deserialize)]
 struct Device {
+    name: String,
+    playstation: bool,
     label: String,
     details: String,
     sources: u32,
@@ -179,6 +181,7 @@ struct Touchpad {
 
 #[derive(Clone, Default)]
 struct Sample {
+    last_key: String,
     label: String,
     touchpad: Touchpad,
     mapped: GamepadState,
@@ -191,9 +194,22 @@ struct Sample {
 
 #[derive(Default)]
 struct Tester {
+    active: Option<i32>,
     mapper: Controllers,
     samples: BTreeMap<i32, Sample>,
     keys: VecDeque<String>,
+}
+
+/// Small live snapshot. The raw key is kept separate from the mapped state
+/// so that unsupported keys and rejected sources are still visible.
+#[derive(Default)]
+pub struct ControllerPreview {
+    pub device: String,
+    pub playstation: bool,
+    pub state: GamepadState,
+    pub buttons: String,
+    pub last_key: String,
+    pub touch_click: bool,
 }
 
 fn button_names(mask: u32) -> String {
@@ -226,6 +242,46 @@ fn button_names(mask: u32) -> String {
 }
 
 impl Tester {
+    fn preview(&self, devices: &Inventory) -> ControllerPreview {
+        let Some((id, device)) = devices
+            .iter()
+            .filter_map(|(&id, d)| d.as_ref().filter(|d| d.is_controller()).map(|d| (id, d)))
+            .min_by_key(|(id, _)| Some(*id) != self.active)
+        else {
+            return ControllerPreview::default();
+        };
+        let sample = self.samples.get(&id);
+        let state = sample.map_or_else(GamepadState::default, |s| s.mapped);
+        ControllerPreview {
+            device: format!("{}  ·  ID {id}", device.name),
+            playstation: device.playstation,
+            state,
+            buttons: button_names(state.buttons),
+            last_key: sample.map(|s| s.last_key.clone()).unwrap_or_default(),
+            touch_click: sample.is_some_and(|s| s.touchpad.buttons != 0),
+        }
+    }
+
+    // Keep disconnected samples for the report, but free the mapper slot and
+    // never show a stuck button if Android reuses the device ID.
+    fn disconnect_missing(&mut self, devices: &Inventory) {
+        for (&id, sample) in &mut self.samples {
+            if !devices
+                .get(&id)
+                .and_then(Option::as_ref)
+                .is_some_and(Device::is_controller)
+            {
+                self.mapper.remove(id);
+                sample.mapped = GamepadState::default();
+                sample.last_key.clear();
+                sample.touchpad.buttons = 0;
+                if self.active == Some(id) {
+                    self.active = None;
+                }
+            }
+        }
+    }
+
     fn accepts(&mut self, devices: &Inventory, id: i32, event_matches: impl FnOnce(&Device) -> bool) -> bool {
         let Some(Some(device)) = devices.get(&id) else {
             return false;
@@ -267,7 +323,6 @@ impl Tester {
         } else {
             None
         };
-        self.remember(id, state);
         if pressed && repeat {
             return;
         }
@@ -275,6 +330,15 @@ impl Tester {
             self.keys.pop_front();
         }
         let action = if pressed { "DOWN" } else { "UP" };
+        self.active = Some(id);
+        if let Some(sample) = self.remember(id, state) {
+            let result = if gamepad::is_controller_source(source) {
+                &mapped
+            } else {
+                "ignored source"
+            };
+            sample.last_key = format!("{action}  ·  key {code}  ·  scan {scan}  →  {result}");
+        }
         let source_note = if gamepad::is_controller_source(source) {
             ""
         } else {
@@ -291,6 +355,16 @@ impl Tester {
         } else {
             None
         };
+        // Idle samples from a second controller must not steal the preview.
+        if mapped.is_some_and(|s| {
+            s.buttons != 0
+                || s.left_stick != (0, 0)
+                || s.right_stick != (0, 0)
+                || s.left_trigger != 0
+                || s.right_trigger != 0
+        }) {
+            self.active = Some(id);
+        }
         let Some(sample) = self.remember(id, mapped) else {
             return;
         };
@@ -315,6 +389,7 @@ impl Tester {
             p.seen_buttons |= buttons;
             p.x = x;
             p.y = y;
+            self.active = Some(id);
         }
     }
 
@@ -706,29 +781,43 @@ mod android {
         true
     }
 
-    pub fn controller_tester_report() -> String {
+    fn refresh_inventory() {
         let refresh = session().as_ref().is_some_and(|s| {
             s.last_inventory
                 .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
         });
+        if !refresh {
+            return;
+        }
         // Do not hold the state lock across JNI.
-        let devices = refresh.then(|| profiles(None));
-        let dispatch = refresh.then(dispatch_status);
+        let devices = profiles(None);
+        let dispatch = dispatch_status();
         let mut guard = session();
-        let Some(s) = guard.as_mut() else { return String::new() };
-        if let Some(devices) = devices {
-            match devices {
-                Ok(devices) => {
-                    s.devices = devices;
-                    s.inventory_error = None;
-                }
-                Err(error) => s.inventory_error = Some(error),
+        let Some(s) = guard.as_mut() else { return };
+        match devices {
+            Ok(devices) => {
+                s.tester.disconnect_missing(&devices);
+                s.devices = devices;
+                s.inventory_error = None;
             }
-            s.last_inventory = Some(Instant::now());
+            Err(error) => s.inventory_error = Some(error),
         }
-        if let Some(dispatch) = dispatch {
-            s.dispatch_status = dispatch;
-        }
+        s.last_inventory = Some(Instant::now());
+        s.dispatch_status = dispatch;
+    }
+
+    pub fn controller_tester_preview() -> ControllerPreview {
+        refresh_inventory();
+        session()
+            .as_ref()
+            .map(|s| s.tester.preview(&s.devices))
+            .unwrap_or_default()
+    }
+
+    pub fn controller_tester_report() -> String {
+        refresh_inventory();
+        let guard = session();
+        let Some(s) = guard.as_ref() else { return String::new() };
         let mut out = s.tester.report(&s.devices);
         let _ = writeln!(
             out,
@@ -857,7 +946,7 @@ mod android {
 }
 
 #[cfg(target_os = "android")]
-pub use android::{controller_tester_active, controller_tester_report};
+pub use android::{controller_tester_active, controller_tester_preview, controller_tester_report};
 #[cfg(target_os = "android")]
 pub(super) fn capture(event: &android_activity::input::InputEvent<'_>) -> bool {
     android::capture(event)
@@ -869,6 +958,8 @@ mod tests {
 
     fn profile(name: &str, sources: u32, joystick_axes: bool, pad_buttons: u32, alphabetic: bool) -> Option<Device> {
         Some(Device {
+            name: name.into(),
+            playstation: false,
             label: name.into(),
             details: String::new(),
             sources,
@@ -876,6 +967,56 @@ mod tests {
             pad_buttons,
             alphabetic,
         })
+    }
+
+    #[test]
+    fn preview_tracks_one_controller_and_preserves_raw_mismatches() {
+        let mut devices = Inventory::from([
+            (1, profile("Remote", gamepad::SOURCE_DPAD, false, 0, false)),
+            (2, profile("Pad", gamepad::SOURCE_JOYSTICK, true, 12, false)),
+            (3, profile("DS4", gamepad::SOURCE_JOYSTICK, true, 12, false)),
+        ]);
+        devices.get_mut(&3).unwrap().as_mut().unwrap().playstation = true;
+        let mut tester = Tester::default();
+        assert_eq!(tester.preview(&devices).device, "Pad  ·  ID 2");
+        tester.key(3, gamepad::SOURCE_GAMEPAD, 304, 96, true, false);
+        tester.motion(
+            3,
+            gamepad::SOURCE_JOYSTICK,
+            2,
+            Axes {
+                y: -1.0,
+                rx: 1.0,
+                gas: 0.5,
+                hat_x: -1.0,
+                ..Default::default()
+            },
+        );
+        tester.motion(2, gamepad::SOURCE_JOYSTICK, 2, Axes::default());
+        let preview = tester.preview(&devices);
+        assert!(preview.playstation);
+        assert_eq!(preview.buttons, "A + Left");
+        assert_eq!(preview.state.left_stick, (0, 32767));
+        assert_eq!(preview.state.right_stick, (32767, 0));
+        assert_eq!(preview.state.right_trigger, 128);
+        tester.key(3, gamepad::SOURCE_GAMEPAD, 304, 96, false, false);
+        tester.key(3, gamepad::SOURCE_GAMEPAD, 704, 0, true, false);
+        let preview = tester.preview(&devices);
+        assert_eq!(preview.state.buttons, buttons::LEFT);
+        assert!(preview.last_key.contains("scan 704  →  unmapped"));
+        tester.key(3, gamepad::SOURCE_DPAD, 304, 96, true, false);
+        assert!(tester.preview(&devices).last_key.contains("ignored source"));
+        assert_eq!(tester.preview(&devices).state.buttons, buttons::LEFT);
+        tester.pointer(3, 0, 1, 10.0, 20.0);
+        assert!(tester.preview(&devices).touch_click);
+        devices.remove(&3);
+        tester.disconnect_missing(&devices);
+        assert_eq!(tester.preview(&devices).device, "Pad  ·  ID 2");
+        assert_eq!(tester.preview(&devices).state.buttons, 0);
+        assert!(tester.report(&devices).contains("Device 3 (disconnected)"));
+        assert!(tester.preview(&Inventory::new()).device.is_empty());
+        tester.key(3, gamepad::SOURCE_GAMEPAD, 305, 97, true, false);
+        assert_eq!(tester.samples[&3].mapped.buttons, buttons::B);
     }
 
     #[test]

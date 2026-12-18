@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use hestia_app::{AppCard, AppWindow, CommandRow, HostCard};
+use hestia_app::{AppCard, AppWindow, CommandRow, ControllerPreview, HostCard};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
 use slint::{
@@ -258,6 +258,44 @@ fn main() {
     let ui = AppWindow::new().expect("window");
     fill_sample_data(&ui);
     ui.show().expect("show");
+
+    // The Android-only offline tester can be rendered without a physical pad.
+    ui.set_is_android(true);
+    ui.set_screen(3);
+    ui.set_controller_tester(true);
+    for (form, w, h, sony) in [
+        ("tv", 960, 540, true),
+        ("phone", 412, 915, false),
+        ("phone-landscape", 915, 412, true),
+    ] {
+        ui.on_controller_tester_preview(move || ControllerPreview {
+            device: if sony {
+                "Wireless Controller  ·  ID 3"
+            } else {
+                "Xbox Wireless Controller  ·  ID 2"
+            }
+            .into(),
+            playstation: sony,
+            buttons: "A + LB + Up + Right".into(),
+            last_key: "DOWN  ·  key 96  ·  scan 304  →  A".into(),
+            a: true,
+            lb: true,
+            up: true,
+            right: true,
+            lx: -0.65,
+            ly: 0.55,
+            rx: 0.32,
+            ry: -0.48,
+            lt: 0.24,
+            rt: 0.83,
+            ..Default::default()
+        });
+        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        let size = PhysicalSize::new(w * 2, h * 2);
+        window.set_size(size);
+        save(&window, size, &out.join(format!("{form}-controller-tester.png")));
+    }
+    ui.set_controller_tester(false);
 
     // (name, logical width, height, scale): a 412dp phone and a desktop window.
     for (form, lw, lh, scale) in [("phone", 412u32, 915u32, 2.0f32), ("desktop", 1180, 760, 1.0)] {

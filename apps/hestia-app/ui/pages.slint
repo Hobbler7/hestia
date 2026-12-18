@@ -1493,7 +1493,7 @@ export component SettingsPage inherits Page {
     private property <[string]> gamepad-actions: root.mouse-capture-available
         ? ["Disconnect", "Toggle statistics", "Toggle mouse capture"]
         : ["Disconnect", "Toggle statistics"];
-    private property <int> gamepad-row: 49;
+    private property <int> gamepad-row: 50;
     in property <bool> touch-controls;
     // The PyroWave decoder renders planar frames, including on Android.
     property <bool> mediacodec: root.android && root.hardware-decoding && root.codec != 4;
@@ -1524,7 +1524,7 @@ export component SettingsPage inherits Page {
     callback debug-verbose-log-toggled(bool);
     callback debug-copy-info;
     callback debug-hide;
-    callback open-controller-tester;
+    in-out property <bool> testing-controller;
 
     property <[string]> preset-names: ["Custom", "Fast", "Balanced", "Quality", "Battery saver"];
     in property <[string]> codec-names;
@@ -1563,7 +1563,7 @@ export component SettingsPage inherits Page {
     // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28),
     // Strict GPU-only (48), Vulkan Video decoding (49, desktop), 9…14,
     // Vulkan Video (47), Host audio (16), Media encryption (44), Optimize (17), 18,
-    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts (49…51), Report (20),
+    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts (50…52), Report (20),
     // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33, then 39 on Android) once unlocked.
     property <int> nav: -1;
     focus-first => {
@@ -1596,6 +1596,15 @@ export component SettingsPage inherits Page {
     changed debug-options => {
         if (!root.debug-options && ((root.nav >= 31 && root.nav <= 33) || root.nav == root.controller-tester-row)) {
             root.nav = 23;
+        }
+    }
+    changed testing-controller => {
+        if (!root.testing-controller) {
+            if (Nav.keyboard) {
+                root.nav = root.controller-tester-row;
+            } else {
+                home-scope.focus();
+            }
         }
     }
     // Back from the launch preview: the remote lands where it left.
@@ -2607,12 +2616,15 @@ export component SettingsPage inherits Page {
                         }
                         if root.android: ActionRow {
                             label: "Controller tester";
-                            hint: "Identify connected gamepads and inspect raw and mapped inputs offline";
+                            hint: "Preview buttons, sticks and triggers in 2D and inspect raw Android inputs";
                             icon: "gamepad";
                             want-focus: root.at(root.controller-tester-row);
                             nav(k) => { return root.move(root.controller-tester-row, k); }
                             entered => { root.nav = root.controller-tester-row; }
-                            clicked => { root.open-controller-tester(); }
+                            clicked => {
+                                root.nav = -1;
+                                root.testing-controller = true;
+                            }
                         }
                     }
                 }
