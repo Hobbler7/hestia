@@ -265,6 +265,7 @@ fn main() {
     for (form, w, h, sony) in [
         ("desktop", 1180, 760, false),
         ("desktop-playstation", 1180, 760, true),
+        ("desktop-dualsense", 1180, 760, true),
         ("tv", 960, 540, true),
         ("phone", 412, 915, false),
         ("phone-landscape", 915, 412, true),
@@ -280,6 +281,7 @@ fn main() {
             }
             .into(),
             playstation: sony,
+            dualshock4: sony && form != "desktop-dualsense",
             buttons: "A + LB + Up + Right".into(),
             last_key: if desktop {
                 "DOWN  ·  EV_KEY 304  →  A"

@@ -3,6 +3,7 @@ import { Theme, Icon, IconButton, ActionButton } from "theme.slint";
 export struct ControllerPreview {
     device: string,
     playstation: bool,
+    dualshock4: bool,
     buttons: string,
     last-key: string,
     a: bool, b: bool, x: bool, y: bool,
@@ -18,18 +19,19 @@ export struct ControllerPreview {
 component PadKey inherits Rectangle {
     in property <bool> held;
     in property <string> label;
+    in property <bool> outlined;
     in property <color> ink: #e9edf4;
     border-radius: self.height / 2;
-    background: @linear-gradient(180deg, #08090c, #111317 65%, #ffffff35);
+    background: root.outlined ? transparent : @linear-gradient(180deg, #08090c, #111317 65%, #ffffff35);
     Rectangle {
-        width: parent.width - parent.height * 0.12;
+        width: parent.width - parent.height * (root.outlined ? 0.16 : 0.12);
         height: 84%;
-        y: parent.height * 0.045;
+        y: parent.height * (root.outlined ? 0.08 : 0.045);
         border-radius: self.height / 2;
         border-width: Math.max(1px, self.height * 0.035);
-        border-color: root.held ? Theme.accent-hover : #555961;
+        border-color: root.held ? Theme.accent-hover : root.outlined ? #c3c9d2 : #555961;
         background: root.held ? @linear-gradient(180deg, Theme.accent-hover, Theme.accent 55%)
-            : @linear-gradient(160deg, #454951, #23262c 50%, #17191e);
+            : root.outlined ? #16181e : @linear-gradient(160deg, #454951, #23262c 50%, #17191e);
         Text {
             text: root.label;
             color: root.held ? Theme.on-accent : root.ink;
@@ -90,61 +92,34 @@ component Stick inherits Rectangle {
     }
 }
 
-// Shoulders sit behind the faceplate. Keep each pressure gauge the same
-// length so the two analog trigger positions are directly comparable.
+// The rear trigger peeks out above the bumper. Each travels independently
+// behind the shell so the silhouette stays low even with both held.
 component Shoulder inherits Rectangle {
+    in property <bool> right;
     in property <float> pressure;
     in property <bool> held;
-    in property <string> trigger;
-    in property <string> bumper;
-    private property <length> u: self.width / 134;
-    Rectangle {
-        y: 3 * root.u;
-        width: 106 * root.u;
-        height: 68 * root.u;
-        border-radius: 22 * root.u;
-        background: @linear-gradient(180deg, #3b3e45, #13151a 72%);
-        border-width: 1.5 * root.u;
-        border-color: root.pressure > 0 ? Theme.accent : #676970;
-        Text {
-            y: 6 * root.u; height: 23 * root.u;
-            text: root.trigger + "   " + round(root.pressure * 100) + "%";
-            font-size: 17 * root.u;
-            font-weight: 600;
-            color: #f1f2f5;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        Rectangle {
-            y: 34 * root.u;
-            width: 78 * root.u; height: 5 * root.u;
-            border-radius: 3 * root.u;
-            background: #08090c;
-            Rectangle {
-                x: 0px;
-                width: parent.width * root.pressure;
-                border-radius: parent.border-radius;
-                background: Theme.accent;
-            }
-        }
+    private property <length> u: self.width / 120;
+    Path {
+        x: 0px; y: root.pressure * 4 * root.u;
+        width: 100%; height: 100%;
+        viewbox-width: 120; viewbox-height: 56;
+        commands: root.right
+            ? "M24 24 L25 11 Q26 5 33 5 Q60 2 94 14 Q99 16 99 21 L99 32 Z"
+            : "M96 24 L95 11 Q94 5 87 5 Q60 2 26 14 Q21 16 21 21 L21 32 Z";
+        fill: Theme.accent.mix(#252932, root.pressure);
+        stroke: root.pressure > 0 ? Theme.accent-hover : #b2b9c6;
+        stroke-width: 2 * root.u;
     }
-    Rectangle {
-        y: 50 * root.u;
-        height: 52 * root.u;
-        border-radius: 18 * root.u;
-        border-width: 2 * root.u;
-        border-color: #090a0e;
-        background: root.held ? @linear-gradient(180deg, Theme.accent-hover, Theme.accent 28%, Theme.accent-pressed)
-            : @linear-gradient(180deg, #62656d, #30333b 16%, #111216 72%);
-        Text {
-            y: 5 * root.u; height: 25 * root.u;
-            text: root.bumper;
-            color: root.held ? Theme.on-accent : #f1f2f5;
-            font-size: 18 * root.u;
-            font-weight: 700;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+    Path {
+        x: 0px; y: root.held ? 3 * root.u : 0px;
+        width: 100%; height: 100%;
+        viewbox-width: 120; viewbox-height: 56;
+        commands: root.right
+            ? "M4 36 Q6 19 24 18 Q66 17 99 29 Q108 32 110 53 L12 49 Z"
+            : "M116 36 Q114 19 96 18 Q54 17 21 29 Q12 32 10 53 L108 49 Z";
+        fill: root.held ? Theme.accent : @linear-gradient(180deg, #545a65, #1c1f27 60%);
+        stroke: root.held ? Theme.accent-hover : #929aa9;
+        stroke-width: 2 * root.u;
     }
 }
 
@@ -153,15 +128,15 @@ component Gamepad inherits Rectangle {
     in property <ControllerPreview> pad;
     private property <length> u: self.width / 600;
     private property <bool> sony: pad.playstation;
+    private property <bool> ds4: pad.dualshock4;
     height: 394 * u;
 
     for side in 2: Shoulder {
-        x: (side == 0 ? 61 : 405) * root.u;
-        y: 0px;
-        width: 134 * root.u; height: 102 * root.u;
+        x: (side == 0 ? 58 : 422) * root.u;
+        y: 52 * root.u;
+        width: 120 * root.u; height: 56 * root.u;
+        right: side == 1;
         pressure: side == 0 ? root.pad.lt : root.pad.rt;
-        trigger: side == 0 ? (root.sony ? "L2" : "LT") : (root.sony ? "R2" : "RT");
-        bumper: side == 0 ? (root.sony ? "L1" : "LB") : (root.sony ? "R1" : "RB");
         held: side == 0 ? root.pad.lb : root.pad.rb;
     }
 
@@ -169,13 +144,16 @@ component Gamepad inherits Rectangle {
     Path {
         width: 100%; height: 100%;
         viewbox-width: 600; viewbox-height: 394;
-        commands: "M130 80 C64 80 38 121 20 210 Q2 294 8 351 C13 399 61 402 89 365 L146 293 Q155 282 170 295 Q211 331 255 302 Q300 298 345 302 Q389 331 430 295 Q445 282 454 293 L511 365 C539 402 587 399 592 351 Q598 294 580 210 C562 121 536 80 470 80 Q300 95 130 80 Z";
-        fill: root.sony ? @linear-gradient(170deg, #ffffff, #d5dbe6 42%, #848b9b 92%, #4a4e58)
+        commands: root.ds4
+            ? "M73 95 Q103 77 158 81 L191 86 H409 L442 81 Q497 77 527 95 C556 124 590 259 591 316 C592 367 570 389 534 387 Q501 385 481 341 L453 286 Q445 273 433 286 Q390 325 346 290 H254 Q210 325 167 286 Q155 273 147 286 L119 341 Q99 385 66 387 C30 389 8 367 9 316 C10 259 44 124 73 95 Z"
+            : "M130 80 C64 80 38 121 20 210 Q2 294 8 351 C13 399 61 402 89 365 L146 293 Q155 282 170 295 Q211 331 255 302 Q300 298 345 302 Q389 331 430 295 Q445 282 454 293 L511 365 C539 402 587 399 592 351 Q598 294 580 210 C562 121 536 80 470 80 Q300 95 130 80 Z";
+        fill: root.ds4 ? @linear-gradient(165deg, #2b2e36, #171a21 75%)
+            : root.sony ? @linear-gradient(170deg, #ffffff, #d5dbe6 42%, #848b9b 92%, #4a4e58)
             : @linear-gradient(170deg, #626772, #424650 28%, #292c33 64%, #181a20);
-        stroke-width: 2 * root.u;
-        stroke: root.sony ? #aeb4c1 : #646870;
+        stroke-width: (root.ds4 ? 3 : 2) * root.u;
+        stroke: root.ds4 ? #c3c9d2 : root.sony ? #aeb4c1 : #646870;
     }
-    if root.sony: Path {
+    if root.sony && !root.ds4: Path {
         width: 100%; height: 100%;
         viewbox-width: 600; viewbox-height: 394;
         commands: "M182 84 Q300 93 418 84 C408 159 411 197 454 237 Q469 252 485 328 L454 293 Q445 282 430 295 Q389 331 345 302 Q300 298 255 302 Q211 331 170 295 Q155 282 146 293 L115 328 Q131 252 146 237 C189 197 192 159 182 84 Z";
@@ -189,7 +167,21 @@ component Gamepad inherits Rectangle {
         stroke-width: 1.5 * root.u;
         stroke: #ffffff1c;
     }
-    Path {
+    if root.ds4: Path {
+        width: 100%; height: 100%;
+        viewbox-width: 600; viewbox-height: 394;
+        commands: "M10 315 Q34 358 118 340 M590 315 Q566 358 482 340";
+        stroke-width: 2 * root.u;
+        stroke: #626a79;
+    }
+    if root.ds4: Rectangle {
+        x: 416 * root.u; y: 98 * root.u;
+        width: 138 * root.u; height: self.width;
+        border-radius: self.width / 2;
+        border-color: #626a79;
+        border-width: 2 * root.u;
+    }
+    if !root.ds4: Path {
         width: 100%; height: 100%;
         viewbox-width: 600; viewbox-height: 394;
         commands: "M30 184 Q51 78 130 84 Q300 99 470 84 Q549 78 570 184";
@@ -197,17 +189,25 @@ component Gamepad inherits Rectangle {
         stroke: #ffffff33;
     }
     if root.sony: Rectangle {
-        x: 224 * root.u; y: 98 * root.u;
-        width: 152 * root.u; height: 89 * root.u;
+        x: (root.ds4 ? 209 : 224) * root.u; y: (root.ds4 ? 89 : 98) * root.u;
+        width: (root.ds4 ? 182 : 152) * root.u; height: (root.ds4 ? 102 : 89) * root.u;
         border-radius: 15 * root.u;
         border-width: 3 * root.u;
-        border-color: root.pad.device == "" ? #626874 : #609fff;
-        background: root.pad.touch-click ? Theme.accent : @linear-gradient(175deg, #e4e8f1, #a9b1c2);
+        border-color: root.ds4 ? #adb6c6 : root.pad.device == "" ? #626874 : #609fff;
+        background: root.pad.touch-click ? Theme.accent : root.ds4 ? #15171c : @linear-gradient(175deg, #e4e8f1, #a9b1c2);
+    }
+    if root.ds4: Path {
+        width: 100%; height: 100%;
+        viewbox-width: 600; viewbox-height: 394;
+        commands: "M279 202 h4 m5 0 h4 m5 0 h4 m5 0 h4 m5 0 h4 M284 209 h4 m5 0 h4 m5 0 h4 m5 0 h4";
+        stroke: #788190;
+        stroke-width: 3 * root.u;
     }
     for side in 2: PadKey {
-        x: (side == 0 ? 187 : 379) * root.u;
+        outlined: root.ds4;
+        x: (side == 0 ? (root.ds4 ? 179 : 187) : (root.ds4 ? 397 : 379)) * root.u;
         y: 112 * root.u;
-        width: 34 * root.u; height: 30 * root.u;
+        width: (root.ds4 ? 24 : 34) * root.u; height: (root.ds4 ? 36 : 30) * root.u;
         held: side == 0 ? root.pad.back : root.pad.start;
         Path {
             width: 47%; height: 47%;
@@ -218,6 +218,7 @@ component Gamepad inherits Rectangle {
         }
     }
     PadKey {
+        outlined: root.ds4;
         x: 276 * root.u; y: (root.sony ? 219 : 113) * root.u;
         width: 48 * root.u; height: self.width;
         held: root.pad.guide;
@@ -247,13 +248,13 @@ component Gamepad inherits Rectangle {
     }
 
     Rectangle {
-        x: (root.sony ? 56 : 152) * root.u;
-        y: (root.sony ? 108 : 189) * root.u;
-        width: 118 * root.u; height: self.width;
+        x: (root.ds4 ? 46 : root.sony ? 56 : 152) * root.u;
+        y: (root.ds4 ? 98 : root.sony ? 108 : 189) * root.u;
+        width: (root.ds4 ? 138 : 118) * root.u; height: self.width;
         border-radius: self.width / 2;
         background: @linear-gradient(180deg, #0e0f13, #282b32);
         border-width: 2 * root.u;
-        border-color: #ffffff30;
+        border-color: root.ds4 ? #626a79 : #ffffff30;
     }
     // Explicit paths keep diagonals visible on renderers without rotation.
     for dir in [
@@ -269,9 +270,9 @@ component Gamepad inherits Rectangle {
             width: 100%; height: 100%;
             viewbox-width: 112; viewbox-height: 112;
             commands: dir.shape;
-            fill: dir.held ? Theme.accent : @linear-gradient(160deg, #444851, #23252b);
+            fill: dir.held ? Theme.accent : root.ds4 ? #16181e : @linear-gradient(160deg, #444851, #23252b);
             stroke-width: 2 * root.u;
-            stroke: dir.held ? Theme.accent-hover : #656974;
+            stroke: dir.held ? Theme.accent-hover : root.ds4 ? #c3c9d2 : #656974;
         }
         Path {
             width: 100%; height: 100%;
@@ -287,6 +288,7 @@ component Gamepad inherits Rectangle {
         {cx: 441, cy: 167, held: pad.x, name: "X", symbol: "M4 4 H20 V20 H4 Z", tint: root.sony ? #ff9cce : #70c3ff},
         {cx: 485, cy: 123, held: pad.y, name: "Y", symbol: "M12 3 L22 20 H2 Z", tint: root.sony ? #70ebc0 : #ffd35a}
     ]: PadKey {
+        outlined: root.ds4;
         x: (face.cx - 25) * root.u; y: (face.cy - 25) * root.u;
         width: 50 * root.u; height: self.width;
         label: root.sony ? "" : face.name;
@@ -397,7 +399,9 @@ component LiveView inherits Rectangle {
             background: @radial-gradient(circle, Theme.accent.transparentize(0.88), Theme.accent.transparentize(1) 66%);
         }
         Gamepad {
-            width: Math.min(parent.width * 0.97, parent.height * 600 / 394);
+            // Centre the visible 344 units of the 394-unit viewbox.
+            y: (parent.height - self.height) / 2 - self.width * 25 / 600;
+            width: Math.min(parent.width * 0.97, parent.height * 600 / 344);
             pad: root.pad;
         }
     }
@@ -462,14 +466,34 @@ component LiveView inherits Rectangle {
                 for side in 2: meter := VerticalLayout {
                     spacing: panel.expanded ? 9px : 5px;
                     property <float> value: side == 0 ? root.pad.lt : root.pad.rt;
+                    property <bool> held: side == 0 ? root.pad.lb : root.pad.rb;
                     HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 30px; height: 21px;
+                            border-radius: 5px;
+                            border-width: 1px;
+                            border-color: meter.held ? Theme.accent : Theme.faint;
+                            background: meter.held ? Theme.accent : Theme.surface;
+                            Text {
+                                text: root.pad.playstation ? (side == 0 ? "L1" : "R1") : (side == 0 ? "LB" : "RB");
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                color: meter.held ? Theme.on-accent : Theme.text;
+                                font-size: Theme.caption-size;
+                                font-weight: 600;
+                            }
+                        }
                         Text {
-                            text: side == 0 ? "LT" : "RT";
+                            text: root.pad.playstation ? (side == 0 ? "L2" : "R2") : (side == 0 ? "LT" : "RT");
+                            vertical-alignment: center;
                             color: Theme.muted;
                             font-size: Theme.body-size;
                         }
                         Text {
-                            text: round(meter.value * 255) + " / 255";
+                            text: (panel.width >= 380px ? round(meter.value * 100) + "%   " : "")
+                                + round(meter.value * 255) + "/255";
+                            vertical-alignment: center;
                             horizontal-alignment: right;
                             color: Theme.text;
                             font-size: Theme.body-size;

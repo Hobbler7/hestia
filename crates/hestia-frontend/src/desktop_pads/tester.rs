@@ -75,6 +75,7 @@ struct Device {
     connected: bool,
     name: String,
     playstation: bool,
+    dualshock4: bool,
     details: String,
     state: GamepadState,
     last_key: String,
@@ -119,6 +120,15 @@ fn mapped(pad: &Pad) -> GamepadState {
     }
 }
 
+// Sony reports the same generic "Wireless Controller" name for multiple
+// models. Prefer the hardware IDs, as in Android's controller profile.
+fn is_dualshock4(vendor: u16, product: u16, name: &str) -> bool {
+    if vendor == 0x054c {
+        return matches!(product, 0x05c4 | 0x09cc | 0x0ba0);
+    }
+    name.contains("dualshock 4") || name.contains("dualshock4")
+}
+
 impl Device {
     fn new(pad: &Pad) -> Self {
         let mut id = libc::input_id {
@@ -147,6 +157,7 @@ impl Device {
         let mut device = Self {
             connected: true,
             name: pad.name.clone(),
+            dualshock4: is_dualshock4(id.vendor, id.product, &name),
             playstation: id.vendor == 0x054c
                 || ["dualshock", "dualsense", "playstation"]
                     .iter()
@@ -264,12 +275,18 @@ impl Session {
                 let state = mapped(pad);
                 // Suppress idle stick jitter only for device selection. Always
                 // display the exact values returned by the stream mapper.
-                let moved = |(x, y): (i16, i16)| x.unsigned_abs().max(y.unsigned_abs()) > 3000;
+                let moved = |now: i16, last: i16| {
+                    // Require a crossing of 15% travel or a change above
+                    // normal jitter on a stick that was already off centre.
+                    const THRESHOLD: u16 = (i16::MAX as u32 * 15 / 100) as u16;
+                    now.unsigned_abs() > THRESHOLD && (last.unsigned_abs() <= THRESHOLD || now.abs_diff(last) > 512)
+                };
+                let stick_moved = |now: (i16, i16), last: (i16, i16)| moved(now.0, last.0) || moved(now.1, last.1);
                 if state.buttons != d.state.buttons
-                    || moved(state.left_stick)
-                    || moved(state.right_stick)
-                    || state.left_trigger > 8
-                    || state.right_trigger > 8
+                    || stick_moved(state.left_stick, d.state.left_stick)
+                    || stick_moved(state.right_stick, d.state.right_stick)
+                    || (state.left_trigger > 8 && state.left_trigger != d.state.left_trigger)
+                    || (state.right_trigger > 8 && state.right_trigger != d.state.right_trigger)
                 {
                     self.active = Some(pad.id);
                 }
@@ -302,6 +319,7 @@ impl Session {
         ControllerPreview {
             device: format!("{}  ·  ID {id}", d.name),
             playstation: d.playstation,
+            dualshock4: d.dualshock4,
             state: d.state,
             buttons: button_names(d.state.buttons),
             last_key: d.last_key.clone(),
@@ -359,6 +377,18 @@ mod tests {
     }
 
     #[test]
+    fn distinguishes_dualshock4_from_dualsense_and_generic_pads() {
+        for product in [0x05c4, 0x09cc, 0x0ba0] {
+            assert!(is_dualshock4(0x054c, product, "wireless controller"));
+        }
+        assert!(!is_dualshock4(0x054c, 0x0ce6, "wireless controller"));
+        assert!(!is_dualshock4(0x1234, 0x09cc, "wireless controller"));
+        let mut s = Session::default();
+        s.attach(&pad(2, "DualShock 4"));
+        assert!(s.preview().dualshock4 && s.preview().playstation);
+    }
+
+    #[test]
     fn idle_controller_is_visible_on_open_and_stream_start_clears_the_session() {
         let mut pad = pad(1, "DualSense");
         pad.state.key(BTN_SOUTH, true);
@@ -391,13 +421,25 @@ mod tests {
         second.state.key(BTN_TR2, true);
         s.record(&second, Event::Key(BTN_TR2, true));
         s.record(&second, Event::Report);
-        first.state.axis(&first.layout, ABS_X, 10, (-32768, 32767));
+        first.state.axis(&first.layout, ABS_X, 3726, (-32768, 32767));
         s.record(&first, Event::Report);
         let preview = s.preview();
         assert!(preview.device.starts_with("Second"));
         assert_eq!(preview.state.right_trigger, 255);
         assert!(preview.last_key.contains("EV_KEY 313"));
         assert!(preview.last_key.ends_with("RT"));
+        first.state.axis(&first.layout, ABS_X, 18000, (-32768, 32767));
+        s.record(&first, Event::Report);
+        assert!(s.preview().device.starts_with("First"));
+        s.record(&second, Event::Report);
+        assert!(
+            s.preview().device.starts_with("First"),
+            "a held trigger is not a new press"
+        );
+        s.record(&second, Event::Key(BTN_SOUTH, true));
+        first.state.axis(&first.layout, ABS_X, 18100, (-32768, 32767));
+        s.record(&first, Event::Report);
+        assert!(s.preview().device.starts_with("Second"));
         s.record(&second, Event::Disconnected);
         assert!(s.preview().device.starts_with("First"));
         assert_eq!(s.preview().state.right_trigger, 0);

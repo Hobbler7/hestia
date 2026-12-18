@@ -14,6 +14,7 @@ const NS_PER_MS: f64 = 1_000_000.0;
 pub struct ControllerPreview {
     pub device: String,
     pub playstation: bool,
+    pub dualshock4: bool,
     pub state: GamepadState,
     pub buttons: String,
     pub last_key: String,

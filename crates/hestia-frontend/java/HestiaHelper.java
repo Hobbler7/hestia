@@ -92,10 +92,12 @@ public final class HestiaHelper {
 
         int vendor = device.getVendorId();
         int product = device.getProductId();
+        String name = device.getName().toLowerCase(java.util.Locale.ROOT);
         boolean playstation = vendor == 0x054c;
+        boolean dualShock4 = playstation && (product == 0x05c4 || product == 0x09cc || product == 0x0ba0);
         String family = "Unknown / generic";
         if (playstation) {
-            if (product == 0x05c4 || product == 0x09cc || product == 0x0ba0) {
+            if (dualShock4) {
                 family = "Sony DualShock 4";
             } else if (product == 0x0ce6 || product == 0x0df2) {
                 family = "Sony DualSense";
@@ -104,8 +106,9 @@ public final class HestiaHelper {
             }
         } else if (vendor == 0x045e) {
             family = "Microsoft controller";
-        } else if (device.getName().toLowerCase(java.util.Locale.ROOT).contains("dualshock")) {
+        } else if (name.contains("dualshock")) {
             playstation = true;
+            dualShock4 = name.contains("dualshock 4") || name.contains("dualshock4");
             family = "Possible DualShock (name only)";
         }
         String label = String.format(java.util.Locale.ROOT, "%s | %s | VID:PID %04x:%04x | sources 0x%08x",
@@ -136,7 +139,7 @@ public final class HestiaHelper {
                     range.getFlat(), range.getFuzz(), range.getResolution()));
         }
         return new JSONObject().put("label", label).put("details", details.toString())
-                .put("name", device.getName()).put("playstation", playstation)
+                .put("name", device.getName()).put("playstation", playstation).put("dualshock4", dualShock4)
                 .put("sources", device.getSources()).put("pad_buttons", padButtons)
                 .put("joystick_axes", joystickAxes)
                 .put("alphabetic", device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC);

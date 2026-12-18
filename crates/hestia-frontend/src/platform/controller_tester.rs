@@ -23,6 +23,8 @@ const SOURCE_TOUCHPAD: u32 = 0x0010_0008;
 struct Device {
     name: String,
     playstation: bool,
+    #[serde(default)]
+    dualshock4: bool,
     label: String,
     details: String,
     sources: u32,
@@ -172,6 +174,7 @@ impl Tester {
         ControllerPreview {
             device: format!("{}  ·  ID {id}", device.name),
             playstation: device.playstation,
+            dualshock4: device.dualshock4,
             state,
             buttons: button_names(state.buttons),
             last_key: sample.map(|s| s.last_key.clone()).unwrap_or_default(),
@@ -879,6 +882,7 @@ mod tests {
         Some(Device {
             name: name.into(),
             playstation: false,
+            dualshock4: false,
             label: name.into(),
             details: String::new(),
             sources,
@@ -895,7 +899,9 @@ mod tests {
             (2, profile("Pad", gamepad::SOURCE_JOYSTICK, true, 12, false)),
             (3, profile("DS4", gamepad::SOURCE_JOYSTICK, true, 12, false)),
         ]);
-        devices.get_mut(&3).unwrap().as_mut().unwrap().playstation = true;
+        let ds4 = devices.get_mut(&3).unwrap().as_mut().unwrap();
+        ds4.playstation = true;
+        ds4.dualshock4 = true;
         let mut tester = Tester::default();
         assert_eq!(tester.preview(&devices).device, "Pad  ·  ID 2");
         tester.key(3, gamepad::SOURCE_GAMEPAD, 304, 96, true, false);
@@ -913,7 +919,7 @@ mod tests {
         );
         tester.motion(2, gamepad::SOURCE_JOYSTICK, 2, Axes::default());
         let preview = tester.preview(&devices);
-        assert!(preview.playstation);
+        assert!(preview.playstation && preview.dualshock4);
         assert_eq!(preview.buttons, "A + Left");
         assert_eq!(preview.state.left_stick, (0, 32767));
         assert_eq!(preview.state.right_stick, (32767, 0));

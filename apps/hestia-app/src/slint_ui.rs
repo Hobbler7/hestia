@@ -682,6 +682,7 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
             crate::ControllerPreview {
                 device: preview.device.into(),
                 playstation: preview.playstation,
+                dualshock4: preview.dualshock4,
                 buttons: preview.buttons.into(),
                 last_key: preview.last_key.into(),
                 touch_click: preview.touch_click,
