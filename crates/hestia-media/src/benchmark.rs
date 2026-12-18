@@ -84,6 +84,100 @@ pub(crate) fn reference_access_units(codec: VideoCodec, width: u32, height: u32)
     clip(codec, width, height).ok_or("no reference clip")?.access_units()
 }
 
+/// Offscreen decoder used by the packaged smoke check. Hardware selection
+/// never falls back to software.
+#[derive(Clone, Copy, Debug)]
+pub enum CheckBackend {
+    Software,
+    Vaapi { readback: bool },
+    VulkanVideo,
+}
+
+/// Exercises the GUI's reference decode trial with an explicit backend and
+/// codec. Hardware pictures must stay native.
+pub fn check_reference(backend: CheckBackend, codec: VideoCodec, height: u32, fps: u32) -> Result<String, String> {
+    let width = match height {
+        720 => 1280,
+        1080 => 1920,
+        2160 => 3840,
+        _ => return Err("reference height must be 720, 1080, or 2160".into()),
+    };
+    if !(24..=120).contains(&fps) {
+        return Err("reference frame rate must be between 24 and 120".into());
+    }
+    let sample = clip(codec, width, height).ok_or("no reference clip for this codec")?;
+    let colorimetry = crate::Colorimetry::default();
+    let surface_output = matches!(
+        backend,
+        CheckBackend::Vaapi { readback: false } | CheckBackend::VulkanVideo
+    );
+    let (mut decoder, formats) = match backend {
+        CheckBackend::Software => crate::decoder_with(colorimetry, false)?,
+        CheckBackend::Vaapi { .. } => {
+            #[cfg(all(target_os = "linux", feature = "vaapi"))]
+            {
+                crate::vaapi::probe(colorimetry, surface_output.then(check_gpu_output))
+                    .ok_or("no working VA-API render node")?
+            }
+            #[cfg(not(all(target_os = "linux", feature = "vaapi")))]
+            return Err("this build has no VA-API backend".into());
+        }
+        CheckBackend::VulkanVideo => {
+            #[cfg(all(target_os = "linux", feature = "vulkan-video"))]
+            {
+                crate::vulkan_video::probe(colorimetry, Some(check_gpu_output()))
+                    .ok_or("no working Vulkan Video device")?
+            }
+            #[cfg(not(all(target_os = "linux", feature = "vulkan-video")))]
+            return Err("this build has no Vulkan Video backend".into());
+        }
+    };
+    let format = formats
+        .into_iter()
+        .find(|format| format.codec == codec && !format.ten_bit && !format.yuv444)
+        .ok_or_else(|| format!("{} does not offer {codec:?} SDR 4:2:0", decoder.name()))?;
+    if surface_output {
+        decoder.require_gpu_output()?;
+    }
+    let path = match backend {
+        CheckBackend::Software => "software",
+        CheckBackend::Vaapi { readback: true } => "CPU readback",
+        _ => "native output",
+    };
+    let trial = format!("{} ({path}) {codec:?} {width}x{height}@{fps}", decoder.name());
+    let score = measure(
+        decoder.as_mut(),
+        format,
+        sample,
+        fps,
+        surface_output,
+        Instant::now() + BUDGET,
+        &AtomicBool::new(false),
+    )
+    .map_err(|why| format!("{trial}: {why}"))?;
+    let summary = format!(
+        "{trial}: {}/{} pictures decoded, p50 {:.2} ms, p90 {:.2} ms",
+        score.outputs,
+        score.target,
+        score.p50.as_secs_f64() * 1000.0,
+        score.p90.as_secs_f64() * 1000.0,
+    );
+    if !score.kept_up() {
+        return Err(format!("decoder fell behind: {summary}"));
+    }
+    Ok(summary)
+}
+
+#[cfg(all(target_os = "linux", any(feature = "vaapi", feature = "vulkan-video")))]
+fn check_gpu_output() -> Arc<crate::native_picture::GpuOutput> {
+    use crate::native_picture::{GpuOutput, GpuRendererStatus};
+
+    let renderer = Arc::new(GpuRendererStatus::default());
+    renderer.set_dmabuf(None);
+    renderer.ready();
+    Arc::new(GpuOutput::new(renderer))
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Score {
     codec: VideoCodec,
@@ -566,6 +660,59 @@ mod tests {
         assert!(score.outputs >= 3, "{score:?}");
         let sample = clip(VideoCodec::Hevc, 1280, 720).unwrap();
         assert!(measure(&mut decoder, HEVC, sample, 30, false, later, &AtomicBool::new(false)).is_err());
+    }
+
+    #[cfg(feature = "openh264")]
+    #[test]
+    fn openh264_decodes_reassembled_keyframes_after_reset() {
+        use crate::Colorimetry;
+        use crate::native_picture::{GpuOutput, GpuRendererStatus};
+        use crate::software_h264::OpenH264Decoder;
+        use hestia_stream::video::{NV_HEADER_LEN, depacketize};
+
+        let renderer = Arc::new(GpuRendererStatus::default());
+        renderer.ready();
+        let output = Arc::new(GpuOutput::new(renderer));
+        let mut decoder = OpenH264Decoder::with_gpu_output(Colorimetry::default(), Some(output)).unwrap();
+        for (width, height) in [(1920, 1080), (3840, 2160)] {
+            let clip = clip(VideoCodec::H264, width, height).unwrap();
+            let units = clip.access_units().unwrap();
+            for packet_size in [1024, 1392] {
+                let payload_size = packet_size - NV_HEADER_LEN;
+                decoder.reset().unwrap();
+                let mut picture = DecodedFrame::default();
+                for (index, unit) in units.iter().take(2).enumerate() {
+                    let keyframe = index == 0;
+                    let mut payload = vec![0; 8];
+                    payload[0] = 1; // Hermes short frame header.
+                    payload[3] = if keyframe { 2 } else { 1 };
+                    let tail = (payload.len() + unit.len() - 1) % payload_size + 1;
+                    payload[4..6].copy_from_slice(&(tail as u16).to_le_bytes());
+                    payload.extend_from_slice(unit);
+                    // Simulate the padding Hermes adds to the final shard.
+                    payload.resize(payload.len().div_ceil(payload_size) * payload_size, 0);
+                    let shards = payload.chunks(payload_size).map(<[u8]>::to_vec).collect::<Vec<_>>();
+                    let frame_number = index as u32 + 1;
+                    let assembled = depacketize(frame_number, &shards, VideoCodec::H264).unwrap();
+                    assert_eq!(&assembled.data, unit);
+                    assert_eq!(assembled.keyframe, keyframe);
+                    let frame = EncodedFrame {
+                        frame_number,
+                        keyframe,
+                        data: assembled.data,
+                        received_at: Instant::now(),
+                        idr_requested_at: None,
+                        loss_detected_at: None,
+                        host_latency: None,
+                    };
+                    assert!(
+                        decoder.decode(&frame, &mut picture).unwrap(),
+                        "{width}x{height}, shard {payload_size}, frame {frame_number}: no picture",
+                    );
+                    assert_eq!((picture.width, picture.height), (width, height));
+                }
+            }
+        }
     }
 
     #[cfg(all(feature = "vaapi", target_os = "linux"))]

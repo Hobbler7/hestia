@@ -383,3 +383,73 @@ For local Android packaging, set `ANDROID_NDK_HOME` to the app's NDK, then
 run `scripts/build-pyrowave.sh arm64-v8a jni/arm64-v8a` alongside the matching
 `libhestia_app.so`. Repeat for `x86_64` when building that ABI. Pass `jni` to
 `scripts/android-package.sh` as usual.
+
+## Linux release checks
+
+Record the Hermes and Hestia commits and the exact package tested. Record the
+host and client GPU, render node, kernel, driver versions, compositor, output
+mode, requested and negotiated codec, and whether the session was fresh or
+resumed. Use the Linux build artifacts from the candidate CI run for the smoke
+checks, then try the candidate AppImage in a real Wayland session.
+
+### Check the decoder without a host
+
+Run the CLI from the unpacked Linux archive.
+
+~~~sh
+./hestia check-decode --backend software --codec h264 --height 1080 --fps 30
+RUST_LOG=info timeout 15s ./hestia check-decode --backend vaapi --codec h264 --height 1080 --fps 60
+RUST_LOG=info timeout 15s env HESTIA_VAAPI_SURFACES=driver ./hestia check-decode --backend vaapi --codec h264 --height 1080 --fps 60
+~~~
+
+Run each VA-API case for H.264, HEVC and AV1 where the target driver advertises
+the corresponding SDR profile. Confirm the driver and, for VA-API, the render
+node in the log. Test automatic surface selection and forced driver-owned
+surfaces in separate processes. On a known-good device that supports imported
+surfaces, repeat with HESTIA_VAAPI_SURFACES=imported to cover that path too.
+For a Vulkan Video build and a supported codec, repeat with
+--backend vulkan-video. Start at 1080p60 and repeat at 1080p120 and 2160p60
+when the device is expected to handle those modes.
+
+The check uses the same bundled clips and decode measurement as Hestia's
+graphical Auto selection. It exits with an error on an unavailable backend,
+unsupported codec, decode failure or failure to deliver 90% of the
+scheduled pictures. Hardware checks fail if the selected hardware decoder is unavailable. The
+hardware checks require native output by default. For the NVIDIA VA-API wrapper or changes to CPU readback, use
+--backend vaapi --readback and record it as a separate run. CI runs the packaged CLI's software check and tests
+H.264 keyframe assembly and decode at 1080p and 4K, including padded shards
+at both LAN and WAN packet sizes. Positive VA-API and Vulkan Video results
+require a machine with a render node. The offline check stops at the
+decoder output.
+
+### Launch a real stream on Wayland
+
+| Host capture and encoder | Client and presentation | Cases to record |
+| --- | --- | --- |
+| Plasma/KWin with AMD VA-API encoding | Intel Arc with iHD on GNOME Wayland | This regression. Run 1080p60 H.264 with VA-API and with OpenH264. Repeat with Auto and hardware decode at 2880×1920 @ 120. |
+| Plasma/KWin with AMD VA-API encoding | AMD with Mesa VA-API on Plasma/KWin | 1080p60 and 4K60, then 120 fps where supported. Run Auto and force each supported codec. Exercise fullscreen on a matching output, windowed and scaled. |
+| Plasma/KWin with NVIDIA NVENC or Intel VA-API encoding | NVIDIA, Intel or AMD on Plasma/KWin | Exercise each affected encoder against a known-good client and each affected client decoder against a known-good host. Include the VA-API wrapper or Vulkan Video only where supported and record the actual backend. |
+
+Complete the checklist for each affected capture or decoder path.
+
+- [ ] Start Desktop with a shared display, then with a virtual display. Run the
+  detached desktop case for changes to detached capture or session routing.
+- [ ] Get a first presented picture, then run a moving workload for at least
+  60 seconds. Exercise fresh launch and resume. A first packet, assembled keyframe
+  or successful RTSP handshake is insufficient evidence of display output.
+- [ ] Confirm the requested codec, resolution and refresh against what was
+  negotiated. Check H.264, HEVC and AV1 independently on systems that advertise
+  them. Add 10-bit HEVC or AV1 with an HDR-ready output for HDR changes.
+- [ ] Confirm the expected renderer and backend in the report. For strict
+  GPU-only runs, confirm the host's capture-to-encode path, zero client CPU
+  pixel copies and continued Wayland presentation. Record whether the compositor
+  used direct scanout when that information is available.
+- [ ] Compare decoder errors and resets, recovery requests, displayed cadence
+  and latency against the last known-good candidate. Keep stream and relevant
+  host logs for failures. A failed hardware check, zero presented pictures or
+  an unexpected software fallback keeps the affected path unverified.
+
+Test SDR on wired LAN first to isolate the media path. For transport changes,
+repeat on the target network after the LAN baseline. Record each row as
+passed, failed, or pending for the specific hardware and candidate. Run the
+applicable hardware rows before promoting a candidate for general use.

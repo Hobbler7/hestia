@@ -110,6 +110,7 @@ jobs:
           test "$(uname -m)" = "${{ matrix.arch }}"
           cargo build --release -p hestia-app -p hestia-cli
           target/release/hestia --version
+          timeout 15s target/release/hestia check-decode --backend software --codec h264 --height 720 --fps 30
 
       - name: Package the Linux GUI with PyroWave
         run: scripts/linux-appimage.sh target/release dist/Hestia-RS-${{ matrix.arch }}.AppImage
