@@ -1,8 +1,18 @@
-import { Theme, IconButton, ActionButton } from "theme.slint";
+import { Theme, Icon, IconButton, ActionButton } from "theme.slint";
+
+export struct ControllerDeadzones {
+    left-stick: int,
+    right-stick: int,
+    left-trigger: int,
+    right-trigger: int,
+}
 
 export struct ControllerPreview {
+    raw-left-stick: float, raw-right-stick: float,
+    raw-left-trigger: float, raw-right-trigger: float,
     device: string,
     playstation: bool,
+    dualshock4: bool,
     buttons: string,
     last-key: string,
     a: bool, b: bool, x: bool, y: bool,
@@ -13,20 +23,32 @@ export struct ControllerPreview {
     lt: float, rt: float,
 }
 
+// Neutral hardware colours keep the legends recognisable across themes.
+// The current theme's accent is reserved for live input.
 component PadKey inherits Rectangle {
     in property <bool> held;
     in property <string> label;
+    in property <bool> outlined;
+    in property <color> ink: #e9edf4;
     border-radius: self.height / 2;
-    border-width: Math.max(1px, self.height * 0.04);
-    border-color: held ? Theme.accent-hover : Theme.faint;
-    background: held ? Theme.accent : Theme.surface;
-    Text {
-        text: root.label;
-        color: root.held ? Theme.on-accent : Theme.text;
-        font-size: parent.height * 0.55;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    background: root.outlined ? transparent : @linear-gradient(180deg, #08090c, #111317 65%, #ffffff35);
+    Rectangle {
+        width: parent.width - parent.height * (root.outlined ? 0.16 : 0.12);
+        height: 84%;
+        y: parent.height * (root.outlined ? 0.08 : 0.045);
+        border-radius: self.height / 2;
+        border-width: Math.max(1px, self.height * 0.035);
+        border-color: root.held ? Theme.accent-hover : root.outlined ? #c3c9d2 : #555961;
+        background: root.held ? @linear-gradient(180deg, Theme.accent-hover, Theme.accent 55%)
+            : root.outlined ? #16181e : @linear-gradient(160deg, #454951, #23262c 50%, #17191e);
+        Text {
+            text: root.label;
+            color: root.held ? Theme.on-accent : root.ink;
+            font-size: parent.height * 0.61;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 }
 
@@ -36,32 +58,77 @@ component Stick inherits Rectangle {
     in property <bool> held;
     in property <string> label;
     private property <bool> moving: dx != 0 || dy != 0;
+    // Limit only the cap to the circular socket. The readout keeps both
+    // original axis values even when the controller reports a square range.
+    private property <float> travel: 0.43 / Math.max(1, Math.sqrt(dx * dx + dy * dy));
     border-radius: self.width / 2;
-    background: Theme.bg;
-    border-width: self.width * 0.035;
-    border-color: held || moving ? Theme.accent : Theme.faint;
-    for i in 2: Rectangle {
-        width: i == 0 ? parent.width * 0.9 : 1px;
-        height: i == 0 ? 1px : parent.height * 0.9;
-        background: Theme.border;
-    }
+    background: @linear-gradient(170deg, #101116, #686b73);
     Rectangle {
-        x: (parent.width - self.width) * (0.5 + 0.45 * root.dx);
-        y: (parent.height - self.height) * (0.5 - 0.45 * root.dy);
-        width: 59%;
-        height: 59%;
+        width: 96%; height: 96%;
         border-radius: self.width / 2;
-        background: root.held ? Theme.accent : Theme.card-hover;
-        border-color: root.moving || root.held ? Theme.accent-hover : Theme.muted;
-        border-width: self.width * 0.055;
-        Text {
-            text: root.label;
-            color: root.held ? Theme.on-accent : root.moving ? Theme.accent : Theme.text;
-            font-size: parent.height * 0.36;
-            font-weight: 600;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        background: @linear-gradient(180deg, #08090b, #24262a);
+        border-width: self.width * 0.022;
+        border-color: root.held || root.moving ? Theme.accent : #080a0f;
+        for i in 2: Rectangle {
+            width: i == 0 ? parent.width * 0.90 : 1px;
+            height: i == 0 ? 1px : parent.height * 0.90;
+            background: #ffffff42;
         }
+        Rectangle {
+            x: (parent.width - self.width) * (0.5 + root.travel * root.dx);
+            y: (parent.height - self.height) * (0.5 - root.travel * root.dy);
+            width: 64%; height: 64%;
+            border-radius: self.width / 2;
+            background: @linear-gradient(160deg, #686b71, #272930 50%, #0b0c10);
+            border-width: self.width * 0.035;
+            border-color: root.moving || root.held ? Theme.accent-hover : #6d7078;
+            Rectangle {
+                width: 78%; height: 78%;
+                border-radius: self.width / 2;
+                background: root.held ? Theme.accent : @linear-gradient(180deg, #17191d, #383b42);
+                border-width: parent.width * 0.02;
+                border-color: #0d0f13;
+                Text {
+                    text: root.label;
+                    color: root.held ? Theme.on-accent : #f1f2f5;
+                    font-size: parent.height * 0.42;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// The rear trigger peeks out above the bumper. Each travels independently
+// behind the shell so the silhouette stays low even with both held.
+component Shoulder inherits Rectangle {
+    in property <bool> right;
+    in property <float> pressure;
+    in property <bool> held;
+    private property <length> u: self.width / 120;
+    Path {
+        x: 0px; y: root.pressure * 4 * root.u;
+        width: 100%; height: 100%;
+        viewbox-width: 120; viewbox-height: 56;
+        commands: root.right
+            ? "M24 24 L25 11 Q26 5 33 5 Q60 2 94 14 Q99 16 99 21 L99 32 Z"
+            : "M96 24 L95 11 Q94 5 87 5 Q60 2 26 14 Q21 16 21 21 L21 32 Z";
+        fill: Theme.accent.mix(#252932, root.pressure);
+        stroke: root.pressure > 0 ? Theme.accent-hover : #b2b9c6;
+        stroke-width: 2 * root.u;
+    }
+    Path {
+        x: 0px; y: root.held ? 3 * root.u : 0px;
+        width: 100%; height: 100%;
+        viewbox-width: 120; viewbox-height: 56;
+        commands: root.right
+            ? "M4 36 Q6 19 24 18 Q66 17 99 29 Q108 32 110 53 L12 49 Z"
+            : "M116 36 Q114 19 96 18 Q54 17 21 29 Q12 32 10 53 L108 49 Z";
+        fill: root.held ? Theme.accent : @linear-gradient(180deg, #545a65, #1c1f27 60%);
+        stroke: root.held ? Theme.accent-hover : #929aa9;
+        stroke-width: 2 * root.u;
     }
 }
 
@@ -70,111 +137,134 @@ component Gamepad inherits Rectangle {
     in property <ControllerPreview> pad;
     private property <length> u: self.width / 600;
     private property <bool> sony: pad.playstation;
+    private property <bool> ds4: pad.dualshock4;
     height: 394 * u;
 
-    for side in 2: shoulder := Rectangle {
-        x: (side == 0 ? 66 : 406) * root.u;
-        y: 4 * root.u;
-        width: 128 * root.u;
-        height: 76 * root.u;
-        property <float> pressure: side == 0 ? root.pad.lt : root.pad.rt;
-        Rectangle {
-            y: 0px;
-            height: 35 * root.u;
-            border-radius: 11 * root.u;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: parent.pressure > 0 ? Theme.accent : Theme.faint;
-            clip: true;
-            Rectangle {
-                x: 0px;
-                width: parent.width * shoulder.pressure;
-                background: Theme.accent.transparentize(0.55);
-            }
-            Text {
-                text: (side == 0 ? (root.sony ? "L2" : "LT") : (root.sony ? "R2" : "RT"))
-                    + "   " + round(shoulder.pressure * 100) + "%";
-                font-size: 19 * root.u;
-                font-weight: 600;
-                color: Theme.text;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-        PadKey {
-            y: 42 * root.u;
-            height: 34 * root.u;
-            label: side == 0 ? (root.sony ? "L1" : "LB") : (root.sony ? "R1" : "RB");
-            held: side == 0 ? root.pad.lb : root.pad.rb;
-        }
+    for side in 2: Shoulder {
+        x: (side == 0 ? 58 : 422) * root.u;
+        y: 52 * root.u;
+        width: 120 * root.u; height: 56 * root.u;
+        right: side == 1;
+        pressure: side == 0 ? root.pad.lt : root.pad.rt;
+        held: side == 0 ? root.pad.lb : root.pad.rb;
     }
 
+    // Outer shell, with a recessed centre on the symmetrical layout.
     Path {
         width: 100%; height: 100%;
         viewbox-width: 600; viewbox-height: 394;
-        commands: "M129 77 C73 77 43 110 28 177 C15 231 2 292 7 346 C11 392 55 403 85 367 L149 296 Q160 285 182 300 C207 318 236 316 257 296 H343 C364 316 393 318 418 300 Q440 285 451 296 L515 367 C545 403 589 392 593 346 C598 292 585 231 572 177 C557 110 527 77 471 77 Q385 86 300 86 Q215 86 129 77 Z";
-        fill: @linear-gradient(175deg, Theme.border, Theme.card-hover 52%, Theme.card);
-        stroke-width: 2 * root.u;
-        stroke: Theme.faint;
+        commands: root.ds4
+            ? "M73 95 Q103 77 158 81 L191 86 H409 L442 81 Q497 77 527 95 C556 124 590 259 591 316 C592 367 570 389 534 387 Q501 385 481 341 L453 286 Q445 273 433 286 Q390 325 346 290 H254 Q210 325 167 286 Q155 273 147 286 L119 341 Q99 385 66 387 C30 389 8 367 9 316 C10 259 44 124 73 95 Z"
+            : "M130 80 C64 80 38 121 20 210 Q2 294 8 351 C13 399 61 402 89 365 L146 293 Q155 282 170 295 Q211 331 255 302 Q300 298 345 302 Q389 331 430 295 Q445 282 454 293 L511 365 C539 402 587 399 592 351 Q598 294 580 210 C562 121 536 80 470 80 Q300 95 130 80 Z";
+        fill: root.ds4 ? @linear-gradient(165deg, #2b2e36, #171a21 75%)
+            : root.sony ? @linear-gradient(170deg, #ffffff, #d5dbe6 42%, #848b9b 92%, #4a4e58)
+            : @linear-gradient(170deg, #626772, #424650 28%, #292c33 64%, #181a20);
+        stroke-width: (root.ds4 ? 3 : 2) * root.u;
+        stroke: root.ds4 ? #c3c9d2 : root.sony ? #aeb4c1 : #646870;
     }
-    Path {
+    if root.sony && !root.ds4: Path {
         width: 100%; height: 100%;
         viewbox-width: 600; viewbox-height: 394;
-        commands: "M10 310 Q32 216 64 230 Q89 242 149 296 M590 310 Q568 216 536 230 Q511 242 451 296";
-        stroke: Theme.faint.transparentize(0.45);
-        stroke-width: 2 * root.u;
+        commands: "M182 84 Q300 93 418 84 C408 159 411 197 454 237 Q469 252 485 328 L454 293 Q445 282 430 295 Q389 331 345 302 Q300 298 255 302 Q211 331 170 295 Q155 282 146 293 L115 328 Q131 252 146 237 C189 197 192 159 182 84 Z";
+        fill: @linear-gradient(180deg, #32353f, #111319 70%, #1d2027);
     }
-
-    if root.sony: Rectangle {
-        x: 231 * root.u; y: 103 * root.u;
-        width: 138 * root.u; height: 80 * root.u;
-        border-radius: 13 * root.u;
+    if !root.sony: Path {
+        width: 100%; height: 100%;
+        viewbox-width: 600; viewbox-height: 394;
+        commands: "M9 351 Q13 279 42 239 C62 214 106 243 151 289 L89 365 C61 402 13 399 9 351 Z M591 351 Q587 279 558 239 C538 214 494 243 449 289 L511 365 C539 402 587 399 591 351 Z";
+        fill: @linear-gradient(180deg, #24272e, #17191e 72%, #101115);
+        stroke-width: 1.5 * root.u;
+        stroke: #ffffff1c;
+    }
+    if root.ds4: Path {
+        width: 100%; height: 100%;
+        viewbox-width: 600; viewbox-height: 394;
+        commands: "M10 315 Q34 358 118 340 M590 315 Q566 358 482 340";
+        stroke-width: 2 * root.u;
+        stroke: #626a79;
+    }
+    if root.ds4: Rectangle {
+        x: 416 * root.u; y: 98 * root.u;
+        width: 138 * root.u; height: self.width;
+        border-radius: self.width / 2;
+        border-color: #626a79;
         border-width: 2 * root.u;
-        border-color: Theme.faint;
-        background: root.pad.touch-click ? Theme.accent : Theme.surface;
-        Rectangle {
-            y: 6 * root.u;
-            width: 64%; height: 3 * root.u;
-            background: root.pad.device == "" ? Theme.border : Theme.info;
-        }
+    }
+    if !root.ds4: Path {
+        width: 100%; height: 100%;
+        viewbox-width: 600; viewbox-height: 394;
+        commands: "M30 184 Q51 78 130 84 Q300 99 470 84 Q549 78 570 184";
+        stroke-width: 2 * root.u;
+        stroke: #ffffff33;
+    }
+    if root.sony: Rectangle {
+        x: (root.ds4 ? 209 : 224) * root.u; y: (root.ds4 ? 89 : 98) * root.u;
+        width: (root.ds4 ? 182 : 152) * root.u; height: (root.ds4 ? 102 : 89) * root.u;
+        border-radius: 15 * root.u;
+        border-width: 3 * root.u;
+        border-color: root.ds4 ? #adb6c6 : root.pad.device == "" ? #626874 : #609fff;
+        background: root.pad.touch-click ? Theme.accent : root.ds4 ? #15171c : @linear-gradient(175deg, #e4e8f1, #a9b1c2);
+    }
+    if root.ds4: Path {
+        width: 100%; height: 100%;
+        viewbox-width: 600; viewbox-height: 394;
+        commands: "M279 202 h4 m5 0 h4 m5 0 h4 m5 0 h4 m5 0 h4 M284 209 h4 m5 0 h4 m5 0 h4 m5 0 h4";
+        stroke: #788190;
+        stroke-width: 3 * root.u;
     }
     for side in 2: PadKey {
-        x: (side == 0 ? 188 : 374) * root.u;
+        outlined: root.ds4;
+        x: (side == 0 ? (root.ds4 ? 179 : 187) : (root.ds4 ? 397 : 379)) * root.u;
         y: 112 * root.u;
-        width: 38 * root.u; height: 30 * root.u;
+        width: (root.ds4 ? 24 : 34) * root.u; height: (root.ds4 ? 36 : 30) * root.u;
         held: side == 0 ? root.pad.back : root.pad.start;
         Path {
-            width: 54%; height: 54%;
+            width: 47%; height: 47%;
             viewbox-width: 20; viewbox-height: 16;
             commands: side == 0 ? "M1 11 V1 H14 V4 M6 5 H19 V15 H6 Z" : "M1 2 H19 M1 8 H19 M1 14 H19";
             stroke-width: 2 * root.u;
-            stroke: parent.held ? Theme.on-accent : Theme.text;
+            stroke: parent.held ? Theme.on-accent : #e7eaf0;
         }
     }
     PadKey {
-        x: 278 * root.u; y: (root.sony ? 205 : 122) * root.u;
-        width: 44 * root.u; height: self.width;
+        outlined: root.ds4;
+        x: 276 * root.u; y: (root.sony ? 219 : 113) * root.u;
+        width: 48 * root.u; height: self.width;
         held: root.pad.guide;
-        Path {
-            width: 50%; height: 50%;
-            viewbox-width: 20; viewbox-height: 20;
-            commands: "M1 10 L10 2 L19 10 H17 V18 H12 V12 H8 V18 H3 V10 Z";
-            fill: parent.held ? Theme.on-accent : Theme.text;
+        Icon {
+            width: 54%; height: 54%;
+            name: "flame";
+            tint: parent.held ? Theme.on-accent : #f1f2f5;
         }
     }
+    if !root.sony: Rectangle {
+        y: 180 * root.u;
+        width: 48 * root.u; height: 4 * root.u;
+        border-radius: 2 * root.u;
+        background: root.pad.device == "" ? #191b20 : Theme.accent;
+    }
     Stick {
-        x: (root.sony ? 161 : 71) * root.u; y: (root.sony ? 198 : 111) * root.u;
-        width: 100 * root.u; height: self.width;
+        x: (root.sony ? 157 : 67) * root.u; y: (root.sony ? 194 : 113) * root.u;
+        width: 108 * root.u; height: self.width;
         dx: root.pad.lx; dy: root.pad.ly; held: root.pad.ls;
         label: root.sony ? "L3" : "LS";
     }
     Stick {
-        x: 339 * root.u; y: 198 * root.u;
-        width: 100 * root.u; height: self.width;
+        x: 335 * root.u; y: 194 * root.u;
+        width: 108 * root.u; height: self.width;
         dx: root.pad.rx; dy: root.pad.ry; held: root.pad.rs;
         label: root.sony ? "R3" : "RS";
     }
 
+    Rectangle {
+        x: (root.ds4 ? 46 : root.sony ? 56 : 152) * root.u;
+        y: (root.ds4 ? 98 : root.sony ? 108 : 189) * root.u;
+        width: (root.ds4 ? 138 : 118) * root.u; height: self.width;
+        border-radius: self.width / 2;
+        background: @linear-gradient(180deg, #0e0f13, #282b32);
+        border-width: 2 * root.u;
+        border-color: root.ds4 ? #626a79 : #ffffff30;
+    }
     // Explicit paths keep diagonals visible on renderers without rotation.
     for dir in [
         {held: pad.up, shape: "M39 8 Q39 3 44 3 H68 Q73 3 73 8 V34 L56 51 L39 34 Z", arrow: "M47 24 L56 14 L65 24 Z"},
@@ -182,37 +272,39 @@ component Gamepad inherits Rectangle {
         {held: pad.down, shape: "M73 104 Q73 109 68 109 H44 Q39 109 39 104 V78 L56 61 L73 78 Z", arrow: "M65 88 L56 98 L47 88 Z"},
         {held: pad.left, shape: "M8 73 Q3 73 3 68 V44 Q3 39 8 39 H34 L51 56 L34 73 Z", arrow: "M24 65 L14 56 L24 47 Z"}
     ]: Rectangle {
-        x: (root.sony ? 65 : 155) * root.u;
-        y: (root.sony ? 105 : 192) * root.u;
+        x: (root.sony ? 59 : 155) * root.u;
+        y: (root.sony ? 111 : 192) * root.u;
         width: 112 * root.u; height: self.width;
         Path {
             width: 100%; height: 100%;
             viewbox-width: 112; viewbox-height: 112;
             commands: dir.shape;
-            fill: dir.held ? Theme.accent : Theme.surface;
+            fill: dir.held ? Theme.accent : root.ds4 ? #16181e : @linear-gradient(160deg, #444851, #23252b);
             stroke-width: 2 * root.u;
-            stroke: dir.held ? Theme.accent-hover : Theme.faint;
+            stroke: dir.held ? Theme.accent-hover : root.ds4 ? #c3c9d2 : #656974;
         }
         Path {
             width: 100%; height: 100%;
             viewbox-width: 112; viewbox-height: 112;
             commands: dir.arrow;
-            fill: dir.held ? Theme.on-accent : Theme.muted;
+            fill: dir.held ? Theme.on-accent : #d3d7de;
         }
     }
 
     for face in [
-        {cx: 479, cy: 205, held: pad.a, name: "A", symbol: "M5 5 L19 19 M19 5 L5 19", tint: Theme.info},
-        {cx: 523, cy: 161, held: pad.b, name: "B", symbol: "M12 3 A9 9 0 1 1 11.99 3 Z", tint: Theme.danger},
-        {cx: 435, cy: 161, held: pad.x, name: "X", symbol: "M4 4 H20 V20 H4 Z", tint: Theme.text},
-        {cx: 479, cy: 117, held: pad.y, name: "Y", symbol: "M12 3 L22 20 H2 Z", tint: Theme.ok}
+        {cx: 485, cy: 211, held: pad.a, name: "A", symbol: "M5 5 L19 19 M19 5 L5 19", tint: root.sony ? #84caff : #8ce271},
+        {cx: 529, cy: 167, held: pad.b, name: "B", symbol: "M12 3 A9 9 0 1 1 11.99 3 Z", tint: #ff797b},
+        {cx: 441, cy: 167, held: pad.x, name: "X", symbol: "M4 4 H20 V20 H4 Z", tint: root.sony ? #ff9cce : #70c3ff},
+        {cx: 485, cy: 123, held: pad.y, name: "Y", symbol: "M12 3 L22 20 H2 Z", tint: root.sony ? #70ebc0 : #ffd35a}
     ]: PadKey {
-        x: (face.cx - 22) * root.u; y: (face.cy - 22) * root.u;
-        width: 44 * root.u; height: self.width;
+        outlined: root.ds4;
+        x: (face.cx - 25) * root.u; y: (face.cy - 25) * root.u;
+        width: 50 * root.u; height: self.width;
         label: root.sony ? "" : face.name;
+        ink: face.tint;
         held: face.held;
         if root.sony: Path {
-            width: 62%; height: 62%;
+            width: 54%; height: 54%;
             viewbox-width: 24; viewbox-height: 24;
             commands: face.symbol;
             stroke-width: 3 * root.u;
@@ -225,6 +317,7 @@ component Readout inherits VerticalLayout {
     in property <string> label;
     in property <string> value;
     in property <bool> active;
+    in property <bool> prominent;
     spacing: 3px;
     Text {
         text: root.label;
@@ -234,31 +327,226 @@ component Readout inherits VerticalLayout {
     Text {
         text: root.value;
         color: root.active ? Theme.accent : Theme.text;
-        font-size: Theme.heading-size;
+        font-size: root.prominent ? Theme.title-size : Theme.heading-size;
         font-weight: 600;
         wrap: word-wrap;
     }
 }
 
+// The square covers the entire reported range, including diagonal extremes
+// outside the circular guide. The small readout keeps X and Y on one line.
+component StickReadout inherits VerticalLayout {
+    in property <string> label;
+    in property <float> dx;
+    in property <float> dy;
+    in property <bool> expanded;
+    spacing: expanded ? 10px : 3px;
+    Text {
+        text: root.label;
+        color: Theme.muted;
+        font-size: Theme.body-size;
+    }
+    if !root.expanded: Text {
+        text: "X " + round(root.dx * 100) + "%   Y " + round(root.dy * 100) + "%";
+        color: Theme.text;
+        font-size: Theme.heading-size;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    if root.expanded: HorizontalLayout {
+        spacing: 10px;
+        Rectangle {
+            width: 68px; height: 68px;
+            border-radius: 10px;
+            background: Theme.surface;
+            Rectangle {
+                width: 54px; height: 54px;
+                border-radius: 27px;
+                border-width: 1px;
+                border-color: Theme.border;
+                for axis in 2: Rectangle {
+                    width: axis == 0 ? parent.width : 1px;
+                    height: axis == 0 ? 1px : parent.height;
+                    background: Theme.faint;
+                }
+                Rectangle {
+                    x: (parent.width - self.width + parent.width * root.dx) / 2;
+                    y: (parent.height - self.height - parent.height * root.dy) / 2;
+                    width: 10px; height: 10px;
+                    border-radius: 5px;
+                    background: Theme.accent;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            for axis in 2: Text {
+                text: (axis == 0 ? "X  " : "Y  ") + round(100 * (axis == 0 ? root.dx : root.dy)) + "%";
+                color: Theme.text;
+                font-size: Theme.heading-size;
+                font-weight: 600;
+            }
+        }
+    }
+}
+
+// Each slider edits a draft. The gamepad uses the filtered output while
+// the two percentages keep drift visible even inside the deadzone.
+component DeadzoneSlider inherits Rectangle {
+    in property <string> label;
+    in property <int> value;
+    in property <float> raw;
+    in property <float> output;
+    in property <bool> connected;
+    in property <bool> want-focus;
+    callback edited(int);
+    callback nav(string) -> bool;
+    callback entered;
+    private property <int> maximum: 90;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: value + "%";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: maximum;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.change(root.value + 1); }
+    accessible-action-decrement => { root.change(root.value - 1); }
+    border-radius: Theme.radius-sm;
+    background: keys.has-focus ? Theme.surface : transparent;
+    border-width: 1px;
+    border-color: keys.has-focus ? Theme.accent : transparent;
+    function change(v: int) {
+        root.edited(Math.clamp(v, 0, root.maximum));
+    }
+    init => { if (root.want-focus) { keys.focus(); } }
+    changed want-focus => { if (root.want-focus) { keys.focus(); } }
+    keys := FocusScope {
+        focus-gained => {
+            root.entered();
+            root.ensure-visible(ScrollBehavior.smooth);
+        }
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.change(root.value + (event.text == Key.RightArrow ? 1 : -1));
+                return accept;
+            }
+            if (root.nav(event.text)) { return accept; }
+            return reject;
+        }
+    }
+    HorizontalLayout {
+        x: 12px; y: 4px;
+        width: parent.width - 24px; height: parent.height / 2;
+        spacing: 6px;
+        Text {
+            text: root.label;
+            font-size: Theme.heading-size;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        if root.connected: Text {
+            text: round(root.raw * 100) + "% → " + round(root.output * 100) + "%";
+            color: Theme.muted;
+            font-size: Theme.caption-size;
+            vertical-alignment: center;
+        }
+        Text {
+            width: 44px;
+            text: root.value + "%";
+            font-size: Theme.heading-size;
+            font-weight: 700;
+            color: Theme.accent;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+    }
+    for side in 2: Rectangle {
+        x: side == 0 ? 0px : parent.width - self.width;
+        y: parent.height - self.height;
+        width: 42px; height: Math.min(38px, parent.height * 0.54);
+        Text {
+            text: side == 0 ? "−" : "+";
+            color: step.has-hover ? Theme.accent : Theme.text;
+            font-size: 21px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        step := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.change(root.value + (side == 0 ? -1 : 1)); }
+        }
+    }
+    drag := TouchArea {
+        x: 42px; y: parent.height - self.height;
+        width: parent.width - 84px; height: Math.min(38px, parent.height * 0.54);
+        mouse-cursor: pointer;
+        function update-value() {
+            root.change(round((self.mouse-x - 9px) / rail.width * root.maximum));
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                self.update-value();
+            }
+        }
+        moved => { if (self.pressed) { self.update-value(); } }
+        rail := Rectangle {
+            width: parent.width - 18px; height: 6px;
+            border-radius: 3px;
+            background: Theme.border;
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.value / root.maximum;
+                border-radius: 3px;
+                background: Theme.accent;
+            }
+            Rectangle {
+                x: parent.width * root.value / root.maximum - self.width / 2;
+                width: 18px; height: 18px;
+                border-radius: 9px;
+                background: drag.pressed ? Theme.accent-hover : Theme.accent;
+                border-width: 2px;
+                border-color: Theme.surface;
+            }
+        }
+    }
+}
+
 component LiveView inherits Rectangle {
+    in property <bool> tuning;
+    in-out property <ControllerDeadzones> zones;
+    in-out property <int> selected;
+    callback nav(string) -> bool;
+    in property <bool> android;
     in property <ControllerPreview> pad;
     private property <bool> stacked: self.width < 620px;
     private property <bool> connected: pad.device != "";
     private property <length> gap: Theme.gap;
-    private property <length> panel-width: stacked ? self.width : Math.clamp(self.width * 0.35, 270px, 440px);
+    private property <length> panel-width: stacked ? self.width
+        : tuning ? Math.clamp(self.width * 0.4, 310px, 470px) : Math.clamp(self.width * 0.35, 270px, 440px);
     private property <length> art-width: stacked ? self.width : self.width - panel-width - gap;
-    private property <length> art-height: stacked ? Math.min(self.width * 0.72, self.height * 0.48) : self.height;
+    private property <length> art-height: stacked
+        ? Math.min(self.width * 0.72, self.height * 0.48, self.height - (tuning ? 400px : 300px)) : self.height;
 
     Rectangle {
         x: 0px; y: 0px;
         width: root.art-width; height: root.art-height;
+        Rectangle {
+            background: @radial-gradient(circle, Theme.accent.transparentize(0.88), Theme.accent.transparentize(1) 66%);
+        }
         Gamepad {
-            width: Math.min(parent.width, parent.height * 600 / 394);
+            // Centre the visible 344 units of the 394-unit viewbox.
+            y: (parent.height - self.height) / 2 - self.width * 25 / 600;
+            width: Math.min(parent.width * 0.97, parent.height * 600 / 344);
             pad: root.pad;
         }
     }
 
-    Rectangle {
+    panel := Rectangle {
+        property <bool> expanded: self.height >= 440px && self.width >= 352px;
         x: parent.width - self.width;
         y: root.stacked ? root.art-height + root.gap : 0px;
         width: root.panel-width;
@@ -268,8 +556,9 @@ component LiveView inherits Rectangle {
         border-color: Theme.panel-edge;
         border-width: 1px;
         VerticalLayout {
-            padding: Theme.short ? 14px : 22px;
-            spacing: parent.height < 365px ? 10px : 18px;
+            padding: root.tuning ? (panel.height < 350px ? 8px : 12px) : Theme.short ? 14px : 22px;
+            spacing: root.tuning ? Math.clamp((parent.height - 340px) / 7, 4px, 16px) : parent.height < 365px ? 10px
+                : panel.expanded ? Math.clamp((parent.height - 365px) / 6, 12px, 28px) : 18px;
             alignment: center;
             HorizontalLayout {
                 spacing: 8px;
@@ -285,55 +574,115 @@ component LiveView inherits Rectangle {
                     text: root.connected ? root.pad.device : "No controller connected";
                     overflow: elide;
                     color: Theme.text;
-                    font-size: Theme.title-size;
+                    font-size: panel.width < 380px ? 18px : Theme.title-size;
                     font-weight: 600;
                 }
             }
             Rectangle { height: 1px; background: Theme.border; }
-            if !root.connected: Text {
+            if root.tuning: VerticalLayout {
+                spacing: Math.clamp((panel.height - 360px) / 6, 2px, 12px);
+                for axis[i] in [
+                    { label: "Left stick", value: root.zones.left-stick, raw: root.pad.raw-left-stick,
+                      output: Math.min(1, Math.sqrt(root.pad.lx * root.pad.lx + root.pad.ly * root.pad.ly)) },
+                    { label: "Right stick", value: root.zones.right-stick, raw: root.pad.raw-right-stick,
+                      output: Math.min(1, Math.sqrt(root.pad.rx * root.pad.rx + root.pad.ry * root.pad.ry)) },
+                    { label: "Left trigger", value: root.zones.left-trigger, raw: root.pad.raw-left-trigger, output: root.pad.lt },
+                    { label: "Right trigger", value: root.zones.right-trigger, raw: root.pad.raw-right-trigger, output: root.pad.rt }
+                ]: DeadzoneSlider {
+                    height: Math.clamp((panel.height - 60px) / 4, 58px, 90px);
+                    label: axis.label;
+                    raw: axis.raw;
+                    output: axis.output;
+                    connected: root.connected;
+                    value: axis.value;
+                    want-focus: root.selected == i + 3;
+                    entered => { root.selected = i + 3; }
+                    nav(k) => { return root.nav(k); }
+                    edited(v) => {
+                        if (i == 0) { root.zones.left-stick = v; }
+                        if (i == 1) { root.zones.right-stick = v; }
+                        if (i == 2) { root.zones.left-trigger = v; }
+                        if (i == 3) { root.zones.right-trigger = v; }
+                    }
+                }
+            }
+            if !root.tuning && !root.connected: Text {
+                font-size: Theme.body-size;
                 text: "Connect a Bluetooth or USB controller to start testing.";
                 color: Theme.muted;
                 wrap: word-wrap;
             }
-            if root.connected: Readout {
+            if !root.tuning && root.connected: Readout {
                 label: "GameStream buttons";
+                prominent: panel.expanded;
                 value: root.pad.buttons == "none" ? "None held" : root.pad.buttons;
                 active: root.pad.buttons != "none";
             }
-            if root.connected: HorizontalLayout {
-                spacing: 8px;
-                for side in 2: Readout {
+            if !root.tuning && root.connected: HorizontalLayout {
+                spacing: 16px;
+                for side in 2: StickReadout {
                     label: side == 0 ? "Left stick" : "Right stick";
-                    value: "X " + round((side == 0 ? root.pad.lx : root.pad.rx) * 100)
-                        + "%   Y " + round((side == 0 ? root.pad.ly : root.pad.ry) * 100) + "%";
+                    dx: side == 0 ? root.pad.lx : root.pad.rx;
+                    dy: side == 0 ? root.pad.ly : root.pad.ry;
+                    expanded: panel.expanded;
                 }
             }
-            if root.connected: HorizontalLayout {
-                spacing: 12px;
-                for side in 2: VerticalLayout {
-                    spacing: 5px;
+            if !root.tuning && root.connected: HorizontalLayout {
+                spacing: 16px;
+                for side in 2: meter := VerticalLayout {
+                    spacing: panel.expanded ? 9px : 5px;
                     property <float> value: side == 0 ? root.pad.lt : root.pad.rt;
-                    Text {
-                        text: (side == 0 ? "LT   " : "RT   ") + round(parent.value * 255) + " / 255";
-                        color: Theme.muted;
-                        font-size: Theme.body-size;
+                    property <bool> held: side == 0 ? root.pad.lb : root.pad.rb;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 30px; height: 21px;
+                            border-radius: 5px;
+                            border-width: 1px;
+                            border-color: meter.held ? Theme.accent : Theme.faint;
+                            background: meter.held ? Theme.accent : Theme.surface;
+                            Text {
+                                text: root.pad.playstation ? (side == 0 ? "L1" : "R1") : (side == 0 ? "LB" : "RB");
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                color: meter.held ? Theme.on-accent : Theme.text;
+                                font-size: Theme.caption-size;
+                                font-weight: 600;
+                            }
+                        }
+                        Text {
+                            text: root.pad.playstation ? (side == 0 ? "L2" : "R2") : (side == 0 ? "LT" : "RT");
+                            vertical-alignment: center;
+                            color: Theme.muted;
+                            font-size: Theme.body-size;
+                        }
+                        Text {
+                            text: (panel.width >= 380px ? round(meter.value * 100) + "%   " : "")
+                                + round(meter.value * 255) + "/255";
+                            vertical-alignment: center;
+                            horizontal-alignment: right;
+                            color: Theme.text;
+                            font-size: Theme.body-size;
+                            font-weight: 600;
+                        }
                     }
                     track := Rectangle {
                         property <float> fraction: parent.value;
-                        height: 5px;
-                        border-radius: 3px;
+                        height: panel.expanded ? 8px : 5px;
+                        border-radius: self.height / 2;
                         background: Theme.border;
                         Rectangle {
                             x: 0px;
                             width: parent.width * track.fraction;
-                            border-radius: 3px;
+                            border-radius: parent.border-radius;
                             background: Theme.accent;
                         }
                     }
                 }
             }
-            if root.connected: Readout {
-                label: "Last Android key";
+            if !root.tuning && root.connected && panel.expanded: Rectangle { height: 1px; background: Theme.border; }
+            if !root.tuning && root.connected: Readout {
+                label: root.android ? "Last Android key" : "Last evdev key";
                 value: root.pad.last-key == "" ? "Press a button" : root.pad.last-key;
             }
         }
@@ -341,8 +690,13 @@ component LiveView inherits Rectangle {
 }
 
 export component ControllerTester inherits Rectangle {
+    in property <bool> android;
     callback close;
-    callback preview() -> ControllerPreview;
+    in-out property <bool> tuning;
+    private property <ControllerDeadzones> zones;
+    callback load-zones(bool) -> ControllerDeadzones;
+    callback save-zones(ControllerDeadzones) -> string;
+    callback preview(ControllerDeadzones) -> ControllerPreview;
     callback read() -> string;
     callback copy-report(string) -> string;
     callback share-report(string) -> string;
@@ -357,18 +711,39 @@ export component ControllerTester inherits Rectangle {
         if (root.details) {
             root.report = root.read();
         } else {
-            root.pad = root.preview();
+            root.pad = root.preview(root.zones);
         }
     }
-    init => { root.refresh(); }
+    function start-view() {
+        root.status = "";
+        root.details = false;
+        root.zones = root.load-zones(false);
+        root.selected = root.tuning ? 3 : 0;
+        scroll.content-y = 0px;
+        root.refresh();
+    }
+    init => { root.start-view(); }
+    changed tuning => { root.start-view(); }
+    changed zones => { if (root.tuning) { root.status = ""; root.refresh(); } }
     Timer {
         interval: root.details ? 250ms : 16ms;
         running: true;
         triggered => { root.refresh(); }
     }
     function navigate(k: string) -> bool {
+        if (root.tuning) {
+            if (k == Key.UpArrow || k == Key.DownArrow) {
+                if (root.selected < 3) {
+                    if (k == Key.DownArrow) { root.selected = 3; }
+                } else {
+                    root.selected = Math.clamp(root.selected + (k == Key.DownArrow ? 1 : -1), 2, 6);
+                }
+                return true;
+            }
+            if (k == Key.Return || k == " ") { root.selected = 2; return true; }
+        }
         if (k == Key.RightArrow || k == Key.LeftArrow) {
-            root.selected = Math.clamp(root.selected + (k == Key.RightArrow ? 1 : -1), 0, 3);
+            root.selected = Math.clamp(root.selected + (k == Key.RightArrow ? 1 : -1), 0, root.tuning ? 2 : 4);
             return true;
         }
         if (k == Key.DownArrow || k == Key.UpArrow) {
@@ -391,7 +766,7 @@ export component ControllerTester inherits Rectangle {
                 clicked => { root.close(); }
             }
             Text {
-                text: root.width < 420px ? "Tester" : "Controller tester";
+                text: root.tuning ? "Deadzones" : root.width < 420px ? "Tester" : "Controller tester";
                 color: Theme.text;
                 font-weight: 700;
                 font-size: Theme.compact ? Theme.title-size : Theme.display-size;
@@ -399,7 +774,25 @@ export component ControllerTester inherits Rectangle {
                 horizontal-stretch: 1;
                 overflow: elide;
             }
-            ActionButton {
+            if root.tuning: ActionButton {
+                text: "Reset";
+                want-focus: root.selected == 1;
+                entered => { root.selected = 1; }
+                nav(k) => { return root.navigate(k); }
+                clicked => { root.zones = root.load-zones(true); }
+            }
+            if root.tuning: ActionButton {
+                text: "Save";
+                kind: 1;
+                want-focus: root.selected == 2;
+                entered => { root.selected = 2; }
+                nav(k) => { return root.navigate(k); }
+                clicked => {
+                    root.status = root.save-zones(root.zones);
+                    if (root.status == "") { root.close(); }
+                }
+            }
+            if !root.tuning: ActionButton {
                 text: root.details ? "Preview" : "Report";
                 want-focus: root.selected == 1;
                 entered => { root.selected = 1; }
@@ -410,29 +803,50 @@ export component ControllerTester inherits Rectangle {
                     scroll.content-y = 0px;
                 }
             }
-            IconButton {
+            if !root.tuning: IconButton {
                 icon: "clipboard"; label: "Copy report";
                 want-focus: root.selected == 2;
                 entered => { root.selected = 2; }
                 nav(k) => { return root.navigate(k); }
                 clicked => { root.status = root.copy-report(root.read()); }
             }
-            IconButton {
-                icon: "share"; label: "Share report";
+            if !root.tuning: IconButton {
+                icon: root.android ? "share" : "download";
+                label: root.android ? "Share report" : "Save report and open folder";
                 want-focus: root.selected == 3;
                 entered => { root.selected = 3; }
                 nav(k) => { return root.navigate(k); }
                 clicked => { root.status = root.share-report(root.read()); }
+            }
+            if !root.tuning && root.width >= 600px: ActionButton {
+                text: "Deadzones";
+                want-focus: root.selected == 4;
+                entered => { root.selected = 4; }
+                nav(k) => { return root.navigate(k); }
+                clicked => { root.tuning = true; }
+            }
+            if !root.tuning && root.width < 600px: IconButton {
+                icon: "settings"; label: "Deadzones";
+                want-focus: root.selected == 4;
+                entered => { root.selected = 4; }
+                nav(k) => { return root.navigate(k); }
+                clicked => { root.tuning = true; }
             }
         }
         scroll := Flickable {
             vertical-stretch: 1;
             content-width: self.width;
             content-height: root.details ? report-text.preferred-height
-                : Math.max(self.height, self.width < 620px ? 600px : 300px);
+                : root.tuning ? Math.max(self.height, self.width < 620px ? 620px : 292px)
+                : Math.max(self.height, self.width < 620px ? 600px : 290px);
             property <length> bottom: Math.min(0px, self.height - self.content-height);
             changed bottom => { self.content-y = Math.max(self.content-y, self.bottom); }
             if !root.details: LiveView {
+                tuning: root.tuning;
+                zones <=> root.zones;
+                selected <=> root.selected;
+                nav(k) => { return root.navigate(k); }
+                android: root.android;
                 width: scroll.width;
                 height: scroll.content-height;
                 pad: root.pad;
@@ -447,7 +861,13 @@ export component ControllerTester inherits Rectangle {
             }
         }
         Text {
-            text: root.status != "" ? root.status : root.details
+            text: root.status != "" ? root.status
+                : root.tuning ? (root.pad.device == "" ? "Connect a controller to preview. Save applies to all physical controllers on this device."
+                    : "Input → output. Raise each deadzone until the resting output is zero. Save applies to all physical controllers.")
+                : !root.android ? (root.details
+                    ? "Scroll with the mouse wheel or arrow keys. Copy or save the full report."
+                    : "Test buttons, sticks and triggers. Use the mouse or keyboard to navigate and Esc to return.")
+                : root.details
                 ? "Use the remote or keyboard to scroll. Copy or share to export the full report."
                 : "Test buttons, sticks and triggers. Navigate with touch, a keyboard or the TV remote.";
             font-size: Theme.body-size;

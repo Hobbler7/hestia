@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "android")]
 use super::android::with_helper;
+use hestia_core::settings::ControllerDeadzones;
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod controllers {
@@ -59,10 +60,20 @@ mod controllers {
     }
 }
 
+pub fn controller_deadzones() -> ControllerDeadzones {
+    controllers::state().deadzones
+}
+
+pub(crate) fn set_controller_deadzones(zones: ControllerDeadzones) {
+    controllers::state().deadzones = zones.bounded();
+}
+
 /// Intercept gamepad input outside a stream only while the dialog is open.
 pub(crate) fn record_gamepad(done: Option<Box<dyn FnOnce(u32) + Send>>) {
+    let mut pads = crate::gamepad::Controllers::new();
+    pads.deadzones = controller_deadzones();
     *controllers::RECORDER.lock().unwrap() = done.map(|done| controllers::Recorder {
-        pads: Default::default(),
+        pads,
         recording: Default::default(),
         done: Some(done),
     });
@@ -172,7 +183,7 @@ fn rumble_device(device: i32, low: u16, high: u16) {
 
 /// Whether a stream is running (controllers then drive the host).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(super) fn streaming() -> bool {
+pub(crate) fn streaming() -> bool {
     controllers::active()
 }
 
@@ -220,7 +231,7 @@ pub(super) fn android_gamepad_event(event: &android_activity::input::InputEvent<
     }
 }
 
-/// Shared sampling: the debug tester must inspect exactly the same axes as streaming.
+/// Shared sampling: the controller tester must inspect exactly the same axes as streaming.
 #[cfg(target_os = "android")]
 pub(super) fn android_axes(motion: &android_activity::input::MotionEvent<'_>) -> crate::gamepad::Axes {
     use crate::gamepad::Axes;

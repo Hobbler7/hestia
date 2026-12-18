@@ -87,16 +87,67 @@ fn dpad_can_open_an_app_after_quitting_the_running_app() {
     assert_eq!(launched.get(), 1, "the D-pad should reach the Desktop tile after Quit");
 }
 
+fn focus_deadzones(ui: &AppWindow) {
+    // From About, pass the statistics, report and other settings rows.
+    for _ in 0..60 {
+        press(ui, Key::DownArrow);
+    }
+    for _ in 0..7 {
+        press(ui, Key::UpArrow);
+    }
+}
+
+#[test]
+fn tester_opens_from_home_without_hosts_and_returns_focus() {
+    let ui = tv_window();
+    settle();
+    // Empty state, then Refresh, Settings, Controller tester.
+    for key in [
+        Key::DownArrow,
+        Key::UpArrow,
+        Key::RightArrow,
+        Key::RightArrow,
+        Key::Return,
+    ] {
+        press(&ui, key);
+    }
+    assert!(ui.get_controller_tester());
+    assert!(!ui.get_debug_options());
+    press(&ui, Key::Back);
+    assert_eq!(ui.get_screen(), 0);
+    assert!(!ui.get_controller_tester());
+    press(&ui, Key::Return);
+    assert!(ui.get_controller_tester());
+    press(&ui, Key::Escape);
+    press(&ui, Key::RightArrow);
+    press(&ui, Key::Return);
+    assert!(ui.get_add_visible());
+}
+
 #[test]
 fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
+    exercise_controller_tester(true);
+}
+
+#[test]
+fn desktop_controller_tester_is_keyboard_navigable_and_stops_polling_on_exit() {
+    exercise_controller_tester(false);
+}
+
+fn exercise_controller_tester(android: bool) {
     let ui = tv_window();
-    ui.window().set_size(LogicalSize::new(960.0, 540.0));
+    ui.set_is_android(android);
+    ui.set_desktop_gamepads(!android);
+    ui.set_cfg_physical_keyboard(!android);
+    ui.set_stream_pointer_capture_available(!android);
+    let size = if android { (960.0, 540.0) } else { (1280.0, 720.0) };
+    ui.window().set_size(LogicalSize::new(size.0, size.1));
     let active = Rc::new(Cell::new(false));
     let capture = active.clone();
     ui.on_controller_tester_toggle(move |enabled| capture.set(enabled));
     let previews = Rc::new(Cell::new(0));
     let frames = previews.clone();
-    ui.on_controller_tester_preview(move || {
+    ui.on_controller_tester_preview(move |_| {
         frames.set(frames.get() + 1);
         hestia_app::ControllerPreview {
             device: "Wireless Controller".into(),
@@ -110,7 +161,7 @@ fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
     let reads = reports.clone();
     ui.on_controller_tester_read(move || {
         reads.set(reads.get() + 1);
-        "Android report\n".repeat(100).into()
+        "Controller report\n".repeat(100).into()
     });
     let exported = Rc::new(Cell::new(false));
     let copy = exported.clone();
@@ -119,17 +170,31 @@ fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
         "Copied".into()
     });
 
-    ui.set_debug_options(true);
+    let saved = Rc::new(Cell::new(false));
+    let save = saved.clone();
+    ui.on_controller_tester_share(move |report| {
+        save.set(report.lines().count() == 100);
+        "Exported".into()
+    });
     ui.set_screen(3);
     settle();
-    // The tester is the last Debug row on Android.
-    for _ in 0..60 {
-        press(&ui, Key::DownArrow);
-    }
+    // The tester is directly above deadzones, without unlocking Debug.
+    focus_deadzones(&ui);
+    press(&ui, Key::UpArrow);
     press(&ui, Key::Return);
     assert!(active.get());
     assert!(previews.get() > 0);
     assert_eq!(reports.get(), 0);
+    let label = if android {
+        "Share report"
+    } else {
+        "Save report and open folder"
+    };
+    assert!(
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .is_some()
+    );
     press(&ui, Key::RightArrow);
     press(&ui, Key::Return);
     assert!(reports.get() > 0);
@@ -138,6 +203,10 @@ fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
     press(&ui, Key::RightArrow);
     press(&ui, Key::Return);
     assert!(exported.get());
+    press(&ui, Key::RightArrow);
+    press(&ui, Key::Return);
+    assert!(saved.get());
+    press(&ui, Key::LeftArrow);
     assert_eq!(previews.get(), count);
     press(&ui, Key::LeftArrow);
     press(&ui, Key::Return);
@@ -154,4 +223,74 @@ fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
     ui.set_screen(0);
     settle();
     assert!(!active.get());
+}
+
+#[test]
+fn deadzones_preview_a_draft_and_discard_it_on_back() {
+    let ui = tv_window();
+    let preview = Rc::new(Cell::new(0));
+    let current = preview.clone();
+    ui.on_controller_tester_preview(move |zones| {
+        current.set(zones.left_stick);
+        Default::default()
+    });
+    ui.on_controller_deadzones(|defaults| hestia_app::ControllerDeadzones {
+        left_stick: if defaults { 7 } else { 12 },
+        ..Default::default()
+    });
+    let saved = Rc::new(Cell::new(false));
+    let save = saved.clone();
+    ui.on_save_controller_deadzones(move |_| {
+        save.set(true);
+        Default::default()
+    });
+    ui.set_screen(3);
+    ui.set_controller_tester(true);
+    settle();
+    for _ in 0..4 {
+        press(&ui, Key::RightArrow);
+    }
+    press(&ui, Key::Return);
+    assert!(ui.get_tuning_controller());
+    press(&ui, Key::RightArrow);
+    assert_eq!(preview.get(), 13);
+    press(&ui, Key::UpArrow);
+    press(&ui, Key::LeftArrow);
+    press(&ui, Key::Return);
+    assert_eq!(preview.get(), 7);
+    press(&ui, Key::Escape);
+    assert!(ui.get_controller_tester());
+    assert!(!ui.get_tuning_controller());
+    assert_eq!(preview.get(), 12);
+    assert!(!saved.get());
+}
+
+#[test]
+fn controller_deadzones_can_be_saved_without_debug_or_a_connected_pad() {
+    let ui = tv_window();
+    ui.set_is_android(false);
+    ui.set_desktop_gamepads(true);
+    ui.set_screen(3);
+    let saved = Rc::new(Cell::new([0; 4]));
+    let save = saved.clone();
+    ui.on_save_controller_deadzones(move |z| {
+        save.set([z.left_stick, z.right_stick, z.left_trigger, z.right_trigger]);
+        Default::default()
+    });
+    settle();
+    focus_deadzones(&ui);
+    press(&ui, Key::Return);
+    assert!(ui.get_tuning_controller());
+    for i in 1..=4 {
+        for _ in 0..i {
+            press(&ui, Key::RightArrow);
+        }
+        press(&ui, Key::DownArrow);
+    }
+    press(&ui, Key::Return);
+    press(&ui, Key::Return);
+    assert_eq!(saved.get(), [1, 2, 3, 4]);
+    assert!(!ui.get_controller_tester());
+    press(&ui, Key::Return);
+    assert!(ui.get_tuning_controller(), "focus returned to the deadzones row");
 }

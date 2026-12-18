@@ -268,6 +268,48 @@ impl StatsPosition {
     ];
 }
 
+/// Inner deadzones for physical controllers on this client, in percent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControllerDeadzones {
+    pub left_stick: u8,
+    pub right_stick: u8,
+    pub left_trigger: u8,
+    pub right_trigger: u8,
+}
+
+impl ControllerDeadzones {
+    // Leave some travel to reach full scale.
+    pub const MAX: u8 = 90;
+    pub const OFF: Self = Self {
+        left_stick: 0,
+        right_stick: 0,
+        left_trigger: 0,
+        right_trigger: 0,
+    };
+
+    pub fn bounded(self) -> Self {
+        Self {
+            left_stick: self.left_stick.min(Self::MAX),
+            right_stick: self.right_stick.min(Self::MAX),
+            left_trigger: self.left_trigger.min(Self::MAX),
+            right_trigger: self.right_trigger.min(Self::MAX),
+        }
+    }
+}
+
+impl Default for ControllerDeadzones {
+    fn default() -> Self {
+        // Preserve the original platform mappings for existing installations.
+        let stick = if cfg!(target_os = "android") { 7 } else { 0 };
+        Self {
+            left_stick: stick,
+            right_stick: stick,
+            ..Self::OFF
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StreamSettings {
@@ -353,6 +395,7 @@ pub struct StreamSettings {
     pub orientation: StreamOrientation,
     /// Local keyboard and controller commands. Never sent to a host profile.
     pub shortcuts: crate::shortcuts::Shortcuts,
+    pub controller_deadzones: ControllerDeadzones,
 }
 
 impl StreamSettings {
@@ -401,6 +444,7 @@ impl Default for StreamSettings {
             onscreen_controller: false,
             orientation: StreamOrientation::Landscape,
             shortcuts: crate::shortcuts::Shortcuts::default(),
+            controller_deadzones: ControllerDeadzones::default(),
         }
     }
 }
@@ -504,6 +548,23 @@ impl StreamSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_controller_settings_are_backward_compatible() {
+        let mut settings: StreamSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.controller_deadzones, ControllerDeadzones::default());
+        settings.controller_deadzones = ControllerDeadzones {
+            left_stick: 15,
+            right_stick: 9,
+            left_trigger: 3,
+            right_trigger: 8,
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: StreamSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.controller_deadzones, settings.controller_deadzones);
+        let legacy: ControllerDeadzones = serde_json::from_str(r#"{"left_stick":255}"#).unwrap();
+        assert_eq!(legacy.bounded().left_stick, ControllerDeadzones::MAX);
+    }
 
     #[test]
     fn vulkan_encoder_preference_applies_to_sdr() {

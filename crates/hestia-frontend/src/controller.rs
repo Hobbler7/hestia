@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use hestia_core::nvhttp::{AppInfo, PairingOutcome, PairingPin};
+use hestia_core::settings::ControllerDeadzones;
 use hestia_core::shortcuts::{ShortcutAction, ShortcutBinding, Shortcuts};
 use hestia_core::{DeviceInfo, HestiaClient, HostSnapshot, Preset, presets};
 use log::{info, warn};
@@ -333,6 +334,7 @@ impl Controller {
                 info!("device: {device}");
             }
             let settings = core.settings();
+            platform::set_controller_deadzones(settings.controller_deadzones);
             let debug = core.debug_options();
             c.touch_mode.store(settings.touch().index() as u8, Ordering::Relaxed);
             let client_id = core.identity().unique_id().to_owned();
@@ -1299,6 +1301,18 @@ impl Controller {
 
     pub fn settings_saved(self: &Shared) {
         self.toast("Settings saved");
+    }
+
+    /// Controller calibration is local to this client, independent of the
+    /// currently selected host. Publish it to the input path only after save.
+    pub fn save_controller_deadzones(&self, zones: ControllerDeadzones) -> Result<(), String> {
+        let core = self.core().ok_or("Hestia is still starting. Try again.")?;
+        let mut settings = core.settings();
+        settings.controller_deadzones = zones.bounded();
+        core.set_settings(settings)
+            .map_err(|e| format!("Could not save deadzones: {e}"))?;
+        platform::set_controller_deadzones(zones);
+        Ok(())
     }
 
     /// Settings → a shortcut's Apply (`which`: its place in

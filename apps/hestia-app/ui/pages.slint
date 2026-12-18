@@ -177,6 +177,15 @@ export component HostsPage inherits Page {
     callback add-host;
     callback refresh;
     callback settings;
+    in property <bool> tester-available;
+    in-out property <bool> testing-controller;
+    private property <int> add-row: root.tester-available ? -5 : -4;
+
+    changed testing-controller => {
+        if (!root.testing-controller) {
+            if (Nav.keyboard) { root.nav = -4; } else { home-scope.focus(); }
+        }
+    }
 
     // Keep the target by id while background checks can refresh the list.
     private property <HostCard> action-host;
@@ -190,9 +199,9 @@ export component HostsPage inherits Page {
         root.nav = -1;
     }
 
-    // Focus: a host card (0…), the header's Refresh (-2), Settings (-3) and
-    // Add host (-4, the floating button on phones), or the empty page's
-    // buttons (10, 11).
+    // Header order is Refresh (-2), Settings (-3), optional tester (-4),
+    // then Add host (floating on phones). Host cards start at 0 and the
+    // empty page's actions use 10 and 11.
     property <int> nav: -1;
     focus-first => {
         if (root.nav == -1) {
@@ -238,7 +247,7 @@ export component HostsPage inherits Page {
             } else if (key == Key.DownArrow && Math.floor(from / root.cols) < Math.floor((n - 1) / root.cols)) {
                 root.nav = n - 1;
             } else if (key == Key.DownArrow && Theme.compact) {
-                root.nav = -4;
+                root.nav = root.add-row;
             } else if (key == Key.UpArrow && from >= root.cols) {
                 root.nav = from - root.cols;
             } else if (key == Key.UpArrow) {
@@ -248,18 +257,18 @@ export component HostsPage inherits Page {
             }
             return true;
         }
-        if (from == -4 && Theme.compact) {
+        if (from == root.add-row && Theme.compact) {
             if (key == Key.UpArrow) {
                 root.nav = n > 0 ? n - 1 : -2;
                 return true;
             }
             if (key == Key.LeftArrow) {
-                root.nav = -3;
+                root.nav = root.add-row + 1;
                 return true;
             }
             return false;
         }
-        if (key == Key.RightArrow && from > -4) {
+        if (key == Key.RightArrow && from > root.add-row) {
             root.nav = from - 1;
         } else if (key == Key.LeftArrow && from < -2) {
             root.nav = from + 1;
@@ -375,18 +384,34 @@ export component HostsPage inherits Page {
                     }
                 }
             }
+            if root.tester-available: VerticalLayout {
+                alignment: center;
+                ActionButton {
+                    icon: "gamepad";
+                    text: root.width >= 840px ? "Controller tester" : "";
+                    accessible-label: "Controller tester";
+                    kind: self.text == "" ? 3 : 0;
+                    want-focus: root.nav == -4;
+                    nav(key) => { return root.move(-4, key); }
+                    entered => { root.nav = -4; }
+                    clicked => {
+                        root.nav = -1;
+                        root.testing-controller = true;
+                    }
+                }
+            }
             if !Theme.compact: VerticalLayout {
                 alignment: center;
                 ActionButton {
                     text: "Add host";
                     icon: "add";
                     kind: 1;
-                    want-focus: root.nav == -4;
+                    want-focus: root.nav == root.add-row;
                     nav(key) => {
-                        return root.move(-4, key);
+                        return root.move(root.add-row, key);
                     }
                     entered => {
-                        root.nav = -4;
+                        root.nav = root.add-row;
                     }
                     clicked => {
                         root.add-host();
@@ -476,12 +501,12 @@ export component HostsPage inherits Page {
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 6px;
         drop-shadow-color: self.focused ? Theme.glow : #00000090;
-        want-focus: root.nav == -4;
+        want-focus: root.nav == root.add-row;
         nav(key) => {
-            return root.move(-4, key);
+            return root.move(root.add-row, key);
         }
         entered => {
-            root.nav = -4;
+            root.nav = root.add-row;
         }
         clicked => {
             root.add-host();
@@ -1524,6 +1549,11 @@ export component SettingsPage inherits Page {
     callback debug-verbose-log-toggled(bool);
     callback debug-copy-info;
     callback debug-hide;
+    in property <bool> tester-available;
+    callback open-deadzones;
+    private property <int> controller-tester-row: root.gamepad-row + root.gamepad-actions.length;
+    private property <int> deadzones-row: root.controller-tester-row + 1;
+    private property <int> tester-return;
     in-out property <bool> testing-controller;
 
     property <[string]> preset-names: ["Custom", "Fast", "Balanced", "Quality", "Battery saver"];
@@ -1536,7 +1566,6 @@ export component SettingsPage inherits Page {
     property <int> theme-row: 36;
     property <int> launch-row: 37;
     property <int> preview-row: 38;
-    property <int> controller-tester-row: 39;
     property <int> statistics-row: 40;
     property <int> stats-layout-row: 45;
     property <int> stats-position-row: 46;
@@ -1563,8 +1592,8 @@ export component SettingsPage inherits Page {
     // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28),
     // Strict GPU-only (48), Vulkan Video decoding (49, desktop), 9…14,
     // Vulkan Video (47), Host audio (16), Media encryption (44), Optimize (17), 18,
-    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts (50…52), Report (20),
-    // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33, then 39 on Android) once unlocked.
+    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts, tester and deadzones (50…54), Report (20),
+    // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33) once unlocked.
     property <int> nav: -1;
     focus-first => {
         if (root.nav == -1) {
@@ -1591,17 +1620,17 @@ export component SettingsPage inherits Page {
         }
     }
     property <int> keyboard-count: root.physical-keyboard ? 3 : 0;
-    property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length;
-    property <int> debug-count: root.debug-options ? (root.android ? 4 : 3) : 0;
+    property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length + (root.tester-available ? 2 : 0);
+    property <int> debug-count: root.debug-options ? 3 : 0;
     changed debug-options => {
-        if (!root.debug-options && ((root.nav >= 31 && root.nav <= 33) || root.nav == root.controller-tester-row)) {
+        if (!root.debug-options && root.nav >= 31 && root.nav <= 33) {
             root.nav = 23;
         }
     }
     changed testing-controller => {
         if (!root.testing-controller) {
             if (Nav.keyboard) {
-                root.nav = root.controller-tester-row;
+                root.nav = root.tester-return;
             } else {
                 home-scope.focus();
             }
@@ -1629,7 +1658,6 @@ export component SettingsPage inherits Page {
     pure function pos(i: int) -> int {
         return i < 18 ? i
             : i >= root.gamepad-row ? 18 + root.keyboard-count + (i - root.gamepad-row)
-            : i == root.controller-tester-row ? 25 + root.shortcut-count
             : i >= 31 ? 22 + root.shortcut-count + (i - 31)
             : i >= 25 ? 18 + (i - 25)
             : 18 + root.shortcut-count + (i - 20);
@@ -1639,7 +1667,6 @@ export component SettingsPage inherits Page {
             : p < 18 + root.keyboard-count ? 25 + (p - 18)
             : p < 18 + root.shortcut-count ? root.gamepad-row + (p - 18 - root.keyboard-count)
             : p < 22 + root.shortcut-count ? 20 + (p - 18 - root.shortcut-count)
-            : p == 25 + root.shortcut-count ? root.controller-tester-row
             : 31 + (p - 22 - root.shortcut-count);
     }
     pure function valid(i: int) -> bool {
@@ -2425,6 +2452,36 @@ export component SettingsPage inherits Page {
                         }
                     }
 
+                    if root.tester-available: Group {
+                        title: "Controllers";
+                        ActionRow {
+                            label: "Controller tester";
+                            hint: "Test buttons, sticks and triggers in a live 2D preview";
+                            icon: "gamepad";
+                            want-focus: root.at(root.controller-tester-row);
+                            nav(k) => { return root.move(root.controller-tester-row, k); }
+                            entered => { root.nav = root.controller-tester-row; }
+                            clicked => {
+                                root.nav = -1;
+                                root.tester-return = root.controller-tester-row;
+                                root.testing-controller = true;
+                            }
+                        }
+                        ActionRow {
+                            label: "Controller deadzones";
+                            hint: "Adjust how far each stick or trigger moves before it responds";
+                            icon: "settings";
+                            want-focus: root.at(root.deadzones-row);
+                            nav(k) => { return root.move(root.deadzones-row, k); }
+                            entered => { root.nav = root.deadzones-row; }
+                            clicked => {
+                                root.tester-return = root.deadzones-row;
+                                root.nav = -1;
+                                root.open-deadzones();
+                            }
+                        }
+                    }
+
                     Group {
                         title: "Diagnostics";
                         SwitchRow {
@@ -2612,18 +2669,6 @@ export component SettingsPage inherits Page {
                             }
                             clicked => {
                                 root.debug-hide();
-                            }
-                        }
-                        if root.android: ActionRow {
-                            label: "Controller tester";
-                            hint: "Preview buttons, sticks and triggers in 2D and inspect raw Android inputs";
-                            icon: "gamepad";
-                            want-focus: root.at(root.controller-tester-row);
-                            nav(k) => { return root.move(root.controller-tester-row, k); }
-                            entered => { root.nav = root.controller-tester-row; }
-                            clicked => {
-                                root.nav = -1;
-                                root.testing-controller = true;
                             }
                         }
                     }
