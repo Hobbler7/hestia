@@ -361,9 +361,6 @@ pub trait View {
     fn settings_form(&self) -> SettingsForm;
     /// `VideoScale` index, without reloading the rest of the form.
     fn set_cfg_video_scale(&self, scale: i32);
-    fn set_cfg_profile_names(&self, names: Vec<String>);
-    fn set_cfg_profile_pick(&self, index: i32);
-    fn cfg_profile_pick(&self) -> i32;
 }
 
 #[cfg(test)]

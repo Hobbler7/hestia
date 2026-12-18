@@ -23,7 +23,7 @@ use hestia_core::{DeviceInfo, HestiaClient, HostSnapshot, Preset, presets};
 use log::{info, warn};
 
 use crate::presentation::GpuWindow;
-use crate::ui::{Art, Screen, UiHandle, View};
+use crate::ui::{Art, Screen, SettingsForm, UiHandle, View};
 use crate::{platform, view};
 
 mod artwork;
@@ -253,7 +253,7 @@ impl Controller {
 
     /// Load the settings for the selected host, or device defaults on the
     /// hosts screen. Hardware-specific controls depend on current capabilities.
-    pub fn open_settings(self: &Shared) {
+    pub fn open_settings(self: &Shared, ui: &dyn View) {
         if let Some(core) = self.core() {
             let selected = self.state().current_host.clone();
             let (settings, host_name) = match selected {
@@ -268,13 +268,11 @@ impl Controller {
                 None => (core.settings(), String::new()),
             };
             let shortcuts = core.settings().shortcuts;
-            self.ui(move |ui| {
-                ui.set_settings_host_name(host_name);
-                ui.set_physical_keyboard(platform::has_physical_keyboard());
-                ui.set_shortcut_labels(shortcut_labels(shortcuts));
-                ui.set_gamepad_shortcut_labels(ShortcutAction::ALL.map(|action| shortcuts.gamepad.label(action)));
-                view::load_settings_into(ui, &settings, platform::native_display());
-            });
+            ui.set_settings_host_name(host_name);
+            ui.set_physical_keyboard(platform::has_physical_keyboard());
+            ui.set_shortcut_labels(shortcut_labels(shortcuts));
+            ui.set_gamepad_shortcut_labels(ShortcutAction::ALL.map(|action| shortcuts.gamepad.label(action)));
+            view::load_settings_into(ui, &settings, platform::native_display());
             self.push_profiles();
         }
     }
@@ -1267,32 +1265,40 @@ impl Controller {
 
     /// Saves the settings form: the device's settings, or, opened from a
     /// host's page, that host's quality settings and the device's others.
-    pub fn save_settings(self: &Shared) {
-        let Some(core) = self.core() else { return };
+    pub fn save_settings(self: &Shared, form: &SettingsForm) -> Result<(), String> {
+        let core = self.core().ok_or("Hestia is still starting. Try again.")?;
         let selected = self.state().current_host.clone();
-        let c = self.clone();
-        self.ui(move |ui| {
-            let global = core.settings();
-            let base = selected
-                .as_deref()
-                .map(|id| core.settings_for_host(id).0)
-                .unwrap_or_else(|| global.clone());
-            let edited = view::read_settings_from(ui, &base);
-            let result = match selected {
-                // From a host's page: the quality side is that host's (its
-                // profile, or its own defaults); the rest is the device's.
-                Some(id) => {
-                    let device = hestia_core::profiles::StreamProfile::from_settings("", &global).apply(&edited);
-                    core.set_host_settings(&id, &edited)
-                        .and_then(|()| core.set_settings(device))
-                }
-                None => core.set_settings(edited),
-            };
-            match result {
-                Ok(()) => c.toast("Settings saved"),
-                Err(e) => c.toast(format!("Could not save settings: {e}")),
-            }
-        });
+        let global = core.settings();
+        let base = selected
+            .as_deref()
+            .map(|id| core.settings_for_host(id).0)
+            .unwrap_or_else(|| global.clone());
+        let edited = view::settings_from_form(form, &base);
+        let device = if selected.is_some() {
+            hestia_core::profiles::StreamProfile::from_settings("", &global).apply(&edited)
+        } else {
+            edited.clone()
+        };
+
+        let device_result = core.set_settings(device);
+        let host_result = selected.as_deref().map(|id| core.set_host_settings(id, &edited));
+        match (device_result, host_result) {
+            (Ok(()), None | Some(Ok(()))) => Ok(()),
+            (Err(e), None) => Err(format!("Could not save device settings: {e}")),
+            (Err(e), Some(Ok(()))) => Err(format!(
+                "Host stream settings saved. Could not save device settings: {e}"
+            )),
+            (Ok(()), Some(Err(e))) => Err(format!(
+                "Device settings saved. Could not save host stream settings: {e}"
+            )),
+            (Err(device), Some(Err(host))) => Err(format!(
+                "Could not save device settings: {device}\nCould not save host stream settings: {host}"
+            )),
+        }
+    }
+
+    pub fn settings_saved(self: &Shared) {
+        self.toast("Settings saved");
     }
 
     /// Settings → a shortcut's Apply (`which`: its place in

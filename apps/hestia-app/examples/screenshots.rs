@@ -112,7 +112,6 @@ fn fill_sample_data(ui: &AppWindow) {
     ui.set_apps_profile_options(strings(&["Host defaults", "Couch TV", "Phone on the go"]));
     // Settings opened from the host's page: its profiles show.
     ui.set_cfg_host_name("cachy-desktop".into());
-    ui.set_cfg_profile_names(strings(&["Couch TV", "Phone on the go"]));
     ui.set_client_id("6F3A9C21D4E0B7F1".into());
     ui.set_data_dir("/data/user/0/com.mroz59.hestia.rs/files".into());
     ui.set_version_text("Hestia RS 0.1.0 (preview)".into());

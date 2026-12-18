@@ -747,8 +747,9 @@ impl HestiaClient {
     }
 
     pub fn set_settings(&self, settings: StreamSettings) -> Result<()> {
+        let mut current = self.settings.lock().unwrap_or_else(|p| p.into_inner());
         self.store.save_settings(&settings)?;
-        *self.settings.lock().unwrap_or_else(|p| p.into_inner()) = settings;
+        *current = settings;
         Ok(())
     }
 
@@ -782,12 +783,32 @@ impl HestiaClient {
     /// Saves `settings`' quality side as host `id`'s profile `name`
     /// (replacing one of that name). Returns the name as kept.
     pub fn save_profile(&self, id: &str, name: &str, settings: &StreamSettings) -> Result<String> {
+        self.store_profile(id, name, settings, false)
+    }
+
+    /// Create a profile and select it in the same host-list write.
+    pub fn create_and_select_profile(&self, id: &str, name: &str, settings: &StreamSettings) -> Result<String> {
+        self.store_profile(id, name, settings, true)
+    }
+
+    fn store_profile(&self, id: &str, name: &str, settings: &StreamSettings, select: bool) -> Result<String> {
         let name = profiles::clean_name(name).ok_or_else(|| CoreError::Invalid("the profile needs a name".into()))?;
         self.update_host(id, |host| {
+            if select
+                && (name.eq_ignore_ascii_case(profiles::HOST_DEFAULTS)
+                    || profiles::find(&host.profiles, &name).is_some())
+            {
+                return Err(CoreError::Invalid(format!(
+                    "“{name}” already exists. Select it and use Save to update it."
+                )));
+            }
             profiles::upsert(
                 &mut host.profiles,
                 profiles::StreamProfile::from_settings(&name, settings),
             );
+            if select {
+                host.profile = Some(name.clone());
+            }
             Ok(name)
         })
     }
@@ -892,21 +913,24 @@ impl HestiaClient {
 
     fn update_hosts<R>(&self, f: impl FnOnce(&mut Vec<HostRecord>) -> R) -> Result<R> {
         let mut hosts = self.lock_hosts();
-        let result = f(&mut hosts);
-        self.store.save_hosts(&hosts)?;
+        let mut updated = hosts.clone();
+        let result = f(&mut updated);
+        self.store.save_hosts(&updated)?;
+        *hosts = updated;
         Ok(result)
     }
 
-    /// Changes host `id` and saves the list. Nothing is saved when there is
-    /// no such host or `f` fails (it must fail before changing anything).
+    /// Changes host `id` only after the updated list is saved.
     fn update_host<R>(&self, id: &str, f: impl FnOnce(&mut HostRecord) -> Result<R>) -> Result<R> {
         let mut hosts = self.lock_hosts();
-        let host = hosts
+        let mut updated = hosts.clone();
+        let host = updated
             .iter_mut()
             .find(|h| h.id == id)
             .ok_or_else(|| CoreError::UnknownHost(id.to_owned()))?;
         let result = f(host)?;
-        self.store.save_hosts(&hosts)?;
+        self.store.save_hosts(&updated)?;
+        *hosts = updated;
         Ok(result)
     }
 
@@ -2037,6 +2061,47 @@ mod host_records {
         adopt_legacy_profiles(&store, &mut hosts);
         assert!(hosts[0].profiles.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_host_write_keeps_the_saved_profiles_until_retry() {
+        let dir = test_dir("host-write-retry");
+        Store::open(&dir)
+            .unwrap()
+            .save_hosts(&[host("A", "192.168.0.10")])
+            .unwrap();
+        let client = HestiaClient::open(&dir).unwrap();
+        let settings = StreamSettings {
+            hardware_decoding: false,
+            fps: 120,
+            ..StreamSettings::default()
+        };
+        let hosts = dir.join("hosts.json");
+        let backup = dir.join("hosts.previous");
+        std::fs::rename(&hosts, &backup).unwrap();
+        std::fs::create_dir(&hosts).unwrap();
+        assert!(client.create_and_select_profile("A", "Desk", &settings).is_err());
+        assert!(client.profiles("A").unwrap().is_empty());
+        assert!(client.host("A").unwrap().profile.is_none());
+
+        client.set_settings(settings.clone()).unwrap();
+        assert!(!Store::open(&dir).unwrap().load_settings().unwrap().hardware_decoding);
+        assert!(!client.settings_for_host("A").0.hardware_decoding);
+
+        std::fs::remove_dir(&hosts).unwrap();
+        std::fs::rename(&backup, &hosts).unwrap();
+        client.create_and_select_profile("A", "Desk", &settings).unwrap();
+        assert!(
+            client
+                .create_and_select_profile("A", "desk", &StreamSettings::default())
+                .is_err()
+        );
+        let reopened = HestiaClient::open(&dir).unwrap();
+        let (effective, active) = reopened.settings_for_host("A");
+        assert_eq!(active.as_deref(), Some("Desk"));
+        assert_eq!(effective.fps, 120);
+        assert!(!effective.hardware_decoding);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

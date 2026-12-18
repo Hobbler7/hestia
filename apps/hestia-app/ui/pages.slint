@@ -802,7 +802,7 @@ export component AppsPage inherits Page {
     in property <bool> loading;
     in property <bool> app-running;
     in property <bool> hermes;
-    // "Settings" first, then the saved profiles; shown when there are any.
+    // Host defaults first, then the saved profiles.
     in property <[string]> profile-options;
     in-out property <int> profile-index;
     callback profile-chosen(int);
@@ -858,10 +858,10 @@ export component AppsPage inherits Page {
     property <bool> has-profiles: root.profile-options.length > 1;
 
     pure function first-content() -> int {
-        return root.has-profiles ? -7 : (root.app-running ? -6 : (root.apps.length > 0 ? 0 : -2));
+        return root.has-profiles ? -7 : -10;
     }
     pure function above-grid() -> int {
-        return root.app-running ? -6 : (root.has-profiles ? -7 : -2);
+        return root.app-running ? -6 : -10;
     }
     function move(from: int, key: string) -> bool {
         let n = root.apps.length;
@@ -886,6 +886,16 @@ export component AppsPage inherits Page {
         if (from == -7) {
             if (key == Key.UpArrow) {
                 root.nav = -2;
+            } else if (key == Key.DownArrow) {
+                root.nav = -10;
+            } else {
+                return false;
+            }
+            return true;
+        }
+        if (from == -10) {
+            if (key == Key.UpArrow) {
+                root.nav = root.has-profiles ? -7 : -2;
             } else if (key == Key.DownArrow && (root.app-running || n > 0)) {
                 root.nav = root.app-running ? -6 : 0;
             } else {
@@ -899,7 +909,7 @@ export component AppsPage inherits Page {
             } else if (key == Key.LeftArrow && from == -4) {
                 root.nav = -6;
             } else if (key == Key.UpArrow) {
-                root.nav = root.has-profiles ? -7 : -2;
+                root.nav = -10;
             } else if (key == Key.DownArrow && n > 0) {
                 root.nav = 0;
             } else {
@@ -1085,32 +1095,25 @@ export component AppsPage inherits Page {
                     }
                 }
 
-                // Which stream profile this host launches with.
-                if root.has-profiles: Rectangle {
-                    height: profile-row.height + 8px;
-                    border-radius: Theme.radius;
-                    background: Theme.card;
-                    profile-row := ChoiceRow {
-                        x: 4px;
-                        y: 4px;
-                        width: parent.width - 8px;
-                        label: "Stream profile";
-                        hint: "Settings used for apps started on this host";
+                Group {
+                    title: "Stream profiles";
+                    if root.has-profiles: ChoiceRow {
+                        label: "Active profile";
                         options: root.profile-options;
                         index <=> root.profile-index;
                         want-focus: root.at(-7);
-                        nav(k) => {
-                            return root.move(-7, k);
-                        }
-                        entered => {
-                            root.nav = -7;
-                        }
-                        picked(i) => {
-                            root.profile-chosen(i);
-                        }
-                        open => {
-                            root.sheet-open = true;
-                        }
+                        nav(k) => { return root.move(-7, k); }
+                        entered => { root.nav = -7; }
+                        picked(i) => { root.profile-chosen(i); }
+                        open => { root.sheet-open = true; }
+                    }
+                    ActionRow {
+                        label: "Manage profiles";
+                        hint: root.has-profiles ? "" : "Save stream settings for this host";
+                        want-focus: root.at(-10);
+                        nav(k) => { return root.move(-10, k); }
+                        entered => { root.nav = -10; }
+                        clicked => { root.settings(); }
                     }
                 }
 
@@ -1185,7 +1188,7 @@ export component AppsPage inherits Page {
     if root.sheet-open: OptionSheet {
         width: 100%;
         height: 100%;
-        title: "Stream profile";
+        title: "Active stream profile";
         options: root.profile-options;
         current: root.profile-index;
         picked(i) => {
@@ -1499,9 +1502,10 @@ export component SettingsPage inherits Page {
     // 0 landscape, 1 portrait, 2 follow the device
     in-out property <int> orientation;
     callback custom-resolution(string);
-    in property <[string]> profile-names;
-    in-out property <int> profile-pick;
-    callback save-profile(string);
+    in property <[string]> profile-options;
+    in property <int> active-profile;
+    in property <string> save-error;
+    callback save-profile(string) -> bool;
     callback load-profile(int);
     callback delete-profile(int);
     callback back;
@@ -1562,7 +1566,7 @@ export component SettingsPage inherits Page {
     property <int> nav: -1;
     focus-first => {
         if (root.nav == -1) {
-            root.nav = root.theme-row;
+            root.nav = root.host-name == "" ? root.theme-row : 18;
         }
     }
     in property <int> refocus;
@@ -1578,7 +1582,7 @@ export component SettingsPage inherits Page {
             home-scope.focus();
         }
     }
-    property <int> profile-count: root.profile-names.length;
+    property <int> profile-count: root.profile-options.length;
     changed gamepad-recording => {
         if (root.gamepad-recording < 0 && root.nav == -1) {
             home-scope.focus();
@@ -1612,31 +1616,37 @@ export component SettingsPage inherits Page {
     }
     // Step handles the platform-specific rows and the video-through-loss switch.
     pure function pos(i: int) -> int {
-        return i < 19 ? i
-            : i >= 100 ? 19 + (i - 100)
-            : i >= root.gamepad-row ? 19 + root.profile-count + root.keyboard-count + (i - root.gamepad-row)
-            : i >= 31 ? 23 + root.profile-count + root.shortcut-count + (i - 31)
-            : i >= 25 ? 19 + root.profile-count + (i - 25)
-            : 19 + root.profile-count + root.shortcut-count + (i - 20);
+        return i < 18 ? i
+            : i >= root.gamepad-row ? 18 + root.keyboard-count + (i - root.gamepad-row)
+            : i >= 31 ? 22 + root.shortcut-count + (i - 31)
+            : i >= 25 ? 18 + (i - 25)
+            : 18 + root.shortcut-count + (i - 20);
     }
     pure function index-at(p: int) -> int {
-        return p < 19 ? p
-            : p < 19 + root.profile-count ? 100 + (p - 19)
-            : p < 19 + root.profile-count + root.keyboard-count ? 25 + (p - 19 - root.profile-count)
-            : p < 19 + root.profile-count + root.shortcut-count ? root.gamepad-row + (p - 19 - root.profile-count - root.keyboard-count)
-            : p < 23 + root.profile-count + root.shortcut-count ? 20 + (p - 19 - root.profile-count - root.shortcut-count)
-            : 31 + (p - 23 - root.profile-count - root.shortcut-count);
+        return p < 18 ? p
+            : p < 18 + root.keyboard-count ? 25 + (p - 18)
+            : p < 18 + root.shortcut-count ? root.gamepad-row + (p - 18 - root.keyboard-count)
+            : p < 22 + root.shortcut-count ? 20 + (p - 18 - root.shortcut-count)
+            : 31 + (p - 22 - root.shortcut-count);
     }
     pure function valid(i: int) -> bool {
         return (i != 8 || root.mediacodec || root.gpu-conversion) && (i != 10 || root.android)
-            && i != 15 && (i != 18 || root.host-name != "");
+            && i != 15;
     }
     pure function step(from: int, dir: int) -> int {
         if (from == root.vulkan-video-row) { return dir > 0 ? 16 : 14; }
         if ((from == 14 && dir > 0) || (from == 16 && dir < 0)) { return root.vulkan-video-row; }
         if (from == root.media-encryption-row) { return dir > 0 ? 17 : 16; }
         if ((from == 16 && dir > 0) || (from == 17 && dir < 0)) { return root.media-encryption-row; }
-        if (from == root.theme-row) { return dir > 0 ? root.launch-row : root.theme-row; }
+        if (from == 18) { return dir > 0 && root.profile-count > 0 ? 100 : 18; }
+        if (from >= 100) {
+            if (dir < 0) { return from == 100 ? 18 : from - 1; }
+            return from + 1 < 100 + root.profile-count ? from + 1 : root.theme-row;
+        }
+        if (from == root.theme-row) {
+            if (dir > 0) { return root.launch-row; }
+            return root.host-name == "" ? root.theme-row : root.profile-count > 0 ? 100 + root.profile-count - 1 : 18;
+        }
         if (from == root.launch-row) { return dir > 0 ? root.preview-row : root.theme-row; }
         if (from == root.preview-row) { return dir > 0 ? 0 : root.launch-row; }
         if (from == 0 && dir < 0) { return root.preview-row; }
@@ -1666,7 +1676,7 @@ export component SettingsPage inherits Page {
         if (from == 20 && dir > 0) { return root.statistics-row; }
         if (from == 21 && dir < 0) { return root.stats-position-row; }
         let p = root.pos(from) + dir;
-        let last = 22 + root.profile-count + root.shortcut-count + root.debug-count;
+        let last = 21 + root.shortcut-count + root.debug-count;
         if (p < 0 || p > last) {
             return from;
         }
@@ -1685,7 +1695,7 @@ export component SettingsPage inherits Page {
             } else if (key == Key.LeftArrow && from == -3) {
                 root.nav = -2;
             } else if (key == Key.DownArrow) {
-                root.nav = root.theme-row;
+                root.nav = root.host-name == "" ? root.theme-row : 18;
             } else {
                 return false;
             }
@@ -1756,7 +1766,7 @@ export component SettingsPage inherits Page {
         }
         key-pressed(event) => {
             if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
-                root.nav = root.theme-row;
+                root.nav = root.host-name == "" ? root.theme-row : 18;
                 return accept;
             }
             return reject;
@@ -1766,7 +1776,9 @@ export component SettingsPage inherits Page {
     VerticalLayout {
         TopBar {
             title: root.host-name == "" ? "Settings" : root.host-name + " settings";
-            subtitle: root.host-name == "" ? "Device defaults" : "Stream settings for this host";
+            subtitle: root.host-name == "" ? "Device defaults"
+                : root.active-profile >= 0 && root.active-profile < root.profile-options.length
+                    ? "Editing " + root.profile-options[root.active-profile] : "Stream settings for this host";
             back-focus: root.at(-2);
             back => {
                 root.back();
@@ -1797,6 +1809,14 @@ export component SettingsPage inherits Page {
             }
         }
 
+        if root.save-error != "": Text {
+            width: root.width - 2 * Theme.page-padding;
+            color: Theme.danger;
+            font-size: Theme.body-size;
+            wrap: word-wrap;
+            text: root.save-error;
+        }
+
         Flickable {
             vertical-stretch: 1;
             content-width: self.width;
@@ -1809,6 +1829,36 @@ export component SettingsPage inherits Page {
                     padding-top: 6px;
                     padding-bottom: 40px;
                     spacing: 24px;
+
+                    if root.host-name != "": Group {
+                        title: "Stream profiles";
+                        FieldRow {
+                            label: "Create profile";
+                            hint: "Save the current stream quality and use it for this host";
+                            placeholder: "Couch TV";
+                            action: "Create";
+                            clear-on-submit: false;
+                            text <=> root.profile-text;
+                            want-focus: root.at(18);
+                            nav(k) => { return root.move(18, k); }
+                            entered => { root.nav = 18; }
+                            submit(t) => {
+                                if root.save-profile(t) {
+                                    root.profile-text = "";
+                                }
+                            }
+                        }
+                        for name[i] in root.profile-options: ProfileRow {
+                            name: name;
+                            active: i == root.active-profile;
+                            removable: i != 0;
+                            want-focus: root.at(100 + i);
+                            nav(k) => { return root.move(100 + i, k); }
+                            entered => { root.nav = 100 + i; }
+                            load => { root.load-profile(i); }
+                            remove => { root.delete-profile(i); }
+                        }
+                    }
 
                     Group {
                         title: "Appearance";
@@ -1824,7 +1874,7 @@ export component SettingsPage inherits Page {
                                 return root.move(root.theme-row, k);
                             }
                             entered => {
-                                root.nav = root.theme-row;
+                                root.nav = root.host-name == "" ? root.theme-row : 18;
                             }
                             open => {
                                 root.sheet = root.theme-row;
@@ -2066,7 +2116,7 @@ export component SettingsPage inherits Page {
                         title: "Decoding";
                         SwitchRow {
                             label: "Hardware decoding";
-                            hint: "Faster and lighter on the battery. Turn off to compare with the software decoder (H.264 only)";
+                            hint: "Applies to all hosts. Turn off to use software H.264 decoding.";
                             checked <=> root.hardware-decoding;
                             want-focus: root.at(7);
                             nav(k) => {
@@ -2284,45 +2334,6 @@ export component SettingsPage inherits Page {
                             }
                             entered => {
                                 root.nav = 17;
-                            }
-                        }
-                    }
-
-                    if root.host-name != "": Group {
-                        title: "Profiles";
-                        FieldRow {
-                            label: "Save as a profile";
-                            hint: "Saves only for this host; other hosts keep their own profiles";
-                            placeholder: "Couch TV";
-                            action: "Save";
-                            text <=> root.profile-text;
-                            want-focus: root.at(18);
-                            nav(k) => {
-                                return root.move(18, k);
-                            }
-                            entered => {
-                                root.nav = 18;
-                            }
-                            submit(t) => {
-                                root.save-profile(t);
-                            }
-                        }
-                        for name[i] in root.profile-names: ProfileRow {
-                            name: name;
-                            want-focus: root.at(100 + i);
-                            nav(k) => {
-                                return root.move(100 + i, k);
-                            }
-                            entered => {
-                                root.nav = 100 + i;
-                            }
-                            load => {
-                                root.profile-pick = i;
-                                root.load-profile(i);
-                            }
-                            remove => {
-                                root.profile-pick = i;
-                                root.delete-profile(i);
                             }
                         }
                     }

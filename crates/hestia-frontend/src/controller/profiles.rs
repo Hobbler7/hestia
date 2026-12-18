@@ -1,147 +1,134 @@
-//! Stream profiles are local to the selected host. The app's global settings
-//! provide device preferences and defaults, not a shared profile namespace.
+//! Named stream profiles belong to one host. Device settings are shared.
 
-use log::warn;
+use hestia_core::{HestiaClient, HostRecord};
 
 use super::{Controller, Shared};
-use crate::{platform, view};
+use crate::{platform, ui::View, view};
+
+fn show_profiles(ui: &dyn View, host: Option<&HostRecord>) {
+    let mut options = vec!["Host defaults".to_owned()];
+    let mut active = 0;
+    if let Some(host) = host {
+        for profile in &host.profiles {
+            if host
+                .profile
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&profile.name))
+            {
+                active = options.len() as i32;
+            }
+            options.push(profile.name.clone());
+        }
+    }
+    ui.set_apps_profile_options(options);
+    ui.set_apps_profile_index(active);
+}
+
+/// Reload the selected quality settings without throwing away device edits.
+fn reload_stream_settings(ui: &dyn View, core: &HestiaClient, id: &str) {
+    let (effective, _) = core.settings_for_host(id);
+    let edited = view::read_settings_from(ui, &effective);
+    let settings = hestia_core::profiles::StreamProfile::from_settings("", &effective).apply(&edited);
+    view::load_settings_into(ui, &settings, platform::native_display());
+}
 
 impl Controller {
-    /// Fills the profile selector and editor for the current host only.
     pub(super) fn push_profiles(self: &Shared) {
         let Some(core) = self.core() else { return };
-        let id = self.state().current_host.clone();
-        let names: Vec<String> = id
-            .as_deref()
-            .and_then(|id| core.profiles(id).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| p.name)
-            .collect();
-        let chosen = id.and_then(|id| core.host(&id).ok()).and_then(|h| h.profile);
-        let index = chosen
-            .and_then(|name| names.iter().position(|n| n.eq_ignore_ascii_case(&name)))
-            .map_or(0, |i| i + 1);
-        self.ui(move |ui| {
-            let mut options = vec!["Host defaults".to_owned()];
-            options.extend(names.iter().cloned());
-            if ui.cfg_profile_pick() >= names.len() as i32 {
-                ui.set_cfg_profile_pick(0);
-            }
-            ui.set_cfg_profile_names(names);
-            ui.set_apps_profile_options(options);
-            ui.set_apps_profile_index(index as i32);
-        });
-    }
-
-    /// Settings → "Save as profile": the page as it is now, named, for the
-    /// open host only; the host then launches with it.
-    pub fn save_profile(self: &Shared, name: &str) {
-        let Some(core) = self.core() else { return };
-        let Some(id) = self.state().current_host.clone() else {
-            self.toast("Choose a host before creating a stream profile");
-            return;
-        };
-        let name = name.to_owned();
         let c = self.clone();
         self.ui(move |ui| {
-            let (base, _) = core.settings_for_host(&id);
-            let settings = view::read_settings_from(ui, &base);
-            match core.save_profile(&id, &name, &settings) {
-                Ok(saved) => {
-                    if let Err(e) = core.set_host_profile(&id, Some(&saved)) {
-                        c.toast(format!("Saved profile, but selection failed: {e}"));
-                        return;
-                    }
-                    let index = core
-                        .profiles(&id)
-                        .unwrap_or_default()
-                        .iter()
-                        .position(|p| p.name == saved)
-                        .unwrap_or_default();
-                    c.push_profiles();
-                    c.ui(move |ui| ui.set_cfg_profile_pick(index as i32));
-                    c.toast(format!("Saved profile “{saved}” for this host"));
-                }
-                Err(e) => c.toast(format!("Profile not saved: {e}")),
-            }
+            let host = c.state().current_host.as_deref().and_then(|id| core.host(id).ok());
+            show_profiles(ui, host.as_ref());
         });
     }
 
-    /// Settings → a profile's Load: the host launches with it from now on,
-    /// and the page shows it (Save then changes that profile).
-    pub fn load_profile(self: &Shared, index: i32) {
-        let Some(core) = self.core() else { return };
+    /// Save and activate the current quality settings in one write.
+    pub fn save_profile(self: &Shared, ui: &dyn View, name: &str) -> bool {
+        let Some(core) = self.core() else { return false };
         let Some(id) = self.state().current_host.clone() else {
-            return;
+            return false;
         };
-        let Some(profile) = core
-            .profiles(&id)
-            .unwrap_or_default()
-            .into_iter()
-            .nth(index.max(0) as usize)
-        else {
-            return;
-        };
-        if let Err(e) = core.set_host_profile(&id, Some(&profile.name)) {
-            self.toast(format!("Could not select profile: {e}"));
-            return;
-        }
-        self.push_profiles();
-        self.toast(format!("Loaded “{}”: this host launches with it", profile.name));
-        self.ui(move |ui| {
-            let (base, _) = core.settings_for_host(&id);
-            let settings = profile.apply(&view::read_settings_from(ui, &base));
-            view::load_settings_into(ui, &settings, platform::native_display());
-        });
-    }
-
-    /// Settings → a profile's Delete (other hosts keep theirs).
-    pub fn delete_profile(self: &Shared, index: i32) {
-        let Some(core) = self.core() else { return };
-        let Some(id) = self.state().current_host.clone() else {
-            return;
-        };
-        let Some(profile) = core
-            .profiles(&id)
-            .unwrap_or_default()
-            .into_iter()
-            .nth(index.max(0) as usize)
-        else {
-            return;
-        };
-        match core.delete_profile(&id, &profile.name) {
-            Ok(()) => {
-                self.push_profiles();
-                self.toast(format!("Deleted “{}” from this host", profile.name));
+        let (base, _) = core.settings_for_host(&id);
+        let settings = view::read_settings_from(ui, &base);
+        match core.create_and_select_profile(&id, name, &settings) {
+            Ok(saved) => {
+                show_profiles(ui, core.host(&id).ok().as_ref());
+                self.toast(format!("Saved and selected “{saved}”"));
+                true
             }
             Err(e) => {
-                warn!("deleting profile {} failed: {e}", profile.name);
-                self.toast(format!("Could not delete “{}”: {e}", profile.name));
+                self.toast(format!("Profile not saved: {e}"));
+                false
             }
         }
     }
 
-    /// Host page → "Stream profile": what this host launches with (0: its
-    /// own defaults, then its profiles).
-    pub fn choose_host_profile(self: &Shared, index: i32) {
+    pub fn load_profile(self: &Shared, ui: &dyn View, index: i32) {
+        self.select_profile(ui, index, true);
+    }
+
+    pub fn choose_host_profile(self: &Shared, ui: &dyn View, index: i32) {
+        self.select_profile(ui, index, false);
+    }
+
+    /// The picker uses 0 for host defaults, then one-based profile indices.
+    fn select_profile(self: &Shared, ui: &dyn View, index: i32, update_form: bool) {
         let Some(core) = self.core() else { return };
         let Some(id) = self.state().current_host.clone() else {
             return;
         };
-        let name = usize::try_from(index - 1)
-            .ok()
-            .and_then(|i| core.profiles(&id).ok()?.into_iter().nth(i))
-            .map(|p| p.name);
-        match core.set_host_profile(&id, name.as_deref()) {
+        let Ok(host) = core.host(&id) else { return };
+        let name = if index == 0 {
+            None
+        } else if let Some(profile) = index.checked_sub(1).and_then(|i| host.profiles.get(i as usize)) {
+            Some(profile.name.as_str())
+        } else {
+            show_profiles(ui, Some(&host));
+            return;
+        };
+        if host.profile.as_deref() == name {
+            return;
+        }
+        match core.set_host_profile(&id, name) {
             Ok(()) => {
-                self.push_profiles();
+                show_profiles(ui, core.host(&id).ok().as_ref());
+                if update_form {
+                    reload_stream_settings(ui, &core, &id);
+                }
                 self.toast(match name {
-                    Some(name) => format!("This host now launches with “{name}”"),
-                    None => "This host now uses its own defaults".to_owned(),
+                    Some(name) => format!("Using “{name}” for this host"),
+                    None => "Using host defaults".to_owned(),
                 });
             }
-            Err(e) => self.toast(format!("Could not save the choice: {e}")),
+            Err(e) => {
+                show_profiles(ui, Some(&host));
+                self.toast(format!("Could not save the profile selection: {e}"));
+            }
+        }
+    }
+
+    pub fn delete_profile(self: &Shared, ui: &dyn View, index: i32) {
+        let Some(core) = self.core() else { return };
+        let Some(id) = self.state().current_host.clone() else {
+            return;
+        };
+        let Ok(host) = core.host(&id) else { return };
+        let Some(profile) = index.checked_sub(1).and_then(|i| host.profiles.get(i as usize)) else {
+            return;
+        };
+        let active = host
+            .profile
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&profile.name));
+        match core.delete_profile(&id, &profile.name) {
+            Ok(()) => {
+                show_profiles(ui, core.host(&id).ok().as_ref());
+                if active {
+                    reload_stream_settings(ui, &core, &id);
+                }
+                self.toast(format!("Deleted “{}” from this host", profile.name));
+            }
+            Err(e) => self.toast(format!("Could not delete the profile: {e}")),
         }
     }
 }

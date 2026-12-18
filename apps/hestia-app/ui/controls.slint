@@ -493,13 +493,14 @@ export component InfoRow inherits RowBase {
 }
 
 // A label, a text box and a button that sends what was typed (Return in
-// the box does the same). The box empties afterwards.
+// the box does the same). Actions can keep the text for a retry.
 export component FieldRow inherits Rectangle {
     in property <string> label;
     in property <string> hint;
     in property <string> placeholder;
     in property <string> action: "Save";
     in property <InputType> input-type: InputType.text;
+    in property <bool> clear-on-submit: true;
     in-out property <string> text;
     in property <bool> want-focus;
     callback submit(string);
@@ -509,7 +510,9 @@ export component FieldRow inherits Rectangle {
     function send() {
         if (root.text != "") {
             root.submit(root.text);
-            root.text = "";
+            if root.clear-on-submit {
+                root.text = "";
+            }
         }
     }
 
@@ -557,6 +560,8 @@ export component FieldRow inherits Rectangle {
 // second press.
 export component ProfileRow inherits RowBase {
     in property <string> name;
+    in property <bool> active;
+    in property <bool> removable: true;
     callback load();
     callback remove();
 
@@ -578,17 +583,18 @@ export component ProfileRow inherits RowBase {
     changed focused => {
         if (!root.focused) {
             root.on-delete = false;
+            root.armed = false;
         }
     }
     clicked => {
         if (root.on-delete) {
             root.press-delete();
-        } else {
+        } else if !root.active {
             root.load();
         }
     }
     key(k) => {
-        if (k == Key.RightArrow && !root.on-delete) {
+        if (root.removable && k == Key.RightArrow && !root.on-delete) {
             root.on-delete = true;
             return true;
         }
@@ -616,9 +622,11 @@ export component ProfileRow inherits RowBase {
         RowText {
             horizontal-stretch: 1;
             label: root.name;
-            hint: root.armed ? "Press Delete again to remove it" : "Load it into this page";
+            hint: root.armed ? "Press Delete again to remove it"
+                : root.active ? "Active for this host"
+                : "Use for this host";
         }
-        VerticalLayout {
+        if root.removable: VerticalLayout {
             alignment: center;
             Rectangle {
                 height: 34px;
