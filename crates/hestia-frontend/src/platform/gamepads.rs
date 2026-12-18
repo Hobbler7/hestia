@@ -172,7 +172,7 @@ fn rumble_device(device: i32, low: u16, high: u16) {
 
 /// Whether a stream is running (controllers then drive the host).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(super) fn streaming() -> bool {
+pub(crate) fn streaming() -> bool {
     controllers::active()
 }
 

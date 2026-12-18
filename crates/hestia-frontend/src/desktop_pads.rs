@@ -5,6 +5,8 @@
 //! plugging is picked up every couple of seconds. Rumble goes through the
 //! kernel's force feedback (`FF_RUMBLE`).
 
+pub(crate) mod tester;
+
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
@@ -73,6 +75,7 @@ static RUMBLE: Mutex<Vec<(i32, u16, u16)>> = Mutex::new(Vec::new());
 static STREAM_SERIAL: AtomicUsize = AtomicUsize::new(0);
 
 pub fn stream_started() {
+    tester::controller_tester_active(false);
     STREAM_SERIAL.fetch_add(1, Ordering::Release);
 }
 
@@ -255,6 +258,7 @@ impl Pad {
                         match self.sync_state() {
                             Ok(()) => {
                                 self.sync_lost = false;
+                                tester::record(self, tester::Event::Resync);
                                 self.report();
                             }
                             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -269,14 +273,23 @@ impl Pad {
                     continue;
                 }
                 match e.type_ {
-                    EV_KEY => self.state.key(e.code, e.value != 0),
+                    EV_KEY => {
+                        self.state.key(e.code, e.value != 0);
+                        if e.value != 2 {
+                            tester::record(self, tester::Event::Key(e.code, e.value != 0));
+                        }
+                    }
                     EV_ABS => {
+                        tester::record(self, tester::Event::Axis(e.code, e.value));
                         if let Some(Some(range)) = self.ranges.get(usize::from(e.code)) {
                             self.state.axis(&self.layout, e.code, e.value, *range);
                         }
                     }
                     EV_SYN if e.code == SYN_DROPPED => self.sync_lost = true,
-                    EV_SYN if e.code == SYN_REPORT => self.report(),
+                    EV_SYN if e.code == SYN_REPORT => {
+                        tester::record(self, tester::Event::Report);
+                        self.report();
+                    }
                     _ => {}
                 }
             }
@@ -392,6 +405,7 @@ fn run() {
             scan(&mut pads, &mut next_id);
             scanned = Some(Instant::now());
         }
+        tester::inventory(&pads);
         let current_serial = STREAM_SERIAL.load(Ordering::Acquire);
         if current_serial != stream_serial {
             stream_serial = current_serial;
@@ -433,6 +447,7 @@ fn run() {
         for i in gone.into_iter().rev() {
             let pad = pads.remove(i);
             info!("controller disconnected: {}", pad.name);
+            tester::record(&pad, tester::Event::Disconnected);
             platform::gamepad_gone(pad.id);
         }
     }

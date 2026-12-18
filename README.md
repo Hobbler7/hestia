@@ -230,13 +230,15 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   keeps every library's Debug lines in the app log and
   reports (verbose log), and shows this device's details, display and
   decoders, copied with a tap. It stays until hidden again.
-- On Android and Android TV, open **Settings → Debug → Controller tester**
+- On Linux, Android and Android TV, open **Settings → Debug → Controller tester**
   to test a gamepad offline. The 2D preview follows the active controller
-  and shows the GameStream mapping alongside the last Android key and scan
-  code. For example, pressing Cross on a DualShock should light up Cross
-  and show A in the button list. Use touch, a keyboard or the TV remote to
-  navigate while testing. **Report** shows raw axes, key history and device
-  details. Copy or share the report before leaving the tester.
+  and shows the GameStream mapping alongside the last Linux evdev key or
+  Android key and scan code. For example, pressing Cross on a DualShock
+  should light up Cross and show A in the button list. Navigate with a
+  mouse, keyboard, touchscreen or TV remote while testing. **Report** shows
+  raw axes, key history and device details. Before leaving the tester,
+  copy the report, share it on Android or save it on Linux. Saving opens
+  the reports folder.
 
 ### Platforms and UI
 

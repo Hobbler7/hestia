@@ -5,14 +5,12 @@ use std::fmt::Write as _;
 
 use serde::Deserialize;
 
-use hestia_core::stream::input::{GamepadState, buttons};
+use hestia_core::stream::input::GamepadState;
+
+use super::controller_diagnostics::{ControllerPreview, MAX_DEVICES, MAX_HISTORY, Window, button_names};
 
 use crate::gamepad::{self, Axes, Control, Controllers};
 
-const MAX_HISTORY: usize = 160;
-const MAX_DEVICES: usize = 8;
-const METRIC_WINDOW: usize = 512;
-const NS_PER_MS: f64 = 1_000_000.0;
 const AXIS_NAMES: [&str; 12] = [
     "X", "Y", "Z", "RZ", "RX", "RY", "LTRIGGER", "RTRIGGER", "BRAKE", "GAS", "HAT_X", "HAT_Y",
 ];
@@ -70,46 +68,6 @@ fn axis_values(a: Axes) -> [f32; 12] {
     [
         a.x, a.y, a.z, a.rz, a.rx, a.ry, a.ltrigger, a.rtrigger, a.brake, a.gas, a.hat_x, a.hat_y,
     ]
-}
-
-#[derive(Clone, Default)]
-struct Window {
-    values: VecDeque<u64>,
-}
-
-impl Window {
-    fn push(&mut self, value: u64) {
-        if self.values.len() == METRIC_WINDOW {
-            self.values.pop_front();
-        }
-        self.values.push_back(value);
-    }
-
-    fn summary(&self) -> String {
-        if self.values.is_empty() {
-            return "n/a".into();
-        }
-        let mut values: Vec<_> = self.values.iter().copied().collect();
-        values.sort_unstable();
-        let mean = values.iter().map(|&v| v as f64).sum::<f64>() / values.len() as f64;
-        let p95 = values[(values.len() * 95).div_ceil(100) - 1];
-        let max = values[values.len() - 1];
-        format!(
-            "mean {:.3} ms | P95 {:.3} ms | max {:.3} ms (n={})",
-            mean / NS_PER_MS,
-            p95 as f64 / NS_PER_MS,
-            max as f64 / NS_PER_MS,
-            values.len()
-        )
-    }
-
-    fn rate(&self) -> Option<f64> {
-        if self.values.is_empty() {
-            return None;
-        }
-        let mean = self.values.iter().map(|&v| v as f64).sum::<f64>() / self.values.len() as f64;
-        (mean > 0.0).then_some(1_000_000_000.0 / mean)
-    }
 }
 
 #[derive(Clone, Default)]
@@ -198,47 +156,6 @@ struct Tester {
     mapper: Controllers,
     samples: BTreeMap<i32, Sample>,
     keys: VecDeque<String>,
-}
-
-/// Small live snapshot. The raw key is kept separate from the mapped state
-/// so that unsupported keys and rejected sources are still visible.
-#[derive(Default)]
-pub struct ControllerPreview {
-    pub device: String,
-    pub playstation: bool,
-    pub state: GamepadState,
-    pub buttons: String,
-    pub last_key: String,
-    pub touch_click: bool,
-}
-
-fn button_names(mask: u32) -> String {
-    let names = [
-        (buttons::A, "A"),
-        (buttons::B, "B"),
-        (buttons::X, "X"),
-        (buttons::Y, "Y"),
-        (buttons::LB, "LB"),
-        (buttons::RB, "RB"),
-        (buttons::BACK, "Back"),
-        (buttons::PLAY, "Start"),
-        (buttons::SPECIAL, "Guide"),
-        (buttons::LS_CLICK, "LS"),
-        (buttons::RS_CLICK, "RS"),
-        (buttons::UP, "Up"),
-        (buttons::DOWN, "Down"),
-        (buttons::LEFT, "Left"),
-        (buttons::RIGHT, "Right"),
-    ];
-    let active: Vec<_> = names
-        .into_iter()
-        .filter_map(|(bit, name)| (mask & bit != 0).then_some(name))
-        .collect();
-    if active.is_empty() {
-        "none".into()
-    } else {
-        active.join(" + ")
-    }
 }
 
 impl Tester {
@@ -955,6 +872,8 @@ pub(super) fn capture(event: &android_activity::input::InputEvent<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::controller_diagnostics::METRIC_WINDOW;
+    use hestia_core::stream::input::buttons;
 
     fn profile(name: &str, sources: u32, joystick_axes: bool, pad_buttons: u32, alphabetic: bool) -> Option<Device> {
         Some(Device {

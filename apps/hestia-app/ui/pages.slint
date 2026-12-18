@@ -1524,6 +1524,7 @@ export component SettingsPage inherits Page {
     callback debug-verbose-log-toggled(bool);
     callback debug-copy-info;
     callback debug-hide;
+    in property <bool> tester-available;
     in-out property <bool> testing-controller;
 
     property <[string]> preset-names: ["Custom", "Fast", "Balanced", "Quality", "Battery saver"];
@@ -1564,7 +1565,7 @@ export component SettingsPage inherits Page {
     // Strict GPU-only (48), Vulkan Video decoding (49, desktop), 9…14,
     // Vulkan Video (47), Host audio (16), Media encryption (44), Optimize (17), 18,
     // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts (50…52), Report (20),
-    // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33, then 39 on Android) once unlocked.
+    // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33, then 39 with gamepad support) once unlocked.
     property <int> nav: -1;
     focus-first => {
         if (root.nav == -1) {
@@ -1592,7 +1593,7 @@ export component SettingsPage inherits Page {
     }
     property <int> keyboard-count: root.physical-keyboard ? 3 : 0;
     property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length;
-    property <int> debug-count: root.debug-options ? (root.android ? 4 : 3) : 0;
+    property <int> debug-count: root.debug-options ? (root.tester-available ? 4 : 3) : 0;
     changed debug-options => {
         if (!root.debug-options && ((root.nav >= 31 && root.nav <= 33) || root.nav == root.controller-tester-row)) {
             root.nav = 23;
@@ -2614,9 +2615,9 @@ export component SettingsPage inherits Page {
                                 root.debug-hide();
                             }
                         }
-                        if root.android: ActionRow {
+                        if root.tester-available: ActionRow {
                             label: "Controller tester";
-                            hint: "Preview buttons, sticks and triggers in 2D and inspect raw Android inputs";
+                            hint: "Preview buttons, sticks and triggers in 2D and inspect raw " + (root.android ? "Android" : "evdev") + " inputs";
                             icon: "gamepad";
                             want-focus: root.at(root.controller-tester-row);
                             nav(k) => { return root.move(root.controller-tester-row, k); }

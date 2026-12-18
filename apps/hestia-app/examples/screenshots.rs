@@ -259,15 +259,18 @@ fn main() {
     fill_sample_data(&ui);
     ui.show().expect("show");
 
-    // The Android-only offline tester can be rendered without a physical pad.
-    ui.set_is_android(true);
+    // Render the offline tester without a physical pad.
     ui.set_screen(3);
     ui.set_controller_tester(true);
     for (form, w, h, sony) in [
+        ("desktop", 1180, 760, false),
         ("tv", 960, 540, true),
         ("phone", 412, 915, false),
         ("phone-landscape", 915, 412, true),
     ] {
+        let desktop = form == "desktop";
+        ui.set_is_android(!desktop);
+        ui.set_desktop_gamepads(desktop);
         ui.on_controller_tester_preview(move || ControllerPreview {
             device: if sony {
                 "Wireless Controller  ·  ID 3"
@@ -277,7 +280,12 @@ fn main() {
             .into(),
             playstation: sony,
             buttons: "A + LB + Up + Right".into(),
-            last_key: "DOWN  ·  key 96  ·  scan 304  →  A".into(),
+            last_key: if desktop {
+                "DOWN  ·  EV_KEY 304  →  A"
+            } else {
+                "DOWN  ·  key 96  ·  scan 304  →  A"
+            }
+            .into(),
             a: true,
             lb: true,
             up: true,
@@ -290,8 +298,11 @@ fn main() {
             rt: 0.83,
             ..Default::default()
         });
-        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
-        let size = PhysicalSize::new(w * 2, h * 2);
+        let scale = if desktop { 1 } else { 2 };
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale as f32,
+        });
+        let size = PhysicalSize::new(w * scale, h * scale);
         window.set_size(size);
         save(&window, size, &out.join(format!("{form}-controller-tester.png")));
     }

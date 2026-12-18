@@ -89,8 +89,22 @@ fn dpad_can_open_an_app_after_quitting_the_running_app() {
 
 #[test]
 fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
+    exercise_controller_tester(true);
+}
+
+#[test]
+fn desktop_controller_tester_is_keyboard_navigable_and_stops_polling_on_exit() {
+    exercise_controller_tester(false);
+}
+
+fn exercise_controller_tester(android: bool) {
     let ui = tv_window();
-    ui.window().set_size(LogicalSize::new(960.0, 540.0));
+    ui.set_is_android(android);
+    ui.set_desktop_gamepads(!android);
+    ui.set_cfg_physical_keyboard(!android);
+    ui.set_stream_pointer_capture_available(!android);
+    let size = if android { (960.0, 540.0) } else { (1280.0, 720.0) };
+    ui.window().set_size(LogicalSize::new(size.0, size.1));
     let active = Rc::new(Cell::new(false));
     let capture = active.clone();
     ui.on_controller_tester_toggle(move |enabled| capture.set(enabled));
@@ -110,7 +124,7 @@ fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
     let reads = reports.clone();
     ui.on_controller_tester_read(move || {
         reads.set(reads.get() + 1);
-        "Android report\n".repeat(100).into()
+        "Controller report\n".repeat(100).into()
     });
     let exported = Rc::new(Cell::new(false));
     let copy = exported.clone();
@@ -119,10 +133,16 @@ fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
         "Copied".into()
     });
 
+    let saved = Rc::new(Cell::new(false));
+    let save = saved.clone();
+    ui.on_controller_tester_share(move |report| {
+        save.set(report.lines().count() == 100);
+        "Exported".into()
+    });
     ui.set_debug_options(true);
     ui.set_screen(3);
     settle();
-    // The tester is the last Debug row on Android.
+    // The tester is the last Debug row.
     for _ in 0..60 {
         press(&ui, Key::DownArrow);
     }
@@ -130,6 +150,16 @@ fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
     assert!(active.get());
     assert!(previews.get() > 0);
     assert_eq!(reports.get(), 0);
+    let label = if android {
+        "Share report"
+    } else {
+        "Save report and open folder"
+    };
+    assert!(
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .is_some()
+    );
     press(&ui, Key::RightArrow);
     press(&ui, Key::Return);
     assert!(reports.get() > 0);
@@ -138,6 +168,10 @@ fn android_controller_tester_is_remote_navigable_and_stops_polling_on_exit() {
     press(&ui, Key::RightArrow);
     press(&ui, Key::Return);
     assert!(exported.get());
+    press(&ui, Key::RightArrow);
+    press(&ui, Key::Return);
+    assert!(saved.get());
+    press(&ui, Key::LeftArrow);
     assert_eq!(previews.get(), count);
     press(&ui, Key::LeftArrow);
     press(&ui, Key::Return);

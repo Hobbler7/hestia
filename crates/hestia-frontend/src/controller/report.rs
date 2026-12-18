@@ -293,6 +293,36 @@ impl Controller {
         self.ui(|ui| ui.set_screen(Screen::Report));
     }
 
+    /// The offline tester exports its own snapshot without replacing the
+    /// most recent stream report.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn export_controller_report(&self, text: &str) -> String {
+        let subject = "Hestia controller tester";
+        #[cfg(target_os = "android")]
+        {
+            log::info!("Controller tester report:\n{text}");
+            match platform::export_report(subject, text, None) {
+                Ok(()) => "Controller report sent to Android share sheet".into(),
+                Err(e) => format!("Could not share: {e}"),
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let Some(core) = self.core() else {
+                return "App data directory unavailable".into();
+            };
+            let dir = platform::reports_dir(core.data_dir());
+            let path = match report::save_named(&dir, "controller", std::time::SystemTime::now(), text) {
+                Ok(path) => path,
+                Err(e) => return format!("Could not save controller report: {e}"),
+            };
+            match platform::export_report(subject, text, Some(&path)) {
+                Ok(()) => format!("Saved {}", path.display()),
+                Err(e) => format!("Saved {}. Could not open folder: {e}", path.display()),
+            }
+        }
+    }
+
     /// Shares or saves the report shown (share sheet, file manager).
     pub fn report_export(self: &Shared) {
         let (subject, text, path) = {

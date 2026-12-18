@@ -241,6 +241,7 @@ component Readout inherits VerticalLayout {
 }
 
 component LiveView inherits Rectangle {
+    in property <bool> android;
     in property <ControllerPreview> pad;
     private property <bool> stacked: self.width < 620px;
     private property <bool> connected: pad.device != "";
@@ -333,7 +334,7 @@ component LiveView inherits Rectangle {
                 }
             }
             if root.connected: Readout {
-                label: "Last Android key";
+                label: root.android ? "Last Android key" : "Last evdev key";
                 value: root.pad.last-key == "" ? "Press a button" : root.pad.last-key;
             }
         }
@@ -341,6 +342,7 @@ component LiveView inherits Rectangle {
 }
 
 export component ControllerTester inherits Rectangle {
+    in property <bool> android;
     callback close;
     callback preview() -> ControllerPreview;
     callback read() -> string;
@@ -418,7 +420,8 @@ export component ControllerTester inherits Rectangle {
                 clicked => { root.status = root.copy-report(root.read()); }
             }
             IconButton {
-                icon: "share"; label: "Share report";
+                icon: root.android ? "share" : "download";
+                label: root.android ? "Share report" : "Save report and open folder";
                 want-focus: root.selected == 3;
                 entered => { root.selected = 3; }
                 nav(k) => { return root.navigate(k); }
@@ -433,6 +436,7 @@ export component ControllerTester inherits Rectangle {
             property <length> bottom: Math.min(0px, self.height - self.content-height);
             changed bottom => { self.content-y = Math.max(self.content-y, self.bottom); }
             if !root.details: LiveView {
+                android: root.android;
                 width: scroll.width;
                 height: scroll.content-height;
                 pad: root.pad;
@@ -447,7 +451,11 @@ export component ControllerTester inherits Rectangle {
             }
         }
         Text {
-            text: root.status != "" ? root.status : root.details
+            text: root.status != "" ? root.status
+                : !root.android ? (root.details
+                    ? "Scroll with the mouse wheel or arrow keys. Copy or save the full report."
+                    : "Test buttons, sticks and triggers. Use the mouse or keyboard to navigate and Esc to return.")
+                : root.details
                 ? "Use the remote or keyboard to scroll. Copy or share to export the full report."
                 : "Test buttons, sticks and triggers. Navigate with touch, a keyboard or the TV remote.";
             font-size: Theme.body-size;

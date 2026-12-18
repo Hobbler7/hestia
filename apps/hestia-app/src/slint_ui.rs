@@ -47,7 +47,7 @@ impl UiHandle for SlintUi {
     }
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "linux", test))]
 fn controller_inputs(state: hestia_core::stream::input::GamepadState) -> crate::ControllerPreview {
     use hestia_core::stream::input::buttons;
     let held = |bit| state.buttons & bit != 0;
@@ -672,9 +672,10 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     ui.on_debug_verbose_log_toggled(move |on| c.set_verbose_log(on));
     let c = controller.clone();
     ui.on_debug_copy_info(move || c.copy_debug_info());
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "linux"))]
     {
         use hestia_frontend::platform;
+        ui.set_desktop_gamepads(cfg!(target_os = "linux"));
         ui.on_controller_tester_toggle(platform::controller_tester_active);
         ui.on_controller_tester_preview(|| {
             let preview = platform::controller_tester_preview();
@@ -695,13 +696,8 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
                 Err(e) => format!("Could not copy: {e}").into(),
             }
         });
-        ui.on_controller_tester_share(|report| {
-            log::info!("Controller tester report:\n{report}");
-            match platform::export_report("Hestia controller tester", report.as_str(), None) {
-                Ok(()) => "Controller report sent to Android share sheet".into(),
-                Err(e) => format!("Could not share: {e}").into(),
-            }
-        });
+        let c = controller.clone();
+        ui.on_controller_tester_share(move |report| c.export_controller_report(report.as_str()).into());
     }
 
     let c = controller.clone();
