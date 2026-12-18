@@ -261,6 +261,12 @@ fn main() {
 
     // Render the offline tester without a physical pad.
     ui.set_screen(3);
+    ui.on_controller_deadzones(|_| hestia_app::ControllerDeadzones {
+        left_stick: 12,
+        right_stick: 18,
+        left_trigger: 6,
+        right_trigger: 3,
+    });
     ui.set_controller_tester(true);
     for (form, w, h, sony) in [
         ("desktop", 1180, 760, false),
@@ -273,7 +279,7 @@ fn main() {
         let desktop = form.starts_with("desktop");
         ui.set_is_android(!desktop);
         ui.set_desktop_gamepads(desktop);
-        ui.on_controller_tester_preview(move || ControllerPreview {
+        ui.on_controller_tester_preview(move |_| ControllerPreview {
             device: if sony {
                 "Wireless Controller  ·  ID 3"
             } else {
@@ -293,6 +299,10 @@ fn main() {
             lb: true,
             up: true,
             right: true,
+            raw_left_stick: 0.87,
+            raw_right_stick: 0.65,
+            raw_left_trigger: 0.29,
+            raw_right_trigger: 0.84,
             lx: -0.65,
             ly: 0.55,
             rx: 0.32,
@@ -308,6 +318,11 @@ fn main() {
         let size = PhysicalSize::new(w * scale, h * scale);
         window.set_size(size);
         save(&window, size, &out.join(format!("{form}-controller-tester.png")));
+        if matches!(form, "desktop-playstation" | "phone" | "phone-landscape") {
+            ui.set_tuning_controller(true);
+            save(&window, size, &out.join(format!("{form}-controller-deadzones.png")));
+            ui.set_tuning_controller(false);
+        }
     }
     ui.set_controller_tester(false);
 

@@ -1,6 +1,15 @@
 import { Theme, Icon, IconButton, ActionButton } from "theme.slint";
 
+export struct ControllerDeadzones {
+    left-stick: int,
+    right-stick: int,
+    left-trigger: int,
+    right-trigger: int,
+}
+
 export struct ControllerPreview {
+    raw-left-stick: float, raw-right-stick: float,
+    raw-left-trigger: float, raw-right-trigger: float,
     device: string,
     playstation: bool,
     dualshock4: bool,
@@ -382,15 +391,145 @@ component StickReadout inherits VerticalLayout {
     }
 }
 
+// Each slider edits a draft. The gamepad uses the filtered output while
+// the two percentages keep drift visible even inside the deadzone.
+component DeadzoneSlider inherits Rectangle {
+    in property <string> label;
+    in property <int> value;
+    in property <float> raw;
+    in property <float> output;
+    in property <bool> connected;
+    in property <bool> want-focus;
+    callback edited(int);
+    callback nav(string) -> bool;
+    callback entered;
+    private property <int> maximum: 90;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: value + "%";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: maximum;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.change(root.value + 1); }
+    accessible-action-decrement => { root.change(root.value - 1); }
+    border-radius: Theme.radius-sm;
+    background: keys.has-focus ? Theme.surface : transparent;
+    border-width: 1px;
+    border-color: keys.has-focus ? Theme.accent : transparent;
+    function change(v: int) {
+        root.edited(Math.clamp(v, 0, root.maximum));
+    }
+    init => { if (root.want-focus) { keys.focus(); } }
+    changed want-focus => { if (root.want-focus) { keys.focus(); } }
+    keys := FocusScope {
+        focus-gained => {
+            root.entered();
+            root.ensure-visible(ScrollBehavior.smooth);
+        }
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.change(root.value + (event.text == Key.RightArrow ? 1 : -1));
+                return accept;
+            }
+            if (root.nav(event.text)) { return accept; }
+            return reject;
+        }
+    }
+    HorizontalLayout {
+        x: 12px; y: 4px;
+        width: parent.width - 24px; height: parent.height / 2;
+        spacing: 6px;
+        Text {
+            text: root.label;
+            font-size: Theme.heading-size;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        if root.connected: Text {
+            text: round(root.raw * 100) + "% → " + round(root.output * 100) + "%";
+            color: Theme.muted;
+            font-size: Theme.caption-size;
+            vertical-alignment: center;
+        }
+        Text {
+            width: 44px;
+            text: root.value + "%";
+            font-size: Theme.heading-size;
+            font-weight: 700;
+            color: Theme.accent;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+    }
+    for side in 2: Rectangle {
+        x: side == 0 ? 0px : parent.width - self.width;
+        y: parent.height - self.height;
+        width: 42px; height: Math.min(38px, parent.height * 0.54);
+        Text {
+            text: side == 0 ? "−" : "+";
+            color: step.has-hover ? Theme.accent : Theme.text;
+            font-size: 21px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        step := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.change(root.value + (side == 0 ? -1 : 1)); }
+        }
+    }
+    drag := TouchArea {
+        x: 42px; y: parent.height - self.height;
+        width: parent.width - 84px; height: Math.min(38px, parent.height * 0.54);
+        mouse-cursor: pointer;
+        function update-value() {
+            root.change(round((self.mouse-x - 9px) / rail.width * root.maximum));
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                self.update-value();
+            }
+        }
+        moved => { if (self.pressed) { self.update-value(); } }
+        rail := Rectangle {
+            width: parent.width - 18px; height: 6px;
+            border-radius: 3px;
+            background: Theme.border;
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.value / root.maximum;
+                border-radius: 3px;
+                background: Theme.accent;
+            }
+            Rectangle {
+                x: parent.width * root.value / root.maximum - self.width / 2;
+                width: 18px; height: 18px;
+                border-radius: 9px;
+                background: drag.pressed ? Theme.accent-hover : Theme.accent;
+                border-width: 2px;
+                border-color: Theme.surface;
+            }
+        }
+    }
+}
+
 component LiveView inherits Rectangle {
+    in property <bool> tuning;
+    in-out property <ControllerDeadzones> zones;
+    in-out property <int> selected;
+    callback nav(string) -> bool;
     in property <bool> android;
     in property <ControllerPreview> pad;
     private property <bool> stacked: self.width < 620px;
     private property <bool> connected: pad.device != "";
     private property <length> gap: Theme.gap;
-    private property <length> panel-width: stacked ? self.width : Math.clamp(self.width * 0.35, 270px, 440px);
+    private property <length> panel-width: stacked ? self.width
+        : tuning ? Math.clamp(self.width * 0.4, 310px, 470px) : Math.clamp(self.width * 0.35, 270px, 440px);
     private property <length> art-width: stacked ? self.width : self.width - panel-width - gap;
-    private property <length> art-height: stacked ? Math.min(self.width * 0.72, self.height * 0.48) : self.height;
+    private property <length> art-height: stacked
+        ? Math.min(self.width * 0.72, self.height * 0.48, self.height - (tuning ? 400px : 300px)) : self.height;
 
     Rectangle {
         x: 0px; y: 0px;
@@ -417,8 +556,8 @@ component LiveView inherits Rectangle {
         border-color: Theme.panel-edge;
         border-width: 1px;
         VerticalLayout {
-            padding: Theme.short ? 14px : 22px;
-            spacing: parent.height < 365px ? 10px
+            padding: root.tuning ? (panel.height < 350px ? 8px : 12px) : Theme.short ? 14px : 22px;
+            spacing: root.tuning ? Math.clamp((parent.height - 340px) / 7, 4px, 16px) : parent.height < 365px ? 10px
                 : panel.expanded ? Math.clamp((parent.height - 365px) / 6, 12px, 28px) : 18px;
             alignment: center;
             HorizontalLayout {
@@ -440,19 +579,46 @@ component LiveView inherits Rectangle {
                 }
             }
             Rectangle { height: 1px; background: Theme.border; }
-            if !root.connected: Text {
+            if root.tuning: VerticalLayout {
+                spacing: Math.clamp((panel.height - 360px) / 6, 2px, 12px);
+                for axis[i] in [
+                    { label: "Left stick", value: root.zones.left-stick, raw: root.pad.raw-left-stick,
+                      output: Math.min(1, Math.sqrt(root.pad.lx * root.pad.lx + root.pad.ly * root.pad.ly)) },
+                    { label: "Right stick", value: root.zones.right-stick, raw: root.pad.raw-right-stick,
+                      output: Math.min(1, Math.sqrt(root.pad.rx * root.pad.rx + root.pad.ry * root.pad.ry)) },
+                    { label: "Left trigger", value: root.zones.left-trigger, raw: root.pad.raw-left-trigger, output: root.pad.lt },
+                    { label: "Right trigger", value: root.zones.right-trigger, raw: root.pad.raw-right-trigger, output: root.pad.rt }
+                ]: DeadzoneSlider {
+                    height: Math.clamp((panel.height - 60px) / 4, 58px, 90px);
+                    label: axis.label;
+                    raw: axis.raw;
+                    output: axis.output;
+                    connected: root.connected;
+                    value: axis.value;
+                    want-focus: root.selected == i + 3;
+                    entered => { root.selected = i + 3; }
+                    nav(k) => { return root.nav(k); }
+                    edited(v) => {
+                        if (i == 0) { root.zones.left-stick = v; }
+                        if (i == 1) { root.zones.right-stick = v; }
+                        if (i == 2) { root.zones.left-trigger = v; }
+                        if (i == 3) { root.zones.right-trigger = v; }
+                    }
+                }
+            }
+            if !root.tuning && !root.connected: Text {
                 font-size: Theme.body-size;
                 text: "Connect a Bluetooth or USB controller to start testing.";
                 color: Theme.muted;
                 wrap: word-wrap;
             }
-            if root.connected: Readout {
+            if !root.tuning && root.connected: Readout {
                 label: "GameStream buttons";
                 prominent: panel.expanded;
                 value: root.pad.buttons == "none" ? "None held" : root.pad.buttons;
                 active: root.pad.buttons != "none";
             }
-            if root.connected: HorizontalLayout {
+            if !root.tuning && root.connected: HorizontalLayout {
                 spacing: 16px;
                 for side in 2: StickReadout {
                     label: side == 0 ? "Left stick" : "Right stick";
@@ -461,7 +627,7 @@ component LiveView inherits Rectangle {
                     expanded: panel.expanded;
                 }
             }
-            if root.connected: HorizontalLayout {
+            if !root.tuning && root.connected: HorizontalLayout {
                 spacing: 16px;
                 for side in 2: meter := VerticalLayout {
                     spacing: panel.expanded ? 9px : 5px;
@@ -514,8 +680,8 @@ component LiveView inherits Rectangle {
                     }
                 }
             }
-            if root.connected && panel.expanded: Rectangle { height: 1px; background: Theme.border; }
-            if root.connected: Readout {
+            if !root.tuning && root.connected && panel.expanded: Rectangle { height: 1px; background: Theme.border; }
+            if !root.tuning && root.connected: Readout {
                 label: root.android ? "Last Android key" : "Last evdev key";
                 value: root.pad.last-key == "" ? "Press a button" : root.pad.last-key;
             }
@@ -526,7 +692,11 @@ component LiveView inherits Rectangle {
 export component ControllerTester inherits Rectangle {
     in property <bool> android;
     callback close;
-    callback preview() -> ControllerPreview;
+    in-out property <bool> tuning;
+    private property <ControllerDeadzones> zones;
+    callback load-zones(bool) -> ControllerDeadzones;
+    callback save-zones(ControllerDeadzones) -> string;
+    callback preview(ControllerDeadzones) -> ControllerPreview;
     callback read() -> string;
     callback copy-report(string) -> string;
     callback share-report(string) -> string;
@@ -541,18 +711,39 @@ export component ControllerTester inherits Rectangle {
         if (root.details) {
             root.report = root.read();
         } else {
-            root.pad = root.preview();
+            root.pad = root.preview(root.zones);
         }
     }
-    init => { root.refresh(); }
+    function start-view() {
+        root.status = "";
+        root.details = false;
+        root.zones = root.load-zones(false);
+        root.selected = root.tuning ? 3 : 0;
+        scroll.content-y = 0px;
+        root.refresh();
+    }
+    init => { root.start-view(); }
+    changed tuning => { root.start-view(); }
+    changed zones => { if (root.tuning) { root.status = ""; root.refresh(); } }
     Timer {
         interval: root.details ? 250ms : 16ms;
         running: true;
         triggered => { root.refresh(); }
     }
     function navigate(k: string) -> bool {
+        if (root.tuning) {
+            if (k == Key.UpArrow || k == Key.DownArrow) {
+                if (root.selected < 3) {
+                    if (k == Key.DownArrow) { root.selected = 3; }
+                } else {
+                    root.selected = Math.clamp(root.selected + (k == Key.DownArrow ? 1 : -1), 2, 6);
+                }
+                return true;
+            }
+            if (k == Key.Return || k == " ") { root.selected = 2; return true; }
+        }
         if (k == Key.RightArrow || k == Key.LeftArrow) {
-            root.selected = Math.clamp(root.selected + (k == Key.RightArrow ? 1 : -1), 0, 3);
+            root.selected = Math.clamp(root.selected + (k == Key.RightArrow ? 1 : -1), 0, root.tuning ? 2 : 4);
             return true;
         }
         if (k == Key.DownArrow || k == Key.UpArrow) {
@@ -575,7 +766,7 @@ export component ControllerTester inherits Rectangle {
                 clicked => { root.close(); }
             }
             Text {
-                text: root.width < 420px ? "Tester" : "Controller tester";
+                text: root.tuning ? "Deadzones" : root.width < 420px ? "Tester" : "Controller tester";
                 color: Theme.text;
                 font-weight: 700;
                 font-size: Theme.compact ? Theme.title-size : Theme.display-size;
@@ -583,7 +774,25 @@ export component ControllerTester inherits Rectangle {
                 horizontal-stretch: 1;
                 overflow: elide;
             }
-            ActionButton {
+            if root.tuning: ActionButton {
+                text: "Reset";
+                want-focus: root.selected == 1;
+                entered => { root.selected = 1; }
+                nav(k) => { return root.navigate(k); }
+                clicked => { root.zones = root.load-zones(true); }
+            }
+            if root.tuning: ActionButton {
+                text: "Save";
+                kind: 1;
+                want-focus: root.selected == 2;
+                entered => { root.selected = 2; }
+                nav(k) => { return root.navigate(k); }
+                clicked => {
+                    root.status = root.save-zones(root.zones);
+                    if (root.status == "") { root.close(); }
+                }
+            }
+            if !root.tuning: ActionButton {
                 text: root.details ? "Preview" : "Report";
                 want-focus: root.selected == 1;
                 entered => { root.selected = 1; }
@@ -594,14 +803,14 @@ export component ControllerTester inherits Rectangle {
                     scroll.content-y = 0px;
                 }
             }
-            IconButton {
+            if !root.tuning: IconButton {
                 icon: "clipboard"; label: "Copy report";
                 want-focus: root.selected == 2;
                 entered => { root.selected = 2; }
                 nav(k) => { return root.navigate(k); }
                 clicked => { root.status = root.copy-report(root.read()); }
             }
-            IconButton {
+            if !root.tuning: IconButton {
                 icon: root.android ? "share" : "download";
                 label: root.android ? "Share report" : "Save report and open folder";
                 want-focus: root.selected == 3;
@@ -609,15 +818,34 @@ export component ControllerTester inherits Rectangle {
                 nav(k) => { return root.navigate(k); }
                 clicked => { root.status = root.share-report(root.read()); }
             }
+            if !root.tuning && root.width >= 600px: ActionButton {
+                text: "Deadzones";
+                want-focus: root.selected == 4;
+                entered => { root.selected = 4; }
+                nav(k) => { return root.navigate(k); }
+                clicked => { root.tuning = true; }
+            }
+            if !root.tuning && root.width < 600px: IconButton {
+                icon: "settings"; label: "Deadzones";
+                want-focus: root.selected == 4;
+                entered => { root.selected = 4; }
+                nav(k) => { return root.navigate(k); }
+                clicked => { root.tuning = true; }
+            }
         }
         scroll := Flickable {
             vertical-stretch: 1;
             content-width: self.width;
             content-height: root.details ? report-text.preferred-height
+                : root.tuning ? Math.max(self.height, self.width < 620px ? 620px : 292px)
                 : Math.max(self.height, self.width < 620px ? 600px : 290px);
             property <length> bottom: Math.min(0px, self.height - self.content-height);
             changed bottom => { self.content-y = Math.max(self.content-y, self.bottom); }
             if !root.details: LiveView {
+                tuning: root.tuning;
+                zones <=> root.zones;
+                selected <=> root.selected;
+                nav(k) => { return root.navigate(k); }
                 android: root.android;
                 width: scroll.width;
                 height: scroll.content-height;
@@ -634,6 +862,8 @@ export component ControllerTester inherits Rectangle {
         }
         Text {
             text: root.status != "" ? root.status
+                : root.tuning ? (root.pad.device == "" ? "Connect a controller to preview. Save applies to all physical controllers on this device."
+                    : "Input → output. Raise each deadzone until the resting output is zero. Save applies to all physical controllers.")
                 : !root.android ? (root.details
                     ? "Scroll with the mouse wheel or arrow keys. Copy or save the full report."
                     : "Test buttons, sticks and triggers. Use the mouse or keyboard to navigate and Esc to return.")

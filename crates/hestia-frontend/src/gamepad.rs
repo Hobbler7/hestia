@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+use hestia_core::settings::ControllerDeadzones;
 use hestia_core::shortcuts::{GamepadShortcuts, ShortcutAction};
 use hestia_core::stream::input::{GamepadState, buttons};
 
@@ -108,8 +109,39 @@ impl ShortcutState {
     }
 }
 
-/// Stick travel ignored around the centre (a worn stick rests off-centre).
-const DEADZONE: f32 = 0.07;
+/// Apply once to a normalized physical sample. The tester can re-evaluate
+/// a stationary controller with different settings without another event.
+pub fn apply_deadzones(mut state: GamepadState, zones: ControllerDeadzones) -> GamepadState {
+    fn stick((x, y): (i16, i16), percent: u8) -> (i16, i16) {
+        if percent == 0 {
+            return (x, y);
+        }
+        let (fx, fy) = (f32::from(x), f32::from(y));
+        let radius = fx.hypot(fy);
+        let full = f32::from(i16::MAX);
+        let edge = full * f32::from(percent) / 100.0;
+        if radius <= edge {
+            return (0, 0);
+        }
+        // Preserve direction, including the corners of square-range pads.
+        if radius >= full {
+            return (x, y);
+        }
+        let scale = (radius - edge) * full / ((full - edge) * radius);
+        ((fx * scale).round() as i16, (fy * scale).round() as i16)
+    }
+    fn trigger(value: u8, percent: u8) -> u8 {
+        let remaining = 100 - u32::from(percent);
+        let distance = (u32::from(value) * 100).saturating_sub(255 * u32::from(percent));
+        ((distance + remaining / 2) / remaining) as u8
+    }
+    let zones = zones.bounded();
+    state.left_stick = stick(state.left_stick, zones.left_stick);
+    state.right_stick = stick(state.right_stick, zones.right_stick);
+    state.left_trigger = trigger(state.left_trigger, zones.left_trigger);
+    state.right_trigger = trigger(state.right_trigger, zones.right_trigger);
+    state
+}
 
 /// Android source bits.
 pub const SOURCE_GAMEPAD: u32 = 0x0000_0401;
@@ -173,11 +205,8 @@ pub struct Axes {
 
 fn stick(x: f32, y: f32) -> (i16, i16) {
     let magnitude = x.hypot(y);
-    if magnitude < DEADZONE {
-        return (0, 0);
-    }
-    // Rescale past the deadzone so small movements still start at zero.
-    let scale = ((magnitude - DEADZONE) / (1.0 - DEADZONE)).min(1.0) / magnitude;
+    // Convert Android's unit circle before applying the shared deadzones.
+    let scale = 1.0 / magnitude.max(1.0);
     let to_i16 = |v: f32| (v * scale * 32767.0).round().clamp(-32767.0, 32767.0) as i16;
     // GameStream's Y axis points up; Android's down.
     (to_i16(x), to_i16(-y))
@@ -195,18 +224,28 @@ struct Slot {
     /// doesn't release the other.
     hat: u32,
     keys: u32,
-    digital_triggers: (bool, bool),
+    analog_triggers: (bool, bool),
 }
 
 /// Every controller seen in this stream.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Controllers {
     slots: Vec<Slot>,
+    pub(crate) deadzones: ControllerDeadzones,
+}
+
+impl Default for Controllers {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Controllers {
     pub const fn new() -> Self {
-        Self { slots: Vec::new() }
+        Self {
+            slots: Vec::new(),
+            deadzones: ControllerDeadzones::OFF,
+        }
     }
 
     fn mask(&self) -> u16 {
@@ -230,7 +269,7 @@ impl Controllers {
             },
             hat: 0,
             keys: 0,
-            digital_triggers: (false, false),
+            analog_triggers: (false, false),
         });
         let mask = self.mask();
         for s in &mut self.slots {
@@ -261,25 +300,17 @@ impl Controllers {
                     slot.keys &= !bit;
                 }
             }
-            Control::LeftTrigger => slot.digital_triggers.0 = pressed,
-            Control::RightTrigger => slot.digital_triggers.1 = pressed,
+            Control::LeftTrigger if !slot.analog_triggers.0 => slot.state.left_trigger = if pressed { 255 } else { 0 },
+            Control::RightTrigger if !slot.analog_triggers.1 => {
+                slot.state.right_trigger = if pressed { 255 } else { 0 }
+            }
+            Control::LeftTrigger | Control::RightTrigger => {}
         }
         Self::apply_buttons(slot);
-        if slot.digital_triggers.0 {
-            slot.state.left_trigger = 255;
-        } else if matches!(control, Control::LeftTrigger) {
-            slot.state.left_trigger = 0;
-        }
-        if slot.digital_triggers.1 {
-            slot.state.right_trigger = 255;
-        } else if matches!(control, Control::RightTrigger) {
-            slot.state.right_trigger = 0;
-        }
         (joining || slot.state != before).then_some(slot.state)
     }
 
-    /// The whole state of a controller at once (the on-screen one); the
-    /// new state if it changed.
+    /// Complete evdev or on-screen sample, emitted only when the output changes.
     pub fn set(
         &mut self,
         device: i32,
@@ -288,6 +319,7 @@ impl Controllers {
         right_stick: (i16, i16),
         triggers: (u8, u8),
     ) -> Option<GamepadState> {
+        let zones = self.deadzones;
         let (slot, joining) = self.slot(device)?;
         let before = slot.state;
         slot.keys = buttons;
@@ -296,6 +328,9 @@ impl Controllers {
         slot.state.left_stick = left_stick;
         slot.state.right_stick = right_stick;
         (slot.state.left_trigger, slot.state.right_trigger) = triggers;
+        if device != ON_SCREEN {
+            slot.state = apply_deadzones(slot.state, zones);
+        }
         (joining || slot.state != before).then_some(slot.state)
     }
 
@@ -316,6 +351,7 @@ impl Controllers {
 
     /// New joystick axes; the new state if it changed.
     pub fn motion(&mut self, device: i32, a: Axes) -> Option<GamepadState> {
+        let zones = self.deadzones;
         let (slot, joining) = self.slot(device)?;
         let before = slot.state;
         slot.state.left_stick = stick(a.x, a.y);
@@ -326,12 +362,19 @@ impl Controllers {
             (a.rx, a.ry)
         };
         slot.state.right_stick = stick(rx, ry);
-        if !slot.digital_triggers.0 {
-            slot.state.left_trigger = trigger(a.ltrigger.max(a.brake));
+        // Android returns zero for missing axes. Once a side reports analog
+        // travel, ignore its duplicate L2/R2 key events, including on release.
+        let left = trigger(a.ltrigger.max(a.brake));
+        let right = trigger(a.rtrigger.max(a.gas));
+        slot.analog_triggers.0 |= left != 0;
+        slot.analog_triggers.1 |= right != 0;
+        if slot.analog_triggers.0 {
+            slot.state.left_trigger = left;
         }
-        if !slot.digital_triggers.1 {
-            slot.state.right_trigger = trigger(a.rtrigger.max(a.gas));
+        if slot.analog_triggers.1 {
+            slot.state.right_trigger = right;
         }
+        slot.state = apply_deadzones(slot.state, zones);
         slot.hat = 0;
         if a.hat_x < -0.5 {
             slot.hat |= buttons::LEFT;
@@ -452,8 +495,95 @@ mod tests {
     }
 
     #[test]
+    fn radial_deadzones_keep_direction_and_full_travel() {
+        let zones = ControllerDeadzones {
+            left_stick: 20,
+            right_stick: 40,
+            left_trigger: 20,
+            right_trigger: 60,
+        };
+        let raw = GamepadState {
+            left_stick: (9830, -13107), // 50% travel, 3:4 diagonal
+            right_stick: (9000, 9000),  // 38.8%
+            left_trigger: 51,
+            right_trigger: 204,
+            buttons: buttons::A,
+            ..Default::default()
+        };
+        assert_eq!(apply_deadzones(raw, ControllerDeadzones::OFF), raw);
+        let result = apply_deadzones(raw, zones);
+        assert_eq!(result.left_stick, (7373, -9830));
+        assert_eq!(result.right_stick, (0, 0));
+        assert_eq!((result.left_trigger, result.right_trigger), (0, 128));
+        assert_eq!(result.buttons, buttons::A);
+        let full = GamepadState {
+            left_stick: (i16::MIN, i16::MAX),
+            right_stick: (0, i16::MAX),
+            left_trigger: 255,
+            right_trigger: 255,
+            ..raw
+        };
+        assert_eq!(apply_deadzones(full, zones), full);
+        // Both components are inside 30%, but the diagonal is outside.
+        let diagonal = apply_deadzones(
+            raw,
+            ControllerDeadzones {
+                right_stick: 30,
+                ..zones
+            },
+        );
+        assert!(diagonal.right_stick.0 > 0);
+        assert_eq!(diagonal.right_stick.0, diagonal.right_stick.1);
+    }
+
+    #[test]
+    fn controller_filtering_is_applied_once_and_skips_touch_controls() {
+        let mut pads = Controllers::new();
+        pads.deadzones = ControllerDeadzones {
+            left_stick: 20,
+            right_stick: 10,
+            left_trigger: 20,
+            right_trigger: 10,
+        };
+        let axes = Axes {
+            x: 0.6,
+            ry: 0.05,
+            brake: 0.6,
+            gas: 0.05,
+            ..Default::default()
+        };
+        let android = pads.motion(2, axes).unwrap();
+        assert_eq!(android.left_stick, (16383, 0));
+        assert_eq!(android.right_stick, (0, 0));
+        assert_eq!((android.left_trigger, android.right_trigger), (128, 0));
+        let key = pads.key(2, 96, true).unwrap();
+        assert_eq!(key.left_stick, android.left_stick);
+        assert_eq!(key.left_trigger, 128);
+        assert!(pads.key(2, 105, true).is_none(), "duplicate key bypassed the deadzone");
+        assert!(pads.key(2, 105, false).is_none());
+        assert!(
+            pads.key(2, 104, true).is_none(),
+            "duplicate key replaced a partial pull"
+        );
+        assert!(pads.key(2, 104, false).is_none());
+        let desktop = pads.set(3, 0, (19660, 0), (0, -1638), (153, 13)).unwrap();
+        assert_eq!(desktop.left_stick, android.left_stick);
+        assert_eq!(desktop.right_stick, android.right_stick);
+        assert_eq!((desktop.left_trigger, desktop.right_trigger), (128, 0));
+        assert!(pads.set(3, 0, (19660, 0), (10, -5), (153, 0)).is_none());
+        let touch = pads.set(ON_SCREEN, 0, (500, 100), (0, 0), (25, 1)).unwrap();
+        assert_eq!(touch.left_stick, (500, 100));
+        assert_eq!((touch.left_trigger, touch.right_trigger), (25, 1));
+    }
+
+    #[test]
     fn sticks_triggers_and_hat() {
         let mut c = Controllers::default();
+        c.deadzones = ControllerDeadzones {
+            left_stick: 7,
+            right_stick: 7,
+            ..ControllerDeadzones::OFF
+        };
         let s = c
             .motion(
                 1,

@@ -1525,6 +1525,9 @@ export component SettingsPage inherits Page {
     callback debug-copy-info;
     callback debug-hide;
     in property <bool> tester-available;
+    callback open-deadzones;
+    private property <int> deadzones-row: root.gamepad-row + root.gamepad-actions.length;
+    private property <int> tester-return;
     in-out property <bool> testing-controller;
 
     property <[string]> preset-names: ["Custom", "Fast", "Balanced", "Quality", "Battery saver"];
@@ -1564,7 +1567,7 @@ export component SettingsPage inherits Page {
     // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28),
     // Strict GPU-only (48), Vulkan Video decoding (49, desktop), 9…14,
     // Vulkan Video (47), Host audio (16), Media encryption (44), Optimize (17), 18,
-    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts (50…52), Report (20),
+    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts and deadzones (50…53), Report (20),
     // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33, then 39 with gamepad support) once unlocked.
     property <int> nav: -1;
     focus-first => {
@@ -1592,7 +1595,7 @@ export component SettingsPage inherits Page {
         }
     }
     property <int> keyboard-count: root.physical-keyboard ? 3 : 0;
-    property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length;
+    property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length + (root.tester-available ? 1 : 0);
     property <int> debug-count: root.debug-options ? (root.tester-available ? 4 : 3) : 0;
     changed debug-options => {
         if (!root.debug-options && ((root.nav >= 31 && root.nav <= 33) || root.nav == root.controller-tester-row)) {
@@ -1602,7 +1605,7 @@ export component SettingsPage inherits Page {
     changed testing-controller => {
         if (!root.testing-controller) {
             if (Nav.keyboard) {
-                root.nav = root.controller-tester-row;
+                root.nav = root.tester-return;
             } else {
                 home-scope.focus();
             }
@@ -2408,7 +2411,7 @@ export component SettingsPage inherits Page {
                     }
 
                     Group {
-                        title: "Controller shortcuts";
+                        title: root.tester-available ? "Controllers" : "Controller shortcuts";
                         for action[i] in root.gamepad-actions: ActionRow {
                             label: action;
                             hint: root.gamepad-shortcuts[i] == "" ? "Off" : root.gamepad-shortcuts[i];
@@ -2422,6 +2425,19 @@ export component SettingsPage inherits Page {
                                 } else {
                                     root.sheet = root.gamepad-row + i;
                                 }
+                            }
+                        }
+                        if root.tester-available: ActionRow {
+                            label: "Controller deadzones";
+                            hint: "Tune both sticks and triggers with a live preview";
+                            icon: "gamepad";
+                            want-focus: root.at(root.deadzones-row);
+                            nav(k) => { return root.move(root.deadzones-row, k); }
+                            entered => { root.nav = root.deadzones-row; }
+                            clicked => {
+                                root.tester-return = root.deadzones-row;
+                                root.nav = -1;
+                                root.open-deadzones();
                             }
                         }
                     }
@@ -2624,6 +2640,7 @@ export component SettingsPage inherits Page {
                             entered => { root.nav = root.controller-tester-row; }
                             clicked => {
                                 root.nav = -1;
+                                root.tester-return = root.controller-tester-row;
                                 root.testing-controller = true;
                             }
                         }

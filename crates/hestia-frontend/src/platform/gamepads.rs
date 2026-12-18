@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "android")]
 use super::android::with_helper;
+use hestia_core::settings::ControllerDeadzones;
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod controllers {
@@ -59,10 +60,20 @@ mod controllers {
     }
 }
 
+pub fn controller_deadzones() -> ControllerDeadzones {
+    controllers::state().deadzones
+}
+
+pub(crate) fn set_controller_deadzones(zones: ControllerDeadzones) {
+    controllers::state().deadzones = zones.bounded();
+}
+
 /// Intercept gamepad input outside a stream only while the dialog is open.
 pub(crate) fn record_gamepad(done: Option<Box<dyn FnOnce(u32) + Send>>) {
+    let mut pads = crate::gamepad::Controllers::new();
+    pads.deadzones = controller_deadzones();
     *controllers::RECORDER.lock().unwrap() = done.map(|done| controllers::Recorder {
-        pads: Default::default(),
+        pads,
         recording: Default::default(),
         done: Some(done),
     });

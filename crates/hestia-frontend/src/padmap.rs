@@ -129,7 +129,7 @@ pub struct PadState {
     hat: (i32, i32),
     left: (i16, i16),
     right: (i16, i16),
-    triggers: (u8, u8),
+    triggers: (Option<u8>, Option<u8>),
     digital_triggers: (bool, bool),
 }
 
@@ -166,14 +166,14 @@ impl PadState {
             ABS_HAT0Y => self.hat.1 = value.signum(),
             c if c == layout.right.0 => self.right.0 = stick(value, range),
             c if c == layout.right.1 => self.right.1 = stick(value, range).saturating_neg(),
-            c if layout.triggers.is_some_and(|(l, _)| l == c) => self.triggers.0 = trigger(value, range),
-            c if layout.triggers.is_some_and(|(_, r)| r == c) => self.triggers.1 = trigger(value, range),
+            c if layout.triggers.is_some_and(|(l, _)| l == c) => self.triggers.0 = Some(trigger(value, range)),
+            c if layout.triggers.is_some_and(|(_, r)| r == c) => self.triggers.1 = Some(trigger(value, range)),
             _ => {}
         }
     }
 
-    /// Buttons (with the hat as a d-pad), sticks and triggers (a digital
-    /// trigger press counts as fully pulled).
+    /// Some pads emit both an axis and a button for each trigger. Only use
+    /// the button as a full pull if no analog axis is available.
     pub fn snapshot(&self) -> (u32, (i16, i16), (i16, i16), (u8, u8)) {
         let mut b = self.keys;
         for (on, bit) in [
@@ -186,7 +186,7 @@ impl PadState {
                 b |= bit;
             }
         }
-        let pulled = |analog: u8, digital: bool| if digital { 255 } else { analog };
+        let pulled = |analog: Option<u8>, digital: bool| analog.unwrap_or(if digital { 255 } else { 0 });
         (
             b,
             self.left,
@@ -225,6 +225,19 @@ mod tests {
         s.key(BTN_SOUTH, false);
         s.axis(&layout, ABS_HAT0Y, 0, (-1, 1));
         assert_eq!(s.snapshot().0, buttons::PLAY);
+    }
+
+    #[test]
+    fn digital_trigger_events_do_not_override_evdev_axes() {
+        let layout = Layout::detect(|c| [ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ].contains(&c));
+        let mut pad = PadState::default();
+        pad.axis(&layout, ABS_Z, 0, (0, 255));
+        pad.key(BTN_TL2, true);
+        pad.key(BTN_TR2, true);
+        pad.axis(&layout, ABS_RZ, 85, (0, 255));
+        assert_eq!(pad.snapshot().3, (0, 85));
+        pad.key(BTN_TR2, false);
+        assert_eq!(pad.snapshot().3, (0, 85));
     }
 
     #[test]

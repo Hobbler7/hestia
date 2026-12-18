@@ -110,7 +110,7 @@ fn exercise_controller_tester(android: bool) {
     ui.on_controller_tester_toggle(move |enabled| capture.set(enabled));
     let previews = Rc::new(Cell::new(0));
     let frames = previews.clone();
-    ui.on_controller_tester_preview(move || {
+    ui.on_controller_tester_preview(move |_| {
         frames.set(frames.get() + 1);
         hestia_app::ControllerPreview {
             device: "Wireless Controller".into(),
@@ -188,4 +188,80 @@ fn exercise_controller_tester(android: bool) {
     ui.set_screen(0);
     settle();
     assert!(!active.get());
+}
+
+#[test]
+fn deadzones_preview_a_draft_and_discard_it_on_back() {
+    let ui = tv_window();
+    let preview = Rc::new(Cell::new(0));
+    let current = preview.clone();
+    ui.on_controller_tester_preview(move |zones| {
+        current.set(zones.left_stick);
+        Default::default()
+    });
+    ui.on_controller_deadzones(|defaults| hestia_app::ControllerDeadzones {
+        left_stick: if defaults { 7 } else { 12 },
+        ..Default::default()
+    });
+    let saved = Rc::new(Cell::new(false));
+    let save = saved.clone();
+    ui.on_save_controller_deadzones(move |_| {
+        save.set(true);
+        Default::default()
+    });
+    ui.set_screen(3);
+    ui.set_controller_tester(true);
+    settle();
+    for _ in 0..4 {
+        press(&ui, Key::RightArrow);
+    }
+    press(&ui, Key::Return);
+    assert!(ui.get_tuning_controller());
+    press(&ui, Key::RightArrow);
+    assert_eq!(preview.get(), 13);
+    press(&ui, Key::UpArrow);
+    press(&ui, Key::LeftArrow);
+    press(&ui, Key::Return);
+    assert_eq!(preview.get(), 7);
+    press(&ui, Key::Escape);
+    assert!(ui.get_controller_tester());
+    assert!(!ui.get_tuning_controller());
+    assert_eq!(preview.get(), 12);
+    assert!(!saved.get());
+}
+
+#[test]
+fn controller_deadzones_can_be_saved_without_debug_or_a_connected_pad() {
+    let ui = tv_window();
+    ui.set_is_android(false);
+    ui.set_desktop_gamepads(true);
+    ui.set_screen(3);
+    let saved = Rc::new(Cell::new([0; 4]));
+    let save = saved.clone();
+    ui.on_save_controller_deadzones(move |z| {
+        save.set([z.left_stick, z.right_stick, z.left_trigger, z.right_trigger]);
+        Default::default()
+    });
+    settle();
+    // From About, pass the statistics, report and other settings rows.
+    for _ in 0..60 {
+        press(&ui, Key::DownArrow);
+    }
+    for _ in 0..7 {
+        press(&ui, Key::UpArrow);
+    }
+    press(&ui, Key::Return);
+    assert!(ui.get_tuning_controller());
+    for i in 1..=4 {
+        for _ in 0..i {
+            press(&ui, Key::RightArrow);
+        }
+        press(&ui, Key::DownArrow);
+    }
+    press(&ui, Key::Return);
+    press(&ui, Key::Return);
+    assert_eq!(saved.get(), [1, 2, 3, 4]);
+    assert!(!ui.get_controller_tester());
+    press(&ui, Key::Return);
+    assert!(ui.get_tuning_controller(), "focus returned to the deadzones row");
 }

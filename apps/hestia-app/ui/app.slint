@@ -1,5 +1,5 @@
-import { ControllerTester, ControllerPreview } from "controller-tester.slint";
-export { ControllerPreview } from "controller-tester.slint";
+import { ControllerTester, ControllerPreview, ControllerDeadzones } from "controller-tester.slint";
+export { ControllerPreview, ControllerDeadzones } from "controller-tester.slint";
 import { Theme, ThemeStyle, Nav, FrostBackdrop, FrostGlints, Icon, ActionButton, Loader, TextField, Modal, DialogTitle, DialogText } from "theme.slint";
 import { HostCard, AppCard, CommandRow, PreflightRow, HostsPage, AppsPage, SessionPage, SettingsPage, ToolsPage, ReportPage } from "pages.slint";
 import { SessionLaunch } from "session-launch.slint";
@@ -362,12 +362,20 @@ export component AppWindow inherits Window {
     in property <bool> desktop-gamepads;
     in-out property <bool> controller-tester;
     callback controller-tester-toggle(bool);
-    callback controller-tester-preview() -> ControllerPreview;
+    in-out property <bool> tuning-controller;
+    private property <bool> deadzones-only;
+    callback controller-deadzones(bool) -> ControllerDeadzones;
+    callback save-controller-deadzones(ControllerDeadzones) -> string;
+    callback controller-tester-preview(ControllerDeadzones) -> ControllerPreview;
     callback controller-tester-read() -> string;
     callback controller-tester-copy(string) -> string;
     callback controller-tester-share(string) -> string;
     changed controller-tester => {
         root.controller-tester-toggle(root.controller-tester);
+        if (!root.controller-tester) {
+            root.tuning-controller = false;
+            root.deadzones-only = false;
+        }
     }
     // Settings → Loading screen preview: the launch page with no
     // stream behind it, stepping through the launch stages, until Back.
@@ -388,7 +396,11 @@ export component AppWindow inherits Window {
             return true;
         }
         if (root.controller-tester) {
-            root.controller-tester = false;
+            if (root.tuning-controller && !root.deadzones-only) {
+                root.tuning-controller = false;
+            } else {
+                root.controller-tester = false;
+            }
             return true;
         }
         if (root.launch-preview) {
@@ -959,6 +971,11 @@ export component AppWindow inherits Window {
             }
             tester-available: root.is-android || root.desktop-gamepads;
             testing-controller <=> root.controller-tester;
+            open-deadzones => {
+                root.deadzones-only = true;
+                root.tuning-controller = true;
+                root.controller-tester = true;
+            }
             back => {
                 root.screen = root.settings-return;
             }
@@ -988,8 +1005,11 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
             android: root.is-android;
-            close => { root.controller-tester = false; }
-            preview => { return root.controller-tester-preview(); }
+            tuning <=> root.tuning-controller;
+            close => { root.go-back(); }
+            load-zones(defaults) => { return root.controller-deadzones(defaults); }
+            save-zones(z) => { return root.save-controller-deadzones(z); }
+            preview(z) => { return root.controller-tester-preview(z); }
             read => { return root.controller-tester-read(); }
             copy-report(report) => { return root.controller-tester-copy(report); }
             share-report(report) => { return root.controller-tester-share(report); }

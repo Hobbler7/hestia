@@ -230,6 +230,15 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   keeps every library's Debug lines in the app log and
   reports (verbose log), and shows this device's details, display and
   decoders, copied with a tap. It stays until hidden again.
+- On Linux, Android and Android TV, open **Settings → Controllers → Controller
+  deadzones** or choose **Deadzones** in the controller tester. Rest the
+  sticks and release the triggers. Each row shows input → output. Raise its
+  cutoff just until the output stays at zero. Each stick uses a radial
+  deadzone and each trigger has its own linear cutoff (0–90%). The remaining
+  travel still reaches full output. **Save** applies these settings to all
+  physical controllers on this device. The on-screen controller is unaffected.
+  **Back** discards edits. **Reset** restores the defaults in the preview
+  (7% for Android sticks, 0% elsewhere). Choose **Save** to keep them.
 - On Linux, Android and Android TV, open **Settings → Debug → Controller tester**
   to test a gamepad offline. The 2D preview follows the active controller
   and shows the GameStream mapping alongside the last Linux evdev key or

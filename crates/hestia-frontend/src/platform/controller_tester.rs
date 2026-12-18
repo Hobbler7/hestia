@@ -277,6 +277,7 @@ impl Tester {
         };
         // Idle samples from a second controller must not steal the preview.
         if mapped.is_some_and(|s| {
+            let s = gamepad::apply_deadzones(s, super::controller_deadzones());
             s.buttons != 0
                 || s.left_stick != (0, 0)
                 || s.right_stick != (0, 0)
@@ -337,7 +338,9 @@ impl Tester {
     }
 
     fn report(&self, devices: &Inventory) -> String {
+        let zones = super::controller_deadzones();
         let mut out = String::from("Hestia controller tester — current mapping\n\n");
+        out.push_str(&super::controller_diagnostics::describe_deadzones(zones));
         let connected: Vec<_> = devices
             .iter()
             .filter_map(|(id, profile)| profile.as_ref().filter(|d| d.is_controller()).map(|d| (id, d)))
@@ -369,7 +372,7 @@ impl Tester {
                     p.events, p.x, p.y, p.action, p.buttons, p.seen_buttons
                 );
             }
-            let s = sample.mapped;
+            let s = gamepad::apply_deadzones(sample.mapped, zones);
             let _ = writeln!(
                 out,
                 "  Gamepad buttons {} (0x{:08x})",

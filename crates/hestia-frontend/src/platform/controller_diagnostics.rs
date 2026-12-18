@@ -1,6 +1,7 @@
 //! Data shared by the offline Android and Linux controller testers.
 use std::collections::VecDeque;
 
+use hestia_core::settings::ControllerDeadzones;
 use hestia_core::stream::input::{GamepadState, buttons};
 
 pub(crate) const MAX_HISTORY: usize = 160;
@@ -19,6 +20,13 @@ pub struct ControllerPreview {
     pub buttons: String,
     pub last_key: String,
     pub touch_click: bool,
+}
+
+pub(crate) fn describe_deadzones(zones: ControllerDeadzones) -> String {
+    format!(
+        "Deadzones: LS {}%  RS {}%  LT {}%  RT {}%\n",
+        zones.left_stick, zones.right_stick, zones.left_trigger, zones.right_trigger,
+    )
 }
 
 pub(crate) fn button_names(mask: u32) -> String {

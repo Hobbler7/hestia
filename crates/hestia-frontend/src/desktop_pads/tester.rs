@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use hestia_core::settings::ControllerDeadzones;
 use hestia_core::stream::input::GamepadState;
 
 use super::{IOC_READ, Pad, abs_info, ioc};
@@ -33,7 +34,9 @@ pub fn controller_tester_preview() -> ControllerPreview {
 }
 
 pub fn controller_tester_report() -> String {
-    session().as_ref().map(Session::report).unwrap_or_default()
+    // Take the stream lock before the tester lock, as at stream startup.
+    let zones = crate::platform::controller_deadzones();
+    session().as_ref().map(|s| s.report(zones)).unwrap_or_default()
 }
 
 // Already connected, idle controllers need a snapshot too. The poll loop
@@ -196,8 +199,8 @@ impl Device {
         axis.max = axis.max.max(value);
     }
 
-    fn report(&self, out: &mut String) {
-        let state = self.state;
+    fn report(&self, out: &mut String, zones: ControllerDeadzones) {
+        let state = crate::gamepad::apply_deadzones(self.state, zones);
         let _ = writeln!(
             out,
             "  Gamepad buttons {} (0x{:08x})",
@@ -327,8 +330,9 @@ impl Session {
         }
     }
 
-    fn report(&self) -> String {
+    fn report(&self, zones: ControllerDeadzones) -> String {
         let mut out = String::from("Hestia controller tester — Linux evdev\n");
+        out.push_str(&crate::platform::controller_diagnostics::describe_deadzones(zones));
         if !self.devices.values().any(|d| d.connected) {
             out.push_str("No gamepads detected. Check the connection and access to /dev/input/event*.\n");
         }
@@ -338,7 +342,7 @@ impl Session {
         for (id, d) in &self.devices {
             let status = if d.connected { "" } else { " (disconnected)" };
             let _ = writeln!(out, "\nDevice {id}{status}: {}", d.name);
-            d.report(&mut out);
+            d.report(&mut out, zones);
         }
         out.push_str("\nDelivery intervals exclude idle gaps over 250 ms and measure reader activity, not HID polling rate.\n\nRecent key events (newest first)\n");
         for event in self.keys.iter().rev() {
@@ -445,7 +449,10 @@ mod tests {
         assert_eq!(s.preview().state.right_trigger, 0);
         s.record(&first, Event::Disconnected);
         assert!(s.preview().device.is_empty());
-        assert!(s.report().contains("Device 2 (disconnected): Second"));
+        assert!(
+            s.report(ControllerDeadzones::OFF)
+                .contains("Device 2 (disconnected): Second")
+        );
     }
 
     #[test]
@@ -466,7 +473,7 @@ mod tests {
             s.record(&p, Event::Key(0x2c0, true));
         }
         assert_eq!(s.keys.len(), MAX_HISTORY);
-        let report = s.report();
+        let report = s.report(ControllerDeadzones::OFF);
         assert!(report.contains("ABS_Z (2) 512 [0, 1023]"));
         assert!(report.contains("SYN_REPORT: 3 | resyncs: 1"));
         assert!(report.contains("EV_KEY 704  →  unmapped"));

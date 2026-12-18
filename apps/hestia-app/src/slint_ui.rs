@@ -47,6 +47,29 @@ impl UiHandle for SlintUi {
     }
 }
 
+impl From<crate::ControllerDeadzones> for hestia_core::settings::ControllerDeadzones {
+    fn from(zones: crate::ControllerDeadzones) -> Self {
+        let percent = |v: i32| v.clamp(0, i32::from(Self::MAX)) as u8;
+        Self {
+            left_stick: percent(zones.left_stick),
+            right_stick: percent(zones.right_stick),
+            left_trigger: percent(zones.left_trigger),
+            right_trigger: percent(zones.right_trigger),
+        }
+    }
+}
+
+impl From<hestia_core::settings::ControllerDeadzones> for crate::ControllerDeadzones {
+    fn from(zones: hestia_core::settings::ControllerDeadzones) -> Self {
+        Self {
+            left_stick: zones.left_stick.into(),
+            right_stick: zones.right_stick.into(),
+            left_trigger: zones.left_trigger.into(),
+            right_trigger: zones.right_trigger.into(),
+        }
+    }
+}
+
 #[cfg(any(target_os = "android", target_os = "linux", test))]
 fn controller_inputs(state: hestia_core::stream::input::GamepadState) -> crate::ControllerPreview {
     use hestia_core::stream::input::buttons;
@@ -677,8 +700,25 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
         use hestia_frontend::platform;
         ui.set_desktop_gamepads(cfg!(target_os = "linux"));
         ui.on_controller_tester_toggle(platform::controller_tester_active);
-        ui.on_controller_tester_preview(|| {
+        ui.on_controller_deadzones(|defaults| {
+            if defaults {
+                hestia_core::settings::ControllerDeadzones::default()
+            } else {
+                platform::controller_deadzones()
+            }
+            .into()
+        });
+        let c = controller.clone();
+        ui.on_save_controller_deadzones(move |zones| {
+            c.save_controller_deadzones(zones.into())
+                .err()
+                .unwrap_or_default()
+                .into()
+        });
+        ui.on_controller_tester_preview(|zones| {
             let preview = platform::controller_tester_preview();
+            let raw = preview.state;
+            let travel = |(x, y): (i16, i16)| (f32::from(x).hypot(f32::from(y)) / 32767.0).min(1.0);
             crate::ControllerPreview {
                 device: preview.device.into(),
                 playstation: preview.playstation,
@@ -686,7 +726,11 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
                 buttons: preview.buttons.into(),
                 last_key: preview.last_key.into(),
                 touch_click: preview.touch_click,
-                ..controller_inputs(preview.state)
+                raw_left_stick: travel(raw.left_stick),
+                raw_right_stick: travel(raw.right_stick),
+                raw_left_trigger: f32::from(raw.left_trigger) / 255.0,
+                raw_right_trigger: f32::from(raw.right_trigger) / 255.0,
+                ..controller_inputs(platform::apply_deadzones(raw, zones.into()))
             }
         });
         ui.on_controller_tester_read(|| platform::controller_tester_report().into());
