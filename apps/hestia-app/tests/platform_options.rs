@@ -351,6 +351,124 @@ fn hdr_switches_share_one_selection_and_leave_audio_independent() {
 }
 
 #[test]
+fn failed_save_keeps_the_decoder_edit_and_allows_retry() {
+    use slint::platform::PointerEventButton;
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_starting(false);
+    ui.show().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1100.0, 2200.0));
+    ui.set_screen(3);
+
+    let attempts = Rc::new(Cell::new(0));
+    let calls = attempts.clone();
+    let window = ui.as_weak();
+    ui.on_save_settings(move || {
+        assert!(!window.unwrap().get_cfg_hardware_decoding());
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            "Could not save device settings".into()
+        } else {
+            "".into()
+        }
+    });
+    let settle = || {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
+        slint::platform::update_timers_and_animations();
+    };
+    let tap = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap_or_else(|| panic!("missing {label}"))
+            .mock_single_click(PointerEventButton::Left);
+        settle();
+    };
+    settle();
+    tap("Hardware decoding");
+    assert!(!ui.get_cfg_hardware_decoding());
+    tap("Save");
+    assert_eq!(ui.get_screen(), 3);
+    assert!(!ui.get_cfg_hardware_decoding());
+    tap("Save");
+    assert_eq!(attempts.get(), 2);
+    assert_eq!(ui.get_screen(), 0);
+}
+
+#[test]
+fn host_settings_expose_profiles_even_before_the_first_is_created() {
+    use slint::platform::PointerEventButton;
+    use slint::{LogicalSize, ModelRc, SharedString, VecModel};
+    use std::time::Duration;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_starting(false);
+    ui.show().unwrap();
+    ui.window().set_size(LogicalSize::new(412.0, 915.0));
+    ui.set_is_android(true);
+    ui.set_screen(1);
+    ui.set_cfg_host_name("Desktop".into());
+    ui.set_apps_profile_options(ModelRc::new(VecModel::from(vec![SharedString::from("Host defaults")])));
+    let settle = || {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
+        slint::platform::update_timers_and_animations();
+    };
+    settle();
+    let manage = ElementHandle::find_by_accessible_label(&ui, "Manage profiles")
+        .next()
+        .unwrap();
+    manage.mock_single_click(PointerEventButton::Left);
+    settle();
+    assert_eq!(ui.get_screen(), 3);
+    let host_defaults = ElementHandle::find_by_accessible_label(&ui, "Host defaults")
+        .next()
+        .unwrap();
+    assert!(host_defaults.absolute_position().y < 400.0);
+    row(&ui, "Delete", false);
+}
+
+#[test]
+fn android_toast_respects_bottom_inset_and_keyboard() {
+    use i_slint_core::{lengths::LogicalEdges, window::WindowInner};
+    use slint::{LogicalPosition, LogicalSize};
+    use std::time::Duration;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_is_android(true);
+    ui.set_starting(false);
+    ui.show().unwrap();
+    ui.window().set_size(LogicalSize::new(412.0, 915.0));
+    ui.set_screen(3);
+    WindowInner::from_pub(ui.window()).set_window_item_safe_area(LogicalEdges {
+        bottom: 56.0,
+        ..Default::default()
+    });
+    ui.set_toast("Settings saved".into());
+    let settle = || {
+        for millis in [20, 400] {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(millis));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    settle();
+    let toast = ElementHandle::find_by_element_id(&ui, "AppWindow::toast-box")
+        .next()
+        .unwrap();
+    let bottom = || toast.absolute_position().y + toast.size().height;
+    assert!(bottom() <= 915.0 - 56.0 - 48.0);
+    ui.window().set_virtual_keyboard(
+        LogicalPosition::new(0.0, 595.0),
+        LogicalSize::new(412.0, 320.0),
+        i_slint_core::InternalToken,
+    );
+    settle();
+    assert!(bottom() <= 595.0 - 48.0);
+}
+
+#[test]
 fn appearance_previews_and_only_persists_on_save() {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
     use std::{cell::Cell, rc::Rc, time::Duration};

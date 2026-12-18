@@ -203,8 +203,10 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 - Codec, bitrate, HDR, audio layout, virtual display, Gamescope session,
   audio on the host, game optimisation, clipboard sync, decoding options.
 - **Stream profiles**: the video, audio and host options saved under a name
-  ("Couch TV", "Phone 720p"); each host can launch with one (its page →
-  Stream profile), while touch, orientation and decoding stay this device's.
+  ("Couch TV", "Phone 720p"). Open **Manage profiles** on a host's page to
+  create or edit its profiles. Use **Active profile** on the host page to
+  switch between saved profiles and **Host defaults**. Hardware decoding,
+  touch and orientation apply across hosts on this device.
 
 ### Diagnostics
 

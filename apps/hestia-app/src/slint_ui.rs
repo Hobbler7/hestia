@@ -581,15 +581,6 @@ impl View for SlintView<'_> {
     fn set_cfg_video_scale(&self, scale: i32) {
         self.0.set_cfg_video_scale(scale);
     }
-    fn set_cfg_profile_names(&self, names: Vec<String>) {
-        self.0.set_cfg_profile_names(strings(names));
-    }
-    fn set_cfg_profile_pick(&self, index: i32) {
-        self.0.set_cfg_profile_pick(index);
-    }
-    fn cfg_profile_pick(&self) -> i32 {
-        self.0.get_cfg_profile_pick()
-    }
 }
 
 /// The window's callbacks, as the controller's intents.
@@ -719,7 +710,12 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     ui.on_tools_test_media_route(move || c.tools_test_media_route());
 
     let c = controller.clone();
-    ui.on_open_settings(move || c.open_settings());
+    let window = ui.as_weak();
+    ui.on_open_settings(move || {
+        if let Some(window) = window.upgrade() {
+            c.open_settings(&SlintView(&window));
+        }
+    });
     // TV remotes: whether the D-pad moves the focus between controls (form
     // screens) or stays arrow keys (grids, the stream). Slint's Android
     // backend does the moving.
@@ -730,15 +726,46 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
         let _ = on;
     });
     let c = controller.clone();
-    ui.on_settings_save_profile(move |name| c.save_profile(&name));
+    let window = ui.as_weak();
+    ui.on_settings_save_profile(move |name| {
+        window
+            .upgrade()
+            .is_some_and(|window| c.save_profile(&SlintView(&window), &name))
+    });
     let c = controller.clone();
-    ui.on_settings_load_profile(move |index| c.load_profile(index));
+    let window = ui.as_weak();
+    ui.on_settings_load_profile(move |index| {
+        if let Some(window) = window.upgrade() {
+            c.load_profile(&SlintView(&window), index);
+        }
+    });
     let c = controller.clone();
-    ui.on_settings_delete_profile(move |index| c.delete_profile(index));
+    let window = ui.as_weak();
+    ui.on_settings_delete_profile(move |index| {
+        if let Some(window) = window.upgrade() {
+            c.delete_profile(&SlintView(&window), index);
+        }
+    });
     let c = controller.clone();
-    ui.on_apps_profile_chosen(move |index| c.choose_host_profile(index));
+    let window = ui.as_weak();
+    ui.on_apps_profile_chosen(move |index| {
+        if let Some(window) = window.upgrade() {
+            c.choose_host_profile(&SlintView(&window), index);
+        }
+    });
     let c = controller.clone();
-    ui.on_save_settings(move || c.save_settings());
+    let window = ui.as_weak();
+    ui.on_save_settings(move || {
+        let Some(window) = window.upgrade() else {
+            return "Settings window unavailable".into();
+        };
+        c.save_settings(&SlintView(&window).settings_form())
+            .err()
+            .map(Into::into)
+            .unwrap_or_default()
+    });
+    let c = controller.clone();
+    ui.on_settings_saved(move || c.settings_saved());
     let c = controller.clone();
     ui.on_settings_preset_changed(move |index| c.apply_preset(index));
     let c = controller.clone();

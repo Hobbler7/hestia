@@ -60,6 +60,7 @@ export component AppWindow inherits Window {
     private property <int> cfg-theme: 0;
     private property <int> cfg-launch-style: 0;
     private property <bool> theme-save-failed;
+    private property <string> settings-save-error;
     private property <int> effective-theme: root.screen == 3 ? root.cfg-theme : root.saved-theme;
     function apply-theme() {
         if root.effective-theme >= 0 && root.effective-theme < root.theme-styles.length {
@@ -225,6 +226,7 @@ export component AppWindow inherits Window {
             root.cfg-launch-style = root.saved-launch-style;
             root.theme-import-message = "";
             root.theme-save-failed = false;
+            root.settings-save-error = "";
         } else {
             root.launch-preview = false;
             root.gamepad-recording = -1;
@@ -317,9 +319,7 @@ export component AppWindow inherits Window {
     in-out property <bool> cfg-show-video-through-loss: false;
     in-out property <bool> cfg-strict-gpu-only: false;
     in-out property <bool> cfg-vulkan-decode: false;
-    in property <[string]> cfg-profile-names;
-    in-out property <int> cfg-profile-pick;
-    callback settings-save-profile(string);
+    callback settings-save-profile(string) -> bool;
     callback settings-load-profile(int);
     callback settings-delete-profile(int);
     in property <[string]> apps-profile-options;
@@ -346,7 +346,8 @@ export component AppWindow inherits Window {
     in property <string> version-text;
     property <int> settings-return: 0;
     callback open-settings();
-    callback save-settings();
+    callback save-settings() -> string;
+    callback settings-saved();
     // Settings → Debug, shown once About has been tapped seven times.
     in property <bool> debug-options;
     in property <bool> debug-verbose-log;
@@ -897,10 +898,11 @@ export component AppWindow inherits Window {
             clear-gamepad(which) => { root.settings-clear-gamepad(which); }
             touch-controls: root.has-touch-input;
             orientation <=> root.cfg-orientation;
-            profile-names: root.cfg-profile-names;
-            profile-pick <=> root.cfg-profile-pick;
+            profile-options: root.apps-profile-options;
+            active-profile: root.apps-profile-index;
+            save-error: root.settings-save-error;
             save-profile(name) => {
-                root.settings-save-profile(name);
+                return root.settings-save-profile(name);
             }
             load-profile(index) => {
                 root.settings-load-profile(index);
@@ -941,16 +943,21 @@ export component AppWindow inherits Window {
                 root.screen = root.settings-return;
             }
             save => {
+                root.settings-save-error = root.save-settings();
                 let selected = root.cfg-theme != root.saved-theme || root.cfg-launch-style != root.saved-launch-style
                     ? root.save-theme(root.cfg-theme, root.cfg-launch-style) : root.saved-theme;
                 // An empty theme list uses -1. Storage errors return -2.
+                root.theme-save-failed = selected < -1;
                 if selected < -1 {
-                    root.theme-save-failed = true;
+                    let separator = root.settings-save-error == "" ? "" : "\n";
+                    root.settings-save-error = root.settings-save-error + separator + "Could not save appearance. Try again.";
                 } else {
                     root.saved-theme = selected;
                     root.saved-launch-style = root.cfg-launch-style;
-                    root.save-settings();
+                }
+                if root.settings-save-error == "" {
                     root.screen = root.settings-return;
+                    root.settings-saved();
                 }
             }
         }
@@ -1478,6 +1485,11 @@ export component AppWindow inherits Window {
         // of the card's colour instead of an `opacity` layer.
         if !root.stream-picture-in-picture && root.toast != "": toast-box := Rectangle {
             property <bool> shown;
+            property <length> inset-left: keys.full-bleed ? root.safe-area-insets.left : 0px;
+            property <length> inset-right: keys.full-bleed ? root.safe-area-insets.right : 0px;
+            property <length> inset-bottom: keys.full-bleed ? root.safe-area-insets.bottom : 0px;
+            property <length> available-width: keys.width - self.inset-left - self.inset-right;
+            property <length> bottom-gap: Theme.compact && root.screen == 0 ? 100px : root.is-android ? 56px : 28px;
             Timer {
                 interval: 16ms;
                 running: !toast-box.shown;
@@ -1485,10 +1497,11 @@ export component AppWindow inherits Window {
                     toast-box.shown = true;
                 }
             }
-            x: (root.width - self.width) / 2;
-            // Above the floating "Add host" button on phones.
-            y: root.height - self.height - (Theme.compact && root.screen == 0 ? 100px : 28px) + (self.shown ? 0px : 24px);
-            width: Math.min(toast-row.preferred-width, root.width - 32px);
+            x: self.inset-left + (self.available-width - self.width) / 2;
+            y: Math.max(keys.full-bleed ? root.safe-area-insets.top : 0px,
+                keys.height - self.height - self.bottom-gap - Math.max(self.inset-bottom, root.keyboard-overlap)
+                + (self.shown ? 0px : 16px));
+            width: Math.min(toast-row.preferred-width, self.available-width - 32px);
             height: toast-row.preferred-height;
             animate y { duration: 260ms; easing: cubic-bezier(0.2, 0.9, 0.25, 1); }
 
@@ -1517,7 +1530,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 Text {
-                    max-width: root.width - 80px;
+                    max-width: toast-box.available-width - 80px;
                     text: root.toast;
                     color: Theme.text;
                     font-size: Theme.body-size;

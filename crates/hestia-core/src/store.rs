@@ -105,10 +105,9 @@ impl Store {
         let path = self.dir.join(name);
         let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
         let (tmp, mut file) = create_temp_file(&self.dir, name)?;
-        let result = file.write_all(&json).and_then(|()| {
-            drop(file);
-            fs::rename(&tmp, &path)
-        });
+        let written = file.write_all(&json).and_then(|()| file.sync_all());
+        drop(file);
+        let result = written.and_then(|()| fs::rename(&tmp, &path));
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
         }
