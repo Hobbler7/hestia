@@ -90,6 +90,8 @@ fn run_window(
     desktop_input::start_gamepads(&ui);
     controller.start(data_dir);
     let result = ui.run();
+    #[cfg(target_os = "linux")]
+    hestia_frontend::desktop_pads::set_window_focused(false);
     #[cfg(any(target_os = "android", target_os = "linux"))]
     hestia_frontend::platform::controller_tester_active(false);
     #[cfg(target_os = "android")]

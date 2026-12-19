@@ -175,9 +175,13 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   duplicate presses and player slots. If only Steam Input is available,
   Hestia uses it. This applies to menus, the tester and streaming. To
   override detection, set `HESTIA_GAMEPAD_SOURCE=steam` for Steam layouts,
-  `direct` to always ignore Steam Input, or `all` for mixed setups where
-  Steam Input controls a separate player. The default is `auto`. This
-  setting only changes what Hestia reads.
+  `direct` for exclusive evdev input, or `all` for mixed setups where
+  Steam Input controls a separate player. The default is `auto`.
+  In `direct` mode Hestia skips Steam virtual gamepads and asks Linux
+  for exclusive access to the selected gamepads while the window has
+  focus. Switching windows releases them. If access fails, Hestia logs
+  a warning and keeps reading in shared mode. In the menus, matching
+  controller and keyboard actions within 80 ms count as a single press.
 - **Controller shortcuts** are off by default. In **Settings → Controller
   shortcuts**, select Disconnect, Toggle statistics, Toggle controller
   mouse or (on desktop) Toggle mouse capture. Hold two or more buttons

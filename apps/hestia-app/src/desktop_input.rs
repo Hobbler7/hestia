@@ -9,6 +9,9 @@
 //! keys the stream takes never reach the UI. The UI hit-tests touches in
 //! the stream, while Linux menus use one pointer per tap or drag.
 
+#[cfg(target_os = "linux")]
+mod menu_keys;
+
 use std::sync::{Arc, OnceLock};
 
 use hestia_frontend::Controller;
@@ -45,6 +48,9 @@ pub(crate) fn connect(controller: &Arc<Controller>) {
 pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
     use hestia_frontend::desktop_pads::Navigation;
     use slint::ComponentHandle;
+    hestia_frontend::desktop_pads::set_window_focused(
+        ui.window().with_winit_window(Window::has_focus).unwrap_or(false),
+    );
     let weak = ui.as_weak();
     hestia_frontend::desktop_pads::start_with_navigation(move |action| {
         let queued = std::time::Instant::now();
@@ -55,9 +61,9 @@ pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
                 Navigation::ExitTester if focused && ui.get_controller_tester() => {
                     ui.invoke_go_back();
                 }
-                Navigation::Press(button) => navigate(&ui, focused, button),
+                Navigation::Press(button) => navigate(&ui, focused, button, false),
                 Navigation::Repeat(button) if queued.elapsed() < std::time::Duration::from_millis(100) => {
-                    navigate(&ui, focused, button);
+                    navigate(&ui, focused, button, true);
                 }
                 _ => {}
             }
@@ -66,7 +72,7 @@ pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
 }
 
 #[cfg(target_os = "linux")]
-fn navigate(ui: &crate::AppWindow, focused: bool, pressed: u32) {
+fn navigate(ui: &crate::AppWindow, focused: bool, pressed: u32, repeat: bool) {
     use hestia_core::stream::input::buttons;
     use hestia_frontend::ui::Screen;
     use slint::ComponentHandle;
@@ -93,6 +99,9 @@ fn navigate(ui: &crate::AppWindow, focused: bool, pressed: u32) {
         buttons::RB => Key::PageDown,
         _ => return,
     };
+    if !repeat && menu_keys::duplicate_pad(pressed) {
+        return;
+    }
     ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
@@ -215,6 +224,12 @@ impl CustomApplicationHandler for Handler {
                         EventResult::Propagate
                     };
                 }
+                #[cfg(target_os = "linux")]
+                if !controller.stream_active()
+                    && menu_keys::duplicate_key(&event.logical_key, event.state == ElementState::Pressed, event.repeat)
+                {
+                    return EventResult::PreventDefault;
+                }
                 let Some(code) = event.physical_key.to_scancode() else {
                     return EventResult::Propagate;
                 };
@@ -238,8 +253,10 @@ impl CustomApplicationHandler for Handler {
             #[cfg(target_os = "linux")]
             WindowEvent::CursorMoved { .. } if self.menu.contact.is_some() => EventResult::PreventDefault,
             #[cfg(target_os = "linux")]
-            WindowEvent::Focused(false) => {
-                if let Some(window) = _slint_window {
+            WindowEvent::Focused(focused) => {
+                hestia_frontend::desktop_pads::set_window_focused(*focused);
+                menu_keys::reset();
+                if !focused && let Some(window) = _slint_window {
                     self.menu.cancel(window);
                 }
                 EventResult::Propagate
@@ -381,6 +398,7 @@ mod tests {
         use hestia_core::stream::input::buttons;
         use hestia_frontend::ui::Screen;
         use slint::platform::WindowEvent;
+        use slint::winit_030::winit::keyboard::{Key, NamedKey};
         use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
         use std::cell::Cell;
         use std::rc::Rc;
@@ -401,13 +419,20 @@ mod tests {
                 title: "Second".into(),
                 ..Default::default()
             },
+            AppCard {
+                id: 3,
+                title: "Third".into(),
+                ..Default::default()
+            },
         ])));
         ui.show().unwrap();
         ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
         ui.set_screen(Screen::Apps.index());
         let launched = Rc::new(Cell::new(0));
         let last = launched.clone();
-        ui.on_launch_app(move |id| last.set(id));
+        ui.on_launch_app(move |id| {
+            assert_eq!(last.replace(id), 0, "one activation per press");
+        });
         let back = Rc::new(Cell::new(false));
         let called = back.clone();
         ui.on_back_to_hosts(move || called.set(true));
@@ -416,18 +441,30 @@ mod tests {
             slint::platform::update_timers_and_animations();
         };
         settle();
-        super::navigate(&ui, true, buttons::DOWN);
+        super::navigate(&ui, true, buttons::DOWN, false);
         settle();
-        super::navigate(&ui, true, buttons::RIGHT);
+        // Some desktop layouts deliver the keyboard arrow first.
+        let right = Key::Named(NamedKey::ArrowRight);
+        assert!(!super::menu_keys::duplicate_key(&right, true, false));
+        let text = slint::platform::Key::RightArrow.into();
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text });
+        super::navigate(&ui, true, buttons::RIGHT, false);
+        assert!(!super::menu_keys::duplicate_key(&right, false, false));
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: slint::platform::Key::RightArrow.into(),
+        });
         settle();
-        super::navigate(&ui, false, buttons::A);
+        super::navigate(&ui, false, buttons::A, false);
         ui.set_gamepad_recording(0);
-        super::navigate(&ui, true, buttons::A);
+        super::navigate(&ui, true, buttons::A, false);
         ui.set_gamepad_recording(-1);
         assert_eq!(launched.get(), 0);
-        super::navigate(&ui, true, buttons::A);
+        super::navigate(&ui, true, buttons::A, false);
+        let enter = Key::Named(NamedKey::Enter);
+        assert!(super::menu_keys::duplicate_key(&enter, true, false));
+        assert!(super::menu_keys::duplicate_key(&enter, false, false));
         assert_eq!(launched.get(), 2);
-        super::navigate(&ui, true, buttons::B);
+        super::navigate(&ui, true, buttons::B, false);
         assert!(back.get());
     }
 

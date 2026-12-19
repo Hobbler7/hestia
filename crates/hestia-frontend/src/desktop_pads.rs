@@ -15,7 +15,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
@@ -72,11 +72,20 @@ struct Pad {
     rumble: Option<i16>,
     can_rumble: bool,
     menu: navigation::MenuInput,
+    grabbed: bool,
+    grab_error: Option<io::ErrorKind>,
 }
 
 /// Rumble requests from the stream, applied by the controller thread.
 static RUMBLE: Mutex<Vec<(i32, u16, u16)>> = Mutex::new(Vec::new());
 static STREAM_SERIAL: AtomicUsize = AtomicUsize::new(0);
+static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(false);
+
+/// Only the explicit direct mode requests exclusive evdev access, and only
+/// while this window is in front. The reader owns all device descriptors.
+pub fn set_window_focused(focused: bool) {
+    WINDOW_FOCUSED.store(focused, Ordering::Release);
+}
 
 pub fn stream_started() {
     tester::controller_tester_active(false);
@@ -188,6 +197,25 @@ impl Pad {
         steam_virtual(self.identity.as_ref(), &self.name)
     }
 
+    fn set_grab(&mut self, exclusive: bool) -> io::Result<()> {
+        if exclusive == self.grabbed {
+            return Ok(());
+        }
+        let request = ioc(IOC_WRITE, 0x90, std::mem::size_of::<libc::c_int>());
+        // SAFETY: EVIOCGRAB takes a scalar flag, not an address.
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), request as _, libc::c_int::from(exclusive)) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.grabbed = exclusive;
+        self.grab_error = None;
+        info!(
+            "controller exclusive access: {} ({})",
+            if exclusive { "acquired" } else { "released" },
+            self.path.display()
+        );
+        Ok(())
+    }
+
     fn disconnect(&mut self) {
         self.set_rumble(0, 0);
         tester::record(self, tester::Event::Disconnected);
@@ -288,6 +316,8 @@ impl Pad {
             rumble: None,
             can_rumble,
             menu: Default::default(),
+            grabbed: false,
+            grab_error: None,
         };
         pad.sync_state()?;
         Ok(pad)
@@ -379,11 +409,13 @@ impl Pad {
                         tester::record(self, tester::Event::Report);
                         let pressed = self.report();
                         if !platform::streaming()
+                            && WINDOW_FOCUSED.load(Ordering::Acquire)
                             && let Some((buttons, stick, ..)) = self.sent
                             && let Some(action) =
                                 self.menu
                                     .update(buttons, pressed, stick, tester::enabled(), Instant::now())
                         {
+                            debug!("controller {} menu {action:?}", self.id);
                             navigate(action);
                         }
                     }
@@ -544,11 +576,13 @@ fn run(navigate: impl Fn(Navigation)) {
     let mut scanned: Option<Instant> = None;
     let mut summary = String::new();
     let mut stream_serial = STREAM_SERIAL.load(Ordering::Acquire);
+    let mut focused = false;
     loop {
         let current_serial = STREAM_SERIAL.load(Ordering::Acquire);
         let started = current_serial != stream_serial;
         stream_serial = current_serial;
-        if started || scanned.is_none_or(|at| at.elapsed() >= RESCAN) {
+        let rescan = started || scanned.is_none_or(|at| at.elapsed() >= RESCAN);
+        if rescan {
             let latest = scan(&mut pads, &mut next_id, source);
             for pad in &mut pads {
                 if started {
@@ -565,6 +599,34 @@ fn run(navigate: impl Fn(Navigation)) {
             }
             scanned = Some(Instant::now());
         }
+        let has_focus = WINDOW_FOCUSED.load(Ordering::Acquire);
+        if has_focus != focused {
+            // A held menu direction must not repeat across a window switch.
+            for pad in &mut pads {
+                pad.menu = Default::default();
+            }
+        }
+        if source == Source::Direct && (rescan || has_focus != focused) {
+            pads.retain_mut(|pad| {
+                if let Err(e) = pad.set_grab(has_focus) {
+                    if !has_focus {
+                        // Closing the fd also releases a kernel grab.
+                        log::warn!("cannot release controller {}: {e}, closing it", pad.path.display());
+                        pad.disconnect();
+                        return false;
+                    }
+                    if !focused || pad.grab_error != Some(e.kind()) {
+                        log::warn!(
+                            "cannot acquire exclusive access to {}: {e}, continuing shared",
+                            pad.path.display()
+                        );
+                    }
+                    pad.grab_error = Some(e.kind());
+                }
+                true
+            });
+        }
+        focused = has_focus;
         tester::inventory(&pads, &summary);
         let requests = std::mem::take(&mut *RUMBLE.lock().unwrap_or_else(|p| p.into_inner()));
         for (device, low, high) in requests {
@@ -604,10 +666,11 @@ fn run(navigate: impl Fn(Navigation)) {
             // pad goes away, without waiting for the periodic scan.
             scanned = None;
         }
-        if !platform::streaming() {
+        if focused && !platform::streaming() {
             let now = Instant::now();
             for pad in &mut pads {
                 if let Some(action) = pad.menu.tick(now) {
+                    debug!("controller {} menu {action:?}", pad.id);
                     navigate(action);
                 }
             }
@@ -643,6 +706,8 @@ mod tests {
             rumble: None,
             can_rumble: false,
             menu: Default::default(),
+            grabbed: false,
+            grab_error: None,
         }
     }
 
@@ -725,6 +790,16 @@ mod tests {
         assert_eq!(Source::All.select(&mut mixed, |_| panic!()), 0);
         assert_eq!(Source::Steam.select(&mut mixed, |_| panic!()), 1);
         assert_eq!(mixed[0].id, 2);
+    }
+
+    #[test]
+    fn failure_to_grab_does_not_mark_the_pad_exclusive() {
+        let mut p = pad(1, "Test controller");
+        // The fixture uses /dev/null, so an ioctl must fail. A release
+        // without a successful grab should never issue an ioctl.
+        assert!(p.set_grab(true).is_err());
+        assert!(!p.grabbed);
+        assert!(p.set_grab(false).is_ok());
     }
 
     #[test]
