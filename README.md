@@ -150,6 +150,8 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   motion. If the compositor refuses, the mouse stays absolute. Buttons and
   scroll. `Ctrl+Alt+Shift+Q` disconnects, `Ctrl+Alt+Shift+S` toggles
   statistics; Settings changes the shortcuts.
+- On **Linux touchscreens**, tap a host or app to open it. Drag to browse
+  the grid or hold a host to open its options.
 - **Touch modes** (stream menu, remembered): *trackpad* (default; tap
   clicks, hold right-clicks, tap then drag drags), *mouse* (the cursor goes
   where you touch) and *touchscreen* (every finger reaches the host as a real

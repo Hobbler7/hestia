@@ -1398,6 +1398,12 @@ impl Controller {
         true
     }
 
+    /// Keep platform touch handling on the native multi-finger path for
+    /// the entire session, including when the stream menu has focus.
+    pub fn stream_active(&self) -> bool {
+        self.active_stream().is_some()
+    }
+
     /// Whether the stream has the keyboard now, for platform key hooks: keys
     /// it should keep from the toolkit even when they aren't for the host
     /// (the presses a window is sent for keys already held when it gets the

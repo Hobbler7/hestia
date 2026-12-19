@@ -6,8 +6,8 @@
 //! motion; the controller's intents take what it can't carry.
 //!
 //! Slint's winit backend runs [`Handler`] before it handles each event, so
-//! keys the stream takes never reach the UI, and touches still do (the UI
-//! decides what they hit, see `hestia_frontend::input`).
+//! keys the stream takes never reach the UI. The UI hit-tests touches in
+//! the stream, while Linux menus use one pointer per tap or drag.
 
 use std::sync::{Arc, OnceLock};
 
@@ -29,7 +29,7 @@ static CONTROLLER: OnceLock<Arc<Controller>> = OnceLock::new();
 /// they type and the mouse can't be captured.
 pub(crate) fn install() {
     if let Err(e) = slint::BackendSelector::new()
-        .with_winit_custom_application_handler(Handler)
+        .with_winit_custom_application_handler(Handler::default())
         .select()
     {
         warn!("winit input handler unavailable ({e}): keys go by character, no mouse capture");
@@ -124,7 +124,71 @@ fn finger_id(id: u64) -> i32 {
     (id % i32::MAX as u64) as i32
 }
 
-pub(crate) struct Handler;
+#[derive(Default)]
+pub(crate) struct Handler {
+    #[cfg(target_os = "linux")]
+    menu: MenuTouch,
+}
+
+// On X11 winit sends CursorMoved alongside the first touch. Drive menus
+// from one contact in logical coordinates so small finger movements don't
+// turn taps into flicks. Leave the stream's multi-touch router untouched.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct MenuTouch {
+    contact: Option<(u64, slint::LogicalPosition)>,
+    dragging: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl MenuTouch {
+    fn cancel(&mut self, window: &slint::Window) {
+        if self.contact.take().is_some() {
+            window.dispatch_event(slint::platform::WindowEvent::PointerExited);
+        }
+    }
+
+    fn dispatch(&mut self, window: &slint::Window, touch: &slint::winit_030::winit::event::Touch) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let point = touch.location.to_logical::<f32>(f64::from(window.scale_factor()));
+        let position = slint::LogicalPosition::new(point.x, point.y);
+        let button = PointerEventButton::Left;
+        if touch.phase == TouchPhase::Started {
+            if self.contact.is_some() {
+                // A second finger cancels a pending tap, it never clicks it.
+                self.cancel(window);
+                return;
+            }
+            self.contact = Some((touch.id, position));
+            self.dragging = false;
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            return;
+        }
+        let Some((id, origin)) = self.contact else { return };
+        if id != touch.id {
+            return;
+        }
+        let moved = (position.x - origin.x).hypot(position.y - origin.y) > 12.0;
+        if moved && !self.dragging && touch.phase == TouchPhase::Ended {
+            // A fast swipe may arrive as down/up with no intermediate sample.
+            self.cancel(window);
+            return;
+        }
+        self.dragging |= moved;
+        match touch.phase {
+            TouchPhase::Moved if self.dragging => window.dispatch_event(WindowEvent::PointerMoved { position }),
+            TouchPhase::Ended => {
+                self.contact = None;
+                let position = if self.dragging { position } else { origin };
+                window.dispatch_event(WindowEvent::PointerReleased { position, button });
+                window.dispatch_event(WindowEvent::PointerExited);
+            }
+            TouchPhase::Cancelled => self.cancel(window),
+            _ => {}
+        }
+    }
+}
 
 impl CustomApplicationHandler for Handler {
     fn window_event(
@@ -161,7 +225,31 @@ impl CustomApplicationHandler for Handler {
                     EventResult::Propagate
                 }
             }
+            #[cfg(target_os = "linux")]
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } => {
+                // Distinguish mouse emulation from native touch in handheld logs.
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| log::info!("winit received a mouse button press"));
+                EventResult::Propagate
+            }
+            #[cfg(target_os = "linux")]
+            WindowEvent::CursorMoved { .. } if self.menu.contact.is_some() => EventResult::PreventDefault,
+            #[cfg(target_os = "linux")]
+            WindowEvent::Focused(false) => {
+                if let Some(window) = _slint_window {
+                    self.menu.cancel(window);
+                }
+                EventResult::Propagate
+            }
             WindowEvent::Touch(touch) => {
+                #[cfg(target_os = "linux")]
+                if touch.phase == TouchPhase::Started {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| log::info!("winit received native touchscreen input"));
+                }
                 let phase = match touch.phase {
                     TouchPhase::Started => PointerPhase::Down,
                     TouchPhase::Moved => PointerPhase::Move,
@@ -176,10 +264,16 @@ impl CustomApplicationHandler for Handler {
                 );
                 pointer.pressure = touch.force.map(|f| f.normalized() as f32);
                 if controller.stream_raw_pointer(pointer) {
-                    EventResult::PreventDefault
-                } else {
-                    EventResult::Propagate
+                    return EventResult::PreventDefault;
                 }
+                #[cfg(target_os = "linux")]
+                if let Some(window) = _slint_window
+                    && (self.menu.contact.is_some() || !controller.stream_active())
+                {
+                    self.menu.dispatch(window, touch);
+                    return EventResult::PreventDefault;
+                }
+                EventResult::Propagate
             }
             _ => EventResult::Propagate,
         }
@@ -198,6 +292,87 @@ impl CustomApplicationHandler for Handler {
 #[cfg(test)]
 mod tests {
     use super::finger_id;
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[test]
+    fn menu_touch_launches_once_at_scaled_coordinates_and_ignores_cancel_and_drag() {
+        use crate::{AppCard, AppWindow};
+        use hestia_frontend::ui::Screen;
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::WindowEvent;
+        use slint::winit_030::winit::event::{DeviceId, Touch, TouchPhase::*};
+        use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        ui.set_starting(false);
+        ui.set_apps(ModelRc::new(VecModel::from(
+            (1..=24)
+                .map(|id| AppCard {
+                    id,
+                    title: format!("App {id}").into(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+        )));
+        ui.show().unwrap();
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        window.set_size(LogicalSize::new(1280.0, 720.0));
+        window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.set_screen(Screen::Apps.index());
+        let launched = Rc::new(RefCell::new(Vec::new()));
+        let calls = launched.clone();
+        ui.on_launch_app(move |id| calls.borrow_mut().push(id));
+        let advance = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        };
+        advance(20);
+        advance(400);
+        let tile = ElementHandle::find_by_accessible_label(&ui, "App 2").next().unwrap();
+        let center = tile.absolute_position();
+        let x = center.x + tile.size().width / 2.0;
+        let y = center.y + tile.size().height / 2.0;
+        let mut menu = super::MenuTouch::default();
+        let mut touch = |id, phase, dy: f32| {
+            menu.dispatch(
+                window,
+                &Touch {
+                    device_id: DeviceId::dummy(),
+                    phase,
+                    id,
+                    force: None,
+                    location: (2.0 * x, 2.0 * (y + dy)).into(),
+                },
+            );
+            advance(16);
+        };
+        touch(1, Started, 0.0);
+        touch(1, Moved, 10.0);
+        touch(1, Ended, 10.0);
+        assert_eq!(*launched.borrow(), [2]);
+        touch(2, Started, 0.0);
+        touch(2, Cancelled, 0.0);
+        touch(3, Started, 0.0);
+        touch(4, Started, 0.0);
+        touch(4, Ended, 0.0);
+        touch(3, Ended, 0.0);
+        touch(6, Started, 0.0);
+        touch(6, Ended, -50.0);
+        assert_eq!(*launched.borrow(), [2]);
+        touch(7, Started, 0.0);
+        touch(7, Ended, 0.0);
+        assert_eq!(*launched.borrow(), [2, 2]);
+        touch(5, Started, 0.0);
+        touch(5, Moved, -70.0);
+        touch(5, Ended, -70.0);
+        advance(500);
+        assert_eq!(*launched.borrow(), [2, 2]);
+        assert!(tile.absolute_position().y < center.y);
+    }
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[test]
