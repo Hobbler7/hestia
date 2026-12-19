@@ -16,6 +16,7 @@ mod desktop_input;
 mod gl_video;
 #[cfg(target_os = "android")]
 mod gpu_render;
+mod menu_sounds;
 mod slint_ui;
 mod theme_file;
 #[cfg(target_os = "linux")]
@@ -67,6 +68,7 @@ fn run_window(
     #[cfg(not(target_os = "android"))]
     let picker = theme_file::Picker::new();
     appearance::install(&ui, data_dir.clone(), picker);
+    menu_sounds::install(&ui);
     ui.set_is_android(cfg!(target_os = "android"));
     #[cfg(target_os = "android")]
     ui.set_has_touch_input(!matches!(

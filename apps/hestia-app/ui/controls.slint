@@ -361,6 +361,7 @@ export component BitrateEditor inherits Modal {
                 if (event.text == Key.Back) {
                     Nav.back-taken = true;
                 }
+                Nav.activated(true);
                 root.dismissed();
                 return accept;
             }
@@ -701,6 +702,7 @@ component OptionItem inherits Focusable {
 // Pick one value out of a list, in a dialog (a sheet on phones). Opens on
 // the current value; up / down and Return, or a tap.
 export component OptionSheet inherits Rectangle {
+    in property <int> cancel-index: -1;
     in property <string> title;
     in property <string> description;
     in property <[string]> options;
@@ -741,6 +743,7 @@ export component OptionSheet inherits Rectangle {
                 spacing: 2px;
                 for option[i] in root.options: OptionItem {
                     text: option;
+                    back-action: i == root.cancel-index;
                     selected: i == root.current;
                     want-focus: i == root.hi;
                     nav(k) => {
@@ -896,6 +899,7 @@ export component ThemePackManager inherits Rectangle {
             spacing: 8px;
             ActionButton {
                 text: "Cancel";
+                back-action: true;
                 want-focus: root.focus-row == root.cancel-row;
                 nav(key) => { return root.move(root.cancel-row, key); }
                 entered => { root.focus-row = root.cancel-row; }

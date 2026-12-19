@@ -170,6 +170,9 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   Linux also supports the left stick. Hold a direction to repeat, press
   LB/RB to page through hosts or apps and jump between settings groups,
   or press X on a host to open its options.
+- **Navigation sounds** play when you move, confirm or go back with a
+  keyboard, controller or TV remote. To mute them on this device, turn off
+  **Settings → Appearance → Navigation sounds** and select **Save**.
 - **Steam Input on Linux**. When both direct gamepads and Steam Input
   controllers are available, Hestia uses the direct gamepads to prevent
   duplicate presses and player slots. If only Steam Input is available,

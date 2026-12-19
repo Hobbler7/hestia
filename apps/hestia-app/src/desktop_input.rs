@@ -59,7 +59,9 @@ pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
             let focused = ui.window().with_winit_window(Window::has_focus).unwrap_or(false);
             match action {
                 Navigation::ExitTester if focused && ui.get_controller_tester() => {
-                    ui.invoke_go_back();
+                    if ui.invoke_go_back() {
+                        ui.global::<crate::Nav>().invoke_activated(true);
+                    }
                 }
                 Navigation::Press(button) => navigate(&ui, focused, button, false),
                 Navigation::Repeat(button) if queued.elapsed() < std::time::Duration::from_millis(100) => {
@@ -394,7 +396,7 @@ mod tests {
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[test]
     fn gamepad_can_launch_an_app_and_go_back_only_in_focused_menus() {
-        use crate::{AppCard, AppWindow};
+        use crate::{AppCard, AppWindow, MenuSound, Nav};
         use hestia_core::stream::input::buttons;
         use hestia_frontend::ui::Screen;
         use slint::platform::WindowEvent;
@@ -428,6 +430,10 @@ mod tests {
         ui.show().unwrap();
         ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
         ui.set_screen(Screen::Apps.index());
+        let sounds = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = sounds.clone();
+        ui.global::<Nav>()
+            .on_play_sound(move |sound| recorded.borrow_mut().push(sound));
         let launched = Rc::new(Cell::new(0));
         let last = launched.clone();
         ui.on_launch_app(move |id| {
@@ -466,6 +472,15 @@ mod tests {
         assert_eq!(launched.get(), 2);
         super::navigate(&ui, true, buttons::B, false);
         assert!(back.get());
+        assert_eq!(
+            *sounds.borrow(),
+            [
+                MenuSound::Navigate,
+                MenuSound::Navigate,
+                MenuSound::Confirm,
+                MenuSound::Back
+            ]
+        );
     }
 
     #[test]

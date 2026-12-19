@@ -481,7 +481,7 @@ fn appearance_previews_and_only_persists_on_save() {
 
     let saved = Rc::new(Cell::new(None));
     let saved_from_ui = saved.clone();
-    ui.on_save_theme(move |index, _| {
+    ui.on_save_theme(move |index, _, _| {
         saved_from_ui.set(Some(index));
         index
     });
@@ -562,7 +562,7 @@ fn theme_picker_imports_and_loading_screen_is_previewed_before_saving() {
     let import = Rc::new(Cell::new(None));
     let called = import.clone();
     ui.on_import_theme(move |session| called.set(Some(session)));
-    ui.on_save_theme(|index, _| index);
+    ui.on_save_theme(|index, _, _| index);
     let settle = || {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
         slint::platform::update_timers_and_animations();

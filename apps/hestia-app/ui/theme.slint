@@ -30,10 +30,31 @@ import "../fonts/Outfit-Medium.ttf";
 import "../fonts/Outfit-SemiBold.ttf";
 import "../fonts/Outfit-Bold.ttf";
 
+export enum MenuSound { navigate, confirm, back }
+
 // Back pressed and handled somewhere: the window keeps its release too
 // (Android would otherwise act on the release and close the app).
 export global Nav {
     in-out property <bool> back-taken;
+    in-out property <bool> sounds: true;
+    callback play-sound(MenuSound);
+
+    // Only the handler accepting a key plays a cue. Focus changes alone
+    // (startup, pointer input, restoring a page) stay silent.
+    public function moved() {
+        if (Nav.sounds) { Nav.play-sound(MenuSound.navigate); }
+    }
+    public function activated(back: bool) {
+        if (Nav.sounds) { Nav.play-sound(back ? MenuSound.back : MenuSound.confirm); }
+    }
+    public function handled(key: string) {
+        if (key == Key.Escape || key == Key.Back) {
+            Nav.activated(true);
+        } else {
+            Nav.moved();
+        }
+    }
+
     // The last interaction was a key (remote, keyboard, controller) rather
     // than a tap or a click: dialogs and pages then put the focus somewhere
     // right away, and stay without a focus glow for touch.
@@ -495,6 +516,7 @@ export component Icon inherits Path {
 // Taps and clicks don't take the focus: the glow only shows for the remote
 // and the keyboard.
 export component Focusable inherits Rectangle {
+    in property <bool> back-action;
     in property <bool> enabled: true;
     in property <bool> context-actions: false;
     in property <bool> want-focus;
@@ -554,19 +576,23 @@ export component Focusable inherits Rectangle {
         }
         key-pressed(event) => {
             if (root.enabled && root.context-actions && event.text == Key.Menu) {
+                Nav.activated(false);
                 root.context-requested();
                 return accept;
             }
             if (event.text == Key.Return || event.text == " ") {
                 if (root.enabled) {
+                    Nav.activated(root.back-action);
                     root.clicked();
                 }
                 return accept;
             }
             if (root.key(event.text)) {
+                Nav.handled(event.text);
                 return accept;
             }
             if (root.nav(event.text)) {
+                Nav.handled(event.text);
                 if (event.text == Key.Back) {
                     Nav.back-taken = true;
                 }
@@ -677,6 +703,7 @@ export component ActionButton inherits Focusable {
 
 // Round icon-only button.
 export component IconButton inherits Focusable {
+    back-action: root.icon == "back" || root.icon == "close";
     in property <string> icon;
     in property <string> label;
     // 1: ember fill; 3: quiet.
@@ -863,10 +890,12 @@ export component TextField inherits Rectangle {
         }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") {
+                Nav.activated(false);
                 root.edit();
                 return accept;
             }
             if (root.nav(event.text)) {
+                Nav.handled(event.text);
                 if (event.text == Key.Back) {
                     Nav.back-taken = true;
                 }
@@ -895,6 +924,7 @@ export component TextField inherits Rectangle {
         capture-key-pressed(event) => {
             if (input.has-focus && (event.text == Key.UpArrow || event.text == Key.DownArrow)) {
                 if (root.nav(event.text)) {
+                    Nav.moved();
                     return accept;
                 }
             }
@@ -923,6 +953,7 @@ export component TextField inherits Rectangle {
             selection-background-color: Theme.accent.transparentize(0.55);
             selection-foreground-color: Theme.text;
             accepted => {
+                Nav.activated(false);
                 root.accepted(self.text);
             }
         }
@@ -982,10 +1013,12 @@ export component Modal inherits Rectangle {
         }
         key-pressed(event) => {
             if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                Nav.moved();
                 root.arrow();
                 return accept;
             }
             if ((event.text == Key.Back || event.text == Key.Escape) && root.back()) {
+                Nav.activated(true);
                 if (event.text == Key.Back) {
                     Nav.back-taken = true;
                 }

@@ -1,4 +1,4 @@
-import { Theme, Icon, Focusable, IconButton, Loader, Toggle } from "theme.slint";
+import { Theme, Nav, Icon, Focusable, IconButton, Loader, Toggle } from "theme.slint";
 
 // Small key for the keyboard bar's shortcuts.
 component KeyChip inherits Rectangle {
@@ -356,6 +356,7 @@ export component StreamView inherits Rectangle {
             }
             // Android back: close the keyboard bar, else toggle the menu.
             if (event.text == Key.Back) {
+                Nav.activated(root.keyboard-open || root.menu-open);
                 if (root.keyboard-open) {
                     root.keyboard-open = false;
                 } else {
@@ -366,6 +367,7 @@ export component StreamView inherits Rectangle {
             // Menu open: the first arrow key focuses Disconnect.
             if (root.menu-open && (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
                 root.menu-focus = 1;
+                Nav.moved();
                 return accept;
             }
             root.key-event(event.text, true, event.repeat, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
