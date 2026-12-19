@@ -242,101 +242,130 @@ pub fn exchange<S: Read + Write>(stream: &mut S, host_header: &str, request: &Re
     }
     stream.write_all(&out)?;
     stream.flush()?;
-    read_response(stream)
+    read_response(&mut BufReader::new(stream), request.method.eq_ignore_ascii_case("HEAD"))
 }
 
-/// Reads one response. Tolerates peers that drop the connection (or skip TLS
-/// close_notify) once the body is complete.
-pub fn read_response<R: Read>(reader: &mut R) -> io::Result<Response> {
-    const HEADER_END: &[u8] = b"\r\n\r\n";
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 8192];
+/// Reads one final response. Keep the same buffered reader for subsequent
+/// responses, since it can already hold bytes belonging to the next one.
+fn read_response<R: BufRead>(reader: &mut R, head_only: bool) -> io::Result<Response> {
+    const MAX_INTERIM_RESPONSES: usize = 8;
+    for _ in 0..=MAX_INTERIM_RESPONSES {
+        let mut response = read_head(reader)?;
+        match response.status {
+            101 => return Err(invalid("HTTP protocol switch is unsupported")),
+            100..=199 => continue,
+            204 | 304 => return Ok(response),
+            _ if head_only => return Ok(response),
+            _ => {}
+        }
 
-    // Headers
-    let header_end = loop {
-        let remaining = MAX_HEADER_BYTES + HEADER_END.len() - buf.len();
-        if remaining == 0 {
+        let mut encodings = response
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"));
+        let length = content_length(&response)?;
+        response.body = if let Some((_, encoding)) = encodings.next() {
+            if length.is_some() {
+                return Err(invalid("response uses both transfer encoding and content length"));
+            }
+            if !encoding.eq_ignore_ascii_case("chunked") || encodings.next().is_some() {
+                return Err(invalid("unsupported transfer encoding"));
+            }
+            read_chunked(reader, MAX_BODY_BYTES)?
+        } else if let Some(len) = length {
+            if len > MAX_BODY_BYTES {
+                return Err(invalid("response body too large"));
+            }
+            let mut body = Vec::new();
+            if reader.take(len as u64).read_to_end(&mut body)? != len {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated body"));
+            }
+            body
+        } else {
+            read_close_delimited(reader)?
+        };
+        return Ok(response);
+    }
+    Err(invalid("too many interim responses"))
+}
+
+fn read_head<R: BufRead>(reader: &mut R) -> io::Result<Response> {
+    // The limit includes the blank line and the CRLF ending the last field.
+    let mut reader = reader.take((MAX_HEADER_BYTES + 4) as u64);
+    let mut line = Vec::new();
+    let status_line = read_crlf_line(&mut reader, &mut line)?;
+    let status_line = std::str::from_utf8(status_line).map_err(|_| invalid("non UTF-8 status line"))?;
+    let mut parts = status_line.splitn(3, ' ');
+    if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        return Err(invalid("not an HTTP/1 response"));
+    }
+    let status = parts
+        .next()
+        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|s| (100..=599).contains(s))
+        .ok_or_else(|| invalid("bad status line"))?;
+
+    let mut headers = Vec::new();
+    loop {
+        if reader.limit() == 0 {
             return Err(invalid("response headers too large"));
         }
-        let start = buf.len().saturating_sub(HEADER_END.len() - 1);
-        let read_len = remaining.min(chunk.len());
-        let n = read_tolerant(reader, &mut chunk[..read_len])?;
-        if n == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "connection closed before response headers",
-            ));
+        let field = read_crlf_line(&mut reader, &mut line)?;
+        if field.is_empty() {
+            break;
         }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(end) = find(&buf[start..], HEADER_END) {
-            break start + end;
+        let field = std::str::from_utf8(field).map_err(|_| invalid("non UTF-8 headers"))?;
+        let (name, value) = field.split_once(':').ok_or_else(|| invalid("bad response header"))?;
+        if name.is_empty() || name.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+            return Err(invalid("bad response header name"));
         }
-    };
-
-    let head = std::str::from_utf8(&buf[..header_end]).map_err(|_| invalid("non UTF-8 headers"))?;
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or_default();
-    let mut parts = status_line.splitn(3, ' ');
-    let version = parts.next().unwrap_or_default();
-    if !version.starts_with("HTTP/") {
-        return Err(invalid("not an HTTP response"));
+        headers.push((name.to_owned(), value.trim().to_owned()));
     }
-    let status: u16 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| invalid("bad status line"))?;
-    let headers: Vec<(String, String)> = lines
-        .filter_map(|l| l.split_once(':'))
-        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
-        .collect();
-
-    let mut response = Response {
+    Ok(Response {
         status,
         headers,
         body: Vec::new(),
-    };
-    let body_start = header_end + HEADER_END.len();
-
-    let chunked = response
-        .header("transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
-    let content_length = response.header("content-length").and_then(|v| v.parse::<usize>().ok());
-
-    if chunked {
-        response.body = read_chunked((&buf[body_start..]).chain(reader), MAX_BODY_BYTES)?;
-        return Ok(response);
-    }
-
-    let mut body = buf[body_start..].to_vec();
-    if let Some(len) = content_length {
-        if len > MAX_BODY_BYTES {
-            return Err(invalid("response body too large"));
-        }
-        while body.len() < len {
-            let n = read_tolerant(reader, &mut chunk)?;
-            if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated body"));
-            }
-            body.extend_from_slice(&chunk[..n]);
-        }
-        body.truncate(len);
-    } else {
-        loop {
-            let n = read_tolerant(reader, &mut chunk)?;
-            if n == 0 {
-                break;
-            }
-            body.extend_from_slice(&chunk[..n]);
-            if body.len() > MAX_BODY_BYTES {
-                return Err(invalid("response body too large"));
-            }
-        }
-    }
-    response.body = body;
-    Ok(response)
+    })
 }
 
-/// `read` that maps "peer went away" into a clean EOF.
+fn content_length(response: &Response) -> io::Result<Option<usize>> {
+    let mut length = None;
+    for (name, value) in &response.headers {
+        if !name.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        for value in value.split(',').map(str::trim) {
+            let value = value
+                .parse::<usize>()
+                .ok()
+                .filter(|_| value.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| invalid("bad content length"))?;
+            if length.is_some_and(|prior| value != prior) {
+                return Err(invalid("conflicting content lengths"));
+            }
+            length = Some(value);
+        }
+    }
+    Ok(length)
+}
+
+fn read_close_delimited<R: Read>(reader: &mut R) -> io::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        let n = read_tolerant(reader, &mut chunk)?;
+        if n == 0 {
+            return Ok(body);
+        }
+        if n > MAX_BODY_BYTES - body.len() {
+            return Err(invalid("response body too large"));
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// Reads a close-delimited body from peers that skip TLS shutdown.
 fn read_tolerant<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
     loop {
         match reader.read(buf) {
@@ -351,26 +380,31 @@ fn read_tolerant<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
 }
 
 /// Decodes a chunked response while bounding the bytes consumed, including framing.
-fn read_chunked<R: Read>(reader: R, limit: usize) -> io::Result<Vec<u8>> {
-    let mut reader = BufReader::new(reader).take(limit as u64);
+fn read_chunked<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Vec<u8>> {
+    let mut reader = reader.take(limit as u64);
     let mut body = Vec::new();
     let mut line = Vec::new();
     loop {
-        line.clear();
-        reader
-            .by_ref()
-            .take(MAX_HEADER_BYTES as u64)
-            .read_until(b'\n', &mut line)?;
-        let header = line
-            .strip_suffix(b"\r\n")
-            .ok_or_else(|| invalid("incomplete chunk header"))?;
+        let header = read_crlf_line(&mut reader.by_ref().take(MAX_HEADER_BYTES as u64), &mut line)?;
         let header = std::str::from_utf8(header).map_err(|_| invalid("bad chunk header"))?;
         let size_text = header.split(';').next().unwrap_or_default().trim();
-        let size = u64::from_str_radix(size_text, 16).map_err(|_| invalid("bad chunk size"))?;
+        let size = u64::from_str_radix(size_text, 16)
+            .ok()
+            .filter(|_| size_text.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| invalid("bad chunk size"))?;
         if size == 0 {
-            return Ok(body);
+            // The final empty line ends the response, even without any trailers.
+            let mut trailers = reader.by_ref().take(MAX_HEADER_BYTES as u64);
+            loop {
+                let trailer = read_crlf_line(&mut trailers, &mut line)?;
+                if trailer.is_empty() {
+                    return Ok(body);
+                }
+                if !trailer.contains(&b':') {
+                    return Err(invalid("bad chunk trailer"));
+                }
+            }
         }
-        // Leave enough room for the CRLF following the chunk data.
         if size > reader.limit().saturating_sub(2) {
             return Err(invalid("response body too large"));
         }
@@ -385,8 +419,16 @@ fn read_chunked<R: Read>(reader: R, limit: usize) -> io::Result<Vec<u8>> {
     }
 }
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
+fn read_crlf_line<'a>(reader: &mut impl BufRead, line: &'a mut Vec<u8>) -> io::Result<&'a [u8]> {
+    line.clear();
+    if reader.read_until(b'\n', line)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "connection closed inside HTTP response",
+        ));
+    }
+    line.strip_suffix(b"\r\n")
+        .ok_or_else(|| invalid("incomplete or oversized HTTP response line"))
 }
 
 fn invalid(msg: &'static str) -> io::Error {
@@ -442,18 +484,122 @@ mod tests {
     #[test]
     fn chunked_and_eof() {
         let mut s = fake("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=y\r\nde\r\n0\r\n\r\n");
-        assert_eq!(read_response(&mut s).unwrap().body, b"abcde");
+        assert_eq!(
+            read_response(&mut BufReader::new(&mut s), false).unwrap().body,
+            b"abcde"
+        );
         let mut s = fake("HTTP/1.0 404 Not Found\r\n\r\nnope");
-        let r = read_response(&mut s.input).unwrap();
+        let r = read_response(&mut s.input, false).unwrap();
         assert_eq!(r.status, 404);
         assert_eq!(r.text(), "nope");
     }
 
     #[test]
+    fn framed_responses_leave_the_next_message_in_the_buffer() {
+        for first in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;example=yes\r\nhello\r\n0\r\nX-Result: ok\r\n\r\n",
+        ] {
+            let input = format!("{first}HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nworld");
+            for capacity in [3, 8, 8192] {
+                let mut reader = BufReader::with_capacity(capacity, input.as_bytes());
+                assert_eq!(read_response(&mut reader, false).unwrap().body, b"hello");
+                assert_eq!(read_response(&mut reader, false).unwrap().body, b"world");
+                assert!(reader.fill_buf().unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn interim_and_bodyless_responses_end_at_the_header() {
+        let input = concat!(
+            "HTTP/1.1 100 Continue\r\n\r\n",
+            "HTTP/1.1 103 Early Hints\r\nLink: </example>\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\n\r\n",
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nworld",
+        );
+        let mut reader = BufReader::new(input.as_bytes());
+        for (expected, head_only) in [(204, false), (304, false), (200, true)] {
+            let response = read_response(&mut reader, head_only).unwrap();
+            assert_eq!(response.status, expected);
+            assert!(response.body.is_empty());
+        }
+        assert_eq!(read_response(&mut reader, false).unwrap().body, b"world");
+
+        let mut head = fake("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n");
+        let request = Request {
+            method: "HEAD",
+            target: "/",
+            body: None,
+        };
+        assert!(exchange(&mut head, "h:1", &request).unwrap().body.is_empty());
+    }
+
+    #[test]
+    fn response_framing_requires_consistent_lengths() {
+        let duplicate = b"HTTP/1.1 200 OK\r\nContent-Length: 1, 1\r\ncontent-length: 1\r\n\r\nx";
+        assert_eq!(read_response(&mut &duplicate[..], false).unwrap().body, b"x");
+        for fields in [
+            "Content-Length: 1\r\nContent-Length: 2",
+            "Content-Length: missing",
+            "Transfer-Encoding: gzip",
+            "Transfer-Encoding: chunked\r\nContent-Length: 1",
+        ] {
+            let response = format!("HTTP/1.1 200 OK\r\n{fields}\r\n\r\nx");
+            assert_eq!(
+                read_response(&mut response.as_bytes(), false).unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+            );
+        }
+    }
+
+    #[test]
+    fn chunked_responses_require_complete_bounded_trailers() {
+        let mut incomplete = &b"1\r\nx\r\n0\r\nX-Result: ok\r\n"[..];
+        assert!(read_chunked(&mut incomplete, MAX_BODY_BYTES).is_err());
+
+        let long = format!("1\r\nx\r\n0\r\nX-Result: {}\r\n\r\n", "a".repeat(MAX_HEADER_BYTES));
+        assert!(read_chunked(&mut long.as_bytes(), MAX_BODY_BYTES).is_err());
+    }
+
+    #[test]
     fn chunked_body_obeys_wire_budget() {
-        let chunks = &b"3\r\nabc\r\n0\r\n\r\n"[..];
-        assert_eq!(read_chunked(chunks, chunks.len()).unwrap(), b"abc");
-        assert_eq!(read_chunked(chunks, 7).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let bytes = &b"3\r\nabc\r\n0\r\n\r\n"[..];
+        let mut reader = bytes;
+        assert_eq!(read_chunked(&mut reader, bytes.len()).unwrap(), b"abc");
+        let mut reader = bytes;
+        assert_eq!(
+            read_chunked(&mut reader, 7).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let mut reader = bytes;
+        assert!(read_chunked(&mut reader, bytes.len() - 1).is_err());
+    }
+
+    #[test]
+    fn a_missing_tls_close_notify_does_not_lose_the_body() {
+        struct UncleanShutdown<'a>(&'a [u8]);
+
+        impl Read for UncleanShutdown<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                if self.0.is_empty() {
+                    Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unclean shutdown"))
+                } else {
+                    self.0.read(out)
+                }
+            }
+        }
+
+        for wire in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+            "HTTP/1.0 200 OK\r\n\r\nhello",
+        ] {
+            let mut reader = BufReader::with_capacity(64, UncleanShutdown(wire.as_bytes()));
+            assert_eq!(read_response(&mut reader, false).unwrap().body, b"hello");
+        }
     }
 
     #[test]
@@ -461,10 +607,10 @@ mod tests {
         let prefix = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Label: ";
         let padding = "a".repeat(MAX_HEADER_BYTES - prefix.len());
         let valid = format!("{prefix}{padding}\r\n\r\n");
-        assert_eq!(read_response(&mut valid.as_bytes()).unwrap().status, 200);
+        assert_eq!(read_response(&mut valid.as_bytes(), false).unwrap().status, 200);
         let oversized = format!("{prefix}{padding}a\r\n\r\n");
         assert_eq!(
-            read_response(&mut oversized.as_bytes()).unwrap_err().kind(),
+            read_response(&mut oversized.as_bytes(), false).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
     }
@@ -481,7 +627,7 @@ mod tests {
     #[test]
     fn truncated() {
         let mut s = fake("HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort");
-        assert!(read_response(&mut s.input).is_err());
+        assert!(read_response(&mut s.input, false).is_err());
         assert_eq!(authority("::1", 5), "[::1]:5");
         assert_eq!(authority("10.0.0.2", 5), "10.0.0.2:5");
     }
