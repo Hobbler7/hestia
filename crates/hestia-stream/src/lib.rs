@@ -26,8 +26,9 @@ pub mod enet;
 pub mod fec;
 pub mod input;
 pub mod media_probe;
-#[cfg(test)]
-mod mock_host;
+#[cfg(any(test, feature = "mock-host"))]
+#[doc(hidden)]
+pub mod mock_host;
 pub mod qos;
 pub mod rtsp;
 pub mod sdp;

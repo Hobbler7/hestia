@@ -119,7 +119,7 @@ pub fn set_gamepads_streaming(on: bool) {
         }
         rumble_device(-1, 0, 0);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if on {
         crate::desktop_pads::stream_started();
     }
@@ -175,9 +175,9 @@ fn rumble_device(device: i32, low: u16, high: u16) {
             log::debug!("rumble failed: {e}");
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     crate::desktop_pads::rumble(device, low, high);
-    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    #[cfg(not(any(target_os = "android", target_os = "linux", windows)))]
     let _ = (device, low, high);
 }
 

@@ -16,6 +16,8 @@ openh264 = ["hestia-media/openh264"]
 # Hardware decoding through VA-API on Linux (see hestia-media).
 vaapi = ["hestia-media/vaapi"]
 vulkan-video = ["hestia-media/vulkan-video"]
+# Hardware decoding through D3D11VA on Windows (see hestia-media).
+d3d11va = ["hestia-media/d3d11va"]
 
 [dependencies]
 hestia-core.workspace = true
@@ -35,9 +37,21 @@ hestia-media = { workspace = true, features = ["audio"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
+# Game controllers on Windows: XInput, and Sony pads read as HID devices
+# (src/windows_pads.rs).
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
-windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Input_XboxController",
+] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Monotonic timestamps for Android input diagnostics.

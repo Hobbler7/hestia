@@ -20,6 +20,10 @@ pub mod controller;
 mod controller_mouse;
 #[cfg(target_os = "linux")]
 pub mod desktop_pads;
+/// Windows' controllers (XInput, Sony HID) behind the same API.
+#[cfg(windows)]
+#[path = "windows_pads.rs"]
+pub mod desktop_pads;
 mod gamepad;
 #[cfg(target_os = "linux")]
 pub mod gl_dmabuf;

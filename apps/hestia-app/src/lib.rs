@@ -71,6 +71,16 @@ fn run_window(
     menu_sounds::install(&ui);
     ui.set_is_android(cfg!(target_os = "android"));
     ui.set_software_video_only(hestia_media::video_decoder::SOFTWARE_VIDEO_ONLY);
+    // D3D11VA copies its pictures out: no Strict GPU-only, no Vulkan Video.
+    #[cfg(windows)]
+    {
+        ui.set_gpu_only_decoders(false);
+        ui.set_tearing_hint(
+            "In full screen, each picture shows as soon as it is drawn instead of at the next refresh: up to a \
+             refresh sooner, with tearing. In a window, Windows still shows it at the next refresh"
+                .into(),
+        );
+    }
     #[cfg(target_os = "android")]
     ui.set_has_touch_input(!matches!(
         app.config().touchscreen(),
@@ -90,9 +100,9 @@ fn run_window(
     desktop_input::connect(&controller);
     controller.start(data_dir);
     let result = ui.run();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     hestia_frontend::desktop_pads::set_window_focused(false);
-    #[cfg(any(target_os = "android", target_os = "linux"))]
+    #[cfg(any(target_os = "android", target_os = "linux", windows))]
     hestia_frontend::platform::controller_tester_active(false);
     #[cfg(target_os = "android")]
     controller.stream_disconnect();

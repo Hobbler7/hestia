@@ -1,5 +1,7 @@
 //! Keep H.264 available even on hardware that only accepts other codecs.
 //! Never feed a negotiated HEVC or AV1 stream to the H.264 decoder.
+//! Wraps the desktop hardware decoders: VA-API, GStreamer and Vulkan Video
+//! on Linux, D3D11VA on Windows.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

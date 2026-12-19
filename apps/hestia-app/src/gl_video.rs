@@ -62,6 +62,56 @@ struct Renderer {
     /// first packet arrived and when it was drawn.
     #[cfg(target_os = "linux")]
     drawn: Option<(Arc<Presentation>, Instant, Instant)>,
+    /// The window's swap interval: Windows' way to the tearing hint.
+    #[cfg(windows)]
+    swap: Option<SwapControl>,
+}
+
+/// `WGL_EXT_swap_control` on the window's context. With tearing allowed a
+/// stream's frames are swapped without waiting for the refresh (interval
+/// 0): in full screen, where the driver flips the window directly, each
+/// picture shows up to a refresh sooner, with tearing; in a window the
+/// desktop compositor still shows it at its next refresh.
+#[cfg(windows)]
+struct SwapControl {
+    set_interval: unsafe extern "system" fn(i32) -> i32,
+    tearing: bool,
+}
+
+#[cfg(windows)]
+impl SwapControl {
+    fn load(get_proc_address: &dyn Fn(&std::ffi::CStr) -> *const std::ffi::c_void) -> Option<Self> {
+        let address = get_proc_address(c"wglSwapIntervalEXT");
+        if address.is_null() {
+            info!("tearing unavailable: the OpenGL driver has no WGL_EXT_swap_control");
+            return None;
+        }
+        Some(Self {
+            // SAFETY: wglSwapIntervalEXT's signature: BOOL(int).
+            set_interval: unsafe {
+                std::mem::transmute::<*const std::ffi::c_void, unsafe extern "system" fn(i32) -> i32>(address)
+            },
+            tearing: false,
+        })
+    }
+
+    /// Call with the window's context current (inside the rendering
+    /// notifier).
+    fn set_tearing(&mut self, allowed: bool) {
+        if allowed == self.tearing {
+            return;
+        }
+        // SAFETY: the window's context is current on this thread.
+        if unsafe { (self.set_interval)(if allowed { 0 } else { 1 }) } == 0 {
+            warn!(
+                "could not {} tearing (wglSwapIntervalEXT failed)",
+                if allowed { "allow" } else { "stop" }
+            );
+        } else {
+            info!("tearing {}", if allowed { "allowed" } else { "off" });
+        }
+        self.tearing = allowed;
+    }
 }
 
 impl Renderer {
@@ -80,6 +130,10 @@ impl Renderer {
                 #[cfg(target_os = "linux")]
                 {
                     self.glass = self.weak.upgrade().and_then(|ui| WindowSurface::new(ui.window()));
+                }
+                #[cfg(windows)]
+                {
+                    self.swap = SwapControl::load(*get_proc_address);
                 }
                 self.pass = Some(pass);
                 self.gpu.status.ready();
@@ -180,6 +234,10 @@ impl Renderer {
         if let Some(glass) = &mut self.glass {
             glass.dispatch();
             glass.set_tearing(self.gpu.active().is_some_and(|stream| stream.allow_tearing));
+        }
+        #[cfg(windows)]
+        if let Some(swap) = &mut self.swap {
+            swap.set_tearing(self.gpu.active().is_some_and(|stream| stream.allow_tearing));
         }
         if self.pass.is_none() {
             return;
@@ -296,6 +354,10 @@ impl Renderer {
             self.glass = None;
             self.drawn = None;
         }
+        #[cfg(windows)]
+        {
+            self.swap = None;
+        }
         self.clear_image();
         if let Some(mut pass) = self.pass.take() {
             pass.delete();
@@ -323,6 +385,8 @@ pub(crate) fn install(ui: &AppWindow, gpu: Arc<GpuWindow>) {
         glass: None,
         #[cfg(target_os = "linux")]
         drawn: None,
+        #[cfg(windows)]
+        swap: None,
     };
     let result = ui.window().set_rendering_notifier(move |state, api| match state {
         RenderingState::RenderingSetup => renderer.setup(api),

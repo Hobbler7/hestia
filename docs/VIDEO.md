@@ -62,7 +62,8 @@ repeated failures space the requests out instead of flooding the host.
 | Linux desktop | VA-API (H.264, HEVC, AV1), hardware | NV12 DMA-BUFs drawn by the GPU (zero-copy), or read back as YUV planes for the GPU or RGBA |
 | Linux on ARM boards | GStreamer: V4L2 or Rockchip MPP (H.264), hardware | NV12 or I420 planes converted by the GPU, or RGBA on the CPU |
 | Linux desktop | OpenH264, software (fallback, H.264) | YUV planes converted by the GPU, or RGBA on the CPU |
-| Windows x64 (experimental) | OpenH264, software (H.264 SDR) | YUV planes converted by OpenGL, or RGBA on the CPU |
+| Windows x64 (experimental) | D3D11VA through FFmpeg (H.264, HEVC, AV1), hardware | NV12 read back, converted by OpenGL, or RGBA on the CPU |
+| Windows x64 (experimental) | OpenH264, software (fallback, H.264) | YUV planes converted by OpenGL, or RGBA on the CPU |
 
 `video_decoder::select_decoder_for_renderer` picks the decoder before the
 stream starts and tells the host which formats it can take. For SDR,
@@ -152,6 +153,44 @@ and OpenH264 decodes.
   decodes the same keyframe or asks for the next one. HEVC and AV1 can't
   change codec mid-stream: a terminal error stops the stream with the
   reason.
+
+### D3D11VA (Windows)
+
+`hestia-media`'s `d3d11va` module, built with the `d3d11va` feature (on by
+default in the app and the CLI). FFmpeg's H.264, HEVC and AV1 decoders parse
+the bitstream and keep the references; their D3D11VA hwaccels run the GPU's
+decoder through Direct3D 11, on any NVIDIA, AMD or Intel GPU and without a
+codec from the Microsoft Store. FFmpeg is Hestia's own: a static build with
+MSVC holding only those decoders (`scripts/build-ffmpeg-windows.sh`, the
+FFmpeg version of the Linux build), behind a small C interface
+(`crates/hestia-ffmpeg-sys/shim/hestia-ffmpeg-win.c`), so nothing is
+installed or opened beside the executable but Direct3D itself.
+
+* **Probe**, once per run: the first two pictures of each codec's 720p
+  reference clip must come out of the calls that fed them, as Direct3D 11
+  pictures (FFmpeg's software path is refused, never fallen back to). The
+  formats offered to the host are the codecs that pass, plus OpenH264's
+  H.264. 8-bit 4:2:0, like VA-API.
+* **Latency**: one decoding thread and `AV_CODEC_FLAG_LOW_DELAY`, so each
+  picture leaves the call that fed it (frame threads would hold each back
+  by a frame per thread).
+* **Output**: each picture is copied from the GPU as NV12 and its chroma
+  split into the planes the GL pass converts, or converted to RGBA on the
+  CPU without it. When the next frame is already queued the copy is
+  skipped (*copies skipped* in the report). On a Radeon RX 6700 XT, decode
+  and copy take 2.6 ms for 1080p H.264 and 9 to 13 ms for 4K HEVC and AV1:
+  every codec keeps up with 1080p120 and 4K60, not 4K120. Drawing the
+  Direct3D texture in OpenGL without the copy (`WGL_NV_DX_interop2`) is the
+  next step.
+* **Failures**: as on Linux (`linux_decoder.rs`), a failing H.264 keyframe
+  hands the stream to OpenH264; HEVC and AV1 keep the usual keyframe
+  recovery.
+* **Check without a host**: `hestia check-decode --backend d3d11va --codec
+  hevc --height 1080 --fps 60` decodes a bundled clip as the app would (the
+  planes for the GL pass). `cargo test -p hestia-media --features d3d11va
+  d3d11va -- --ignored` also streams each codec's clip through the test
+  suite's fake GameStream host (RTSP, encrypted control, FEC with a lost
+  packet per frame) into D3D11VA.
 
 ### GStreamer (Linux ARM boards)
 

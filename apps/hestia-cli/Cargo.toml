@@ -13,11 +13,14 @@ name = "hestia"
 path = "src/main.rs"
 
 [features]
-default = ["openh264", "audio", "vaapi"]
+default = ["openh264", "audio", "vaapi", "d3d11va"]
 # Software H.264 decoding for `hestia stream`.
 openh264 = ["hestia-media/openh264"]
 # Hardware decoding through VA-API for `hestia stream` (Linux).
 vaapi = ["hestia-media/vaapi"]
+# Hardware decoding through D3D11VA for `hestia stream` and `check-decode`
+# (Windows; builds a static FFmpeg, see scripts/build-ffmpeg-windows.sh).
+d3d11va = ["hestia-media/d3d11va"]
 # `hestia stream --audio`: play the stream's audio.
 audio = ["hestia-media/audio"]
 

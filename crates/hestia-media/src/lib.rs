@@ -21,6 +21,9 @@
 //! * `vaapi` (Linux, feature `vaapi`): hardware H.264/HEVC/AV1 through
 //!   VA-API, its NV12 pictures shared with the window's renderer as
 //!   DMA-BUFs, or read back.
+//! * [`d3d11va`] (Windows, feature `d3d11va`): hardware H.264/HEVC/AV1
+//!   through FFmpeg's D3D11VA hwaccels, its NV12 pictures read back for the
+//!   window's renderer.
 //!
 //! See `docs/VIDEO.md` in the repository for the whole video pipeline.
 
@@ -37,6 +40,8 @@ pub mod audio_playback;
 pub mod audio_stats;
 pub mod benchmark;
 pub mod color;
+#[cfg(all(windows, feature = "d3d11va"))]
+pub mod d3d11va;
 pub mod decode;
 #[cfg(target_os = "android")]
 pub mod direct_video;
@@ -47,7 +52,7 @@ pub mod dump;
 pub mod gpu_video;
 #[cfg(target_os = "linux")]
 mod gst_decoder;
-#[cfg(all(target_os = "linux", feature = "openh264"))]
+#[cfg(all(any(target_os = "linux", all(windows, feature = "d3d11va")), feature = "openh264"))]
 mod linux_decoder;
 #[cfg(target_os = "android")]
 pub mod mediacodec;
@@ -95,11 +100,17 @@ pub fn video_backends() -> Vec<BackendInfo> {
         BackendInfo {
             name: if cfg!(target_os = "android") {
                 "MediaCodec"
+            } else if cfg!(windows) {
+                "D3D11VA"
             } else {
                 "VA-API"
             },
             hardware: true,
-            available: cfg!(any(target_os = "android", all(feature = "vaapi", target_os = "linux"))),
+            available: cfg!(any(
+                target_os = "android",
+                all(feature = "vaapi", target_os = "linux"),
+                all(feature = "d3d11va", windows)
+            )),
         },
         BackendInfo {
             name: "OpenH264 (software H.264)",

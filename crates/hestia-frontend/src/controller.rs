@@ -335,7 +335,7 @@ impl Controller {
             }
             let settings = core.settings();
             platform::set_controller_deadzones(settings.controller_deadzones);
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             crate::desktop_pads::set_source(settings.gamepad_source);
             let debug = core.debug_options();
             c.touch_mode.store(settings.touch().index() as u8, Ordering::Relaxed);
@@ -1285,7 +1285,7 @@ impl Controller {
         };
 
         let device_result = core.set_settings(device);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if device_result.is_ok() {
             crate::desktop_pads::set_source(edited.gamepad_source);
         }

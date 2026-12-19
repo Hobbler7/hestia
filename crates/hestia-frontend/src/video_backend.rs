@@ -163,7 +163,12 @@ impl StreamVideo {
                 {
                     hestia_media::video_decoder::probe_linux_decoders(colorimetry, gpu.clone(), settings.vulkan_decode)
                 }
-                #[cfg(not(target_os = "linux"))]
+                // D3D11VA on Windows, its pictures read back for the GL pass.
+                #[cfg(windows)]
+                {
+                    hestia_media::video_decoder::probe_windows_hardware(colorimetry, gpu.clone())
+                }
+                #[cfg(not(any(target_os = "linux", windows)))]
                 {
                     let _ = colorimetry;
                     None

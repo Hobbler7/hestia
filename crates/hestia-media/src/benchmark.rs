@@ -79,7 +79,7 @@ fn clip(codec: VideoCodec, width: u32, height: u32) -> Option<Clip> {
 
 /// The reference clip nearest `width`x`height`, as access units (IDR
 /// first), for decoders to check themselves on before a stream.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(windows, feature = "d3d11va")))]
 pub(crate) fn reference_access_units(codec: VideoCodec, width: u32, height: u32) -> Result<Vec<&'static [u8]>, String> {
     clip(codec, width, height).ok_or("no reference clip")?.access_units()
 }
@@ -89,8 +89,12 @@ pub(crate) fn reference_access_units(codec: VideoCodec, width: u32, height: u32)
 #[derive(Clone, Copy, Debug)]
 pub enum CheckBackend {
     Software,
-    Vaapi { readback: bool },
+    Vaapi {
+        readback: bool,
+    },
     VulkanVideo,
+    /// Windows: FFmpeg's D3D11VA hwaccels, pictures read back.
+    D3d11va,
 }
 
 /// Exercises the GUI's reference decode trial with an explicit backend and
@@ -131,6 +135,16 @@ pub fn check_reference(backend: CheckBackend, codec: VideoCodec, height: u32, fp
             #[cfg(not(all(target_os = "linux", feature = "vulkan-video")))]
             return Err("this build has no Vulkan Video backend".into());
         }
+        CheckBackend::D3d11va => {
+            // As in the app with GPU colour conversion: planes for the GL
+            // pass, not RGBA converted on the CPU.
+            #[cfg(all(windows, feature = "d3d11va"))]
+            {
+                crate::d3d11va::probe(colorimetry, Some(check_planar_output())).ok_or("no Direct3D 11 video decoder")?
+            }
+            #[cfg(not(all(windows, feature = "d3d11va")))]
+            return Err("this build has no D3D11VA backend".into());
+        }
     };
     let format = formats
         .into_iter()
@@ -142,6 +156,7 @@ pub fn check_reference(backend: CheckBackend, codec: VideoCodec, height: u32, fp
     let path = match backend {
         CheckBackend::Software => "software",
         CheckBackend::Vaapi { readback: true } => "CPU readback",
+        CheckBackend::D3d11va => "CPU readback, GPU colour",
         _ => "native output",
     };
     let trial = format!("{} ({path}) {codec:?} {width}x{height}@{fps}", decoder.name());
@@ -174,6 +189,16 @@ fn check_gpu_output() -> Arc<crate::native_picture::GpuOutput> {
 
     let renderer = Arc::new(GpuRendererStatus::default());
     renderer.set_dmabuf(None);
+    renderer.ready();
+    Arc::new(GpuOutput::new(renderer))
+}
+
+/// A renderer that takes 4:2:0 planes, as the app's GL pass does.
+#[cfg(all(windows, feature = "d3d11va"))]
+fn check_planar_output() -> Arc<crate::native_picture::GpuOutput> {
+    use crate::native_picture::{GpuOutput, GpuRendererStatus};
+
+    let renderer = Arc::new(GpuRendererStatus::default());
     renderer.ready();
     Arc::new(GpuOutput::new(renderer))
 }

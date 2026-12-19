@@ -1,6 +1,6 @@
 [package]
 name = "hestia-ffmpeg-sys"
-description = "Bindings to the static FFmpeg Hestia builds for Vulkan Video decoding"
+description = "Bindings to the static FFmpeg Hestia builds for hardware video decoding (Vulkan Video on Linux, D3D11VA on Windows)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,5 +8,14 @@ rust-version.workspace = true
 links = "avcodec"
 build = "build.rs"
 
+[features]
+# Linux: FFmpeg with its Vulkan hwaccels, through generated bindings.
+vulkan = []
+# Windows: FFmpeg with its D3D11VA hwaccels, behind shim/hestia-ffmpeg-win.c.
+# Each builds FFmpeg only on its own system, so either can be on everywhere.
+d3d11va = []
+
 [build-dependencies]
 bindgen = "0.72"
+# Compiles the Windows shim (shim/hestia-ffmpeg-win.c) against FFmpeg's headers.
+cc = "1"

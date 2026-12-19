@@ -1,3 +1,8 @@
+// Windows: a GUI program, without a console window beside it (release
+// builds; the log is kept for reports and Settings → Diagnostics either way,
+// and debug builds keep the console for it).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(not(target_os = "android"))]
 fn main() -> Result<(), slint::PlatformError> {
     // Console logging as before; the capture keeps lines for stream reports.
@@ -25,6 +30,19 @@ fn main() -> Result<(), slint::PlatformError> {
             .exec();
         return Err(format!("Could not restart with the software renderer: {err}").into());
     }
+    // Windows has no exec: run the retry as a child and exit with its status.
+    #[cfg(windows)]
+    if let Err(error) = &result
+        && retry_software(&error.to_string(), std::env::var_os("SLINT_BACKEND").is_some())
+    {
+        log::warn!("{error}. Retrying with the software renderer.");
+        let status = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+            .args(std::env::args_os().skip(1))
+            .env("SLINT_BACKEND", "winit-software")
+            .status()
+            .map_err(|e| format!("Could not restart with the software renderer: {e}"))?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
     result
 }
 
@@ -32,15 +50,19 @@ fn main() -> Result<(), slint::PlatformError> {
 #[cfg(target_os = "android")]
 fn main() {}
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn retry_software(error: &str, backend_selected: bool) -> bool {
-    !backend_selected && (error.contains("OpenGL") || error.contains("EGL") || error.contains("FemtoVG"))
+    !backend_selected
+        && ["OpenGL", "EGL", "WGL", "FemtoVG"]
+            .iter()
+            .any(|api| error.contains(api))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 #[test]
 fn renderer_retry_is_once_and_only_for_graphics_errors() {
     assert!(retry_software("Error creating OpenGL display", false));
+    assert!(retry_software("WGL: no suitable pixel format", false));
     assert!(!retry_software("Cannot create OpenGL context", true));
     assert!(!retry_software("no Wayland display", false));
 }

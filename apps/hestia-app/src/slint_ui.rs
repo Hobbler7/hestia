@@ -70,7 +70,7 @@ impl From<hestia_core::settings::ControllerDeadzones> for crate::ControllerDeadz
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "linux", test))]
+#[cfg(any(target_os = "android", target_os = "linux", windows, test))]
 fn controller_inputs(state: hestia_core::stream::input::GamepadState) -> crate::ControllerPreview {
     use hestia_core::stream::input::buttons;
     let held = |bit| state.buttons & bit != 0;
@@ -186,8 +186,9 @@ impl View for SlintView<'_> {
     }
 
     fn set_starting(&self, on: bool) {
-        // Wait for the saved source before opening or grabbing any evdev nodes.
-        #[cfg(target_os = "linux")]
+        // Wait for the saved source before opening or grabbing any evdev nodes
+        // (or HID devices and XInput slots).
+        #[cfg(any(target_os = "linux", windows))]
         if !on && self.0.get_starting() {
             crate::desktop_input::start_gamepads(self.0);
         }
@@ -702,11 +703,13 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     ui.on_debug_verbose_log_toggled(move |on| c.set_verbose_log(on));
     let c = controller.clone();
     ui.on_debug_copy_info(move || c.copy_debug_info());
-    #[cfg(any(target_os = "android", target_os = "linux"))]
+    #[cfg(any(target_os = "android", target_os = "linux", windows))]
     {
         use hestia_frontend::platform;
-        ui.set_desktop_gamepads(cfg!(target_os = "linux"));
-        #[cfg(target_os = "linux")]
+        ui.set_desktop_gamepads(cfg!(any(target_os = "linux", windows)));
+        #[cfg(windows)]
+        ui.set_controller_key_label("Last XInput/HID input".into());
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(source) = hestia_frontend::desktop_pads::source_override() {
             ui.set_gamepad_source_override(source.index());
         }

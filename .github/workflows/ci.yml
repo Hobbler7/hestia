@@ -153,6 +153,26 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+
+      # D3D11VA decoding links a small static FFmpeg built with MSVC
+      # (scripts/build-ffmpeg-windows.sh): MSVC's environment, then MSYS2's
+      # bash and make on top of it. Built once per script change.
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/cache@v4
+        with:
+          path: .hestia-ffmpeg
+          key: ffmpeg-windows-${{ hashFiles('scripts/build-ffmpeg-windows.sh') }}
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          path-type: inherit
+          install: make
+      - name: Bundled FFmpeg for D3D11VA
+        shell: msys2 {0}
+        run: |
+          scripts/build-ffmpeg-windows.sh .hestia-ffmpeg
+          echo "HESTIA_FFMPEG_DIR=$(cygpath -w "$PWD/.hestia-ffmpeg")" >> "$GITHUB_ENV"
+
       - name: Library tests
         run: cargo test --workspace --lib
       - name: Platform settings

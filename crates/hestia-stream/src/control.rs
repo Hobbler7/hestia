@@ -168,7 +168,7 @@ impl ControlStream {
             .socket_handle()
             .and_then(|socket| crate::qos::mark_interactive(&socket, &remote))
         {
-            Ok(true) => info!("control: packets marked for interactive traffic (DSCP EF)"),
+            Ok(true) => info!("control: packets marked for interactive traffic ({})", crate::qos::MARK),
             Ok(false) => {}
             Err(e) => info!("control: packets not marked for interactive traffic: {e}"),
         }

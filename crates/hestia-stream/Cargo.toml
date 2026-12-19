@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# The fake GameStream host of this crate's end-to-end tests, for other
+# crates' tests (hestia-media streams real clips through it).
+mock-host = []
+
 [dependencies]
 hestia-crypto.workspace = true
 log.workspace = true
@@ -16,5 +21,12 @@ serde.workspace = true
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc = "0.2"
 
+# WinSock (receive buffers, readiness), qWAVE (packet priority) and thread
+# priorities.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Networking_WinSock"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_NetworkManagement_QoS",
+    "Win32_System_Threading",
+] }

@@ -9,7 +9,7 @@
 //! keys the stream takes never reach the UI. The UI hit-tests touches in
 //! the stream, while Linux menus use one pointer per tap or drag.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod menu_keys;
 
 use std::sync::{Arc, OnceLock};
@@ -44,7 +44,7 @@ pub(crate) fn connect(controller: &Arc<Controller>) {
     let _ = CONTROLLER.set(controller.clone());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
     use hestia_frontend::desktop_pads::Navigation;
     use slint::ComponentHandle;
@@ -54,7 +54,8 @@ pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
     let weak = ui.as_weak();
     hestia_frontend::desktop_pads::start_with_navigation(move |action| {
         let queued = std::time::Instant::now();
-        // evdev is global. Check focus on the UI thread just before dispatch.
+        // evdev (and XInput, HID) is global. Check focus on the UI thread
+        // just before dispatch.
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let focused = ui.window().with_winit_window(Window::has_focus).unwrap_or(false);
             match action {
@@ -73,7 +74,7 @@ pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn navigate(ui: &crate::AppWindow, focused: bool, pressed: u32, repeat: bool) {
     use hestia_core::stream::input::buttons;
     use hestia_frontend::ui::Screen;
@@ -234,7 +235,7 @@ impl MenuTouch {
 }
 
 impl CustomApplicationHandler for Handler {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) -> EventResult {
         menu_keys::finish_batch();
         EventResult::Propagate
@@ -264,7 +265,7 @@ impl CustomApplicationHandler for Handler {
                         EventResult::Propagate
                     };
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 if !controller.stream_active()
                     && menu_keys::duplicate_key(&event.logical_key, event.state == ElementState::Pressed, event.repeat)
                 {
@@ -295,10 +296,11 @@ impl CustomApplicationHandler for Handler {
             }
             #[cfg(target_os = "linux")]
             WindowEvent::CursorMoved { .. } if self.menu.contact.is_some() => EventResult::PreventDefault,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             WindowEvent::Focused(focused) => {
                 hestia_frontend::desktop_pads::set_window_focused(*focused);
                 menu_keys::reset();
+                #[cfg(target_os = "linux")]
                 if !focused && let Some(window) = _slint_window {
                     self.menu.cancel(window);
                 }
@@ -447,7 +449,7 @@ mod tests {
         assert!(tile.absolute_position().y < center.y);
     }
 
-    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[cfg(all(any(target_os = "linux", windows), debug_assertions))]
     #[test]
     fn gamepad_can_launch_an_app_and_go_back_only_in_focused_menus() {
         use crate::{AppCard, AppWindow, MenuSound, Nav};

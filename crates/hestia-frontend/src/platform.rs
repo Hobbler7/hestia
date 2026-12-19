@@ -4,7 +4,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod clipboard;
-#[cfg(any(target_os = "android", target_os = "linux", test))]
+#[cfg(any(target_os = "android", target_os = "linux", windows, test))]
 pub(crate) mod controller_diagnostics;
 #[cfg(any(target_os = "android", test))]
 mod controller_tester;
@@ -17,7 +17,7 @@ mod network;
 mod radio;
 mod reports;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use crate::desktop_pads::tester::{controller_tester_active, controller_tester_preview, controller_tester_report};
 #[cfg(target_os = "android")]
 pub(crate) use android::{compressed_audio_summary, hdr_display_luminance, stream_video_decoders};
@@ -35,7 +35,7 @@ pub(crate) use display::{display_hint_source, set_direct_video_scale};
 pub use gamepads::controller_deadzones;
 #[cfg(target_os = "android")]
 pub(crate) use gamepads::release_android_gamepads;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) use gamepads::streaming;
 pub use gamepads::{
     gamepad_gone, gamepad_state, onscreen_gamepad, onscreen_gamepad_off, rumble, set_gamepad_sink,

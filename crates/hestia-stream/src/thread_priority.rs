@@ -15,6 +15,11 @@
 //! already use) raises a thread of the asking user's own process to its
 //! configured floor (-15 by default).
 //!
+//! Windows has no nice values: a thread is raised to the priority level
+//! that matches (`HIGHEST` or `ABOVE_NORMAL`, never `TIME_CRITICAL`, which
+//! like a real-time class could starve the system), which any process may
+//! do for its own threads.
+//!
 //! What happened is logged once per thread, so it lands in the session
 //! report.
 
@@ -54,8 +59,29 @@ pub enum Raised {
     Rtkit(i32),
     /// Not raised: no permission, and no RealtimeKit to ask (or it refused).
     Unchanged(i32),
+    /// Windows: the thread runs at this priority level now
+    /// (`THREAD_PRIORITY_*`).
+    Level(i32),
+    /// Windows: the thread was already at this level or above.
+    LevelAlready(i32),
+    /// Windows: the thread's priority could not be changed (this error).
+    LevelRefused(u32),
     /// Not on this platform.
     Unsupported,
+}
+
+/// A Windows thread priority level, as its `THREAD_PRIORITY_*` name.
+fn level_name(level: i32) -> &'static str {
+    match level {
+        15 => "time critical",
+        2 => "highest",
+        1 => "above normal",
+        0 => "normal",
+        -1 => "below normal",
+        -2 => "lowest",
+        -15 => "idle",
+        _ => "other",
+    }
 }
 
 /// The calling thread's kernel id, to raise it from another thread.
@@ -76,6 +102,12 @@ pub fn raise(name: &str, tid: u32, role: Role) -> Raised {
         Raised::Unchanged(nice) => info!(
             "{name}: priority left at nice {nice} (wanted {}): not permitted (RLIMIT_NICE) and RealtimeKit unavailable",
             role.nice()
+        ),
+        Raised::Level(level) => info!("{name}: priority raised to {}", level_name(level)),
+        Raised::LevelAlready(level) => info!("{name}: priority {} already", level_name(level)),
+        Raised::LevelRefused(error) => info!(
+            "{name}: priority left as it was: {}",
+            std::io::Error::from_raw_os_error(error as i32)
         ),
         Raised::Unsupported => {}
     }
@@ -189,7 +221,79 @@ mod sys {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(windows)]
+mod sys {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThreadId, GetThreadPriority, OpenThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL, THREAD_QUERY_LIMITED_INFORMATION,
+        THREAD_SET_LIMITED_INFORMATION,
+    };
+
+    use super::Raised;
+
+    /// `GetThreadPriority`'s failure value.
+    const THREAD_PRIORITY_ERROR_RETURN: i32 = 0x7fff_ffff;
+
+    pub(super) fn current_thread_id() -> Option<u32> {
+        // SAFETY: no preconditions.
+        Some(unsafe { GetCurrentThreadId() })
+    }
+
+    /// The level for a nice value: the hot roles (nice -10 and below) to
+    /// `HIGHEST`, the rest of the raised ones to `ABOVE_NORMAL`.
+    pub(super) fn level(nice: i32) -> i32 {
+        match nice {
+            ..=-10 => THREAD_PRIORITY_HIGHEST,
+            -9..=-1 => THREAD_PRIORITY_ABOVE_NORMAL,
+            _ => THREAD_PRIORITY_NORMAL,
+        }
+    }
+
+    pub(super) fn raise(tid: u32, wanted: i32) -> Raised {
+        let wanted = level(wanted);
+        // SAFETY: opens a thread of this process by id; closed below.
+        let thread = unsafe {
+            OpenThread(
+                THREAD_SET_LIMITED_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION,
+                0,
+                tid,
+            )
+        };
+        if thread.is_null() {
+            // SAFETY: reads the calling thread's last error.
+            return Raised::LevelRefused(unsafe { GetLastError() });
+        }
+        // SAFETY: the handle is open with the rights these calls need.
+        let raised = unsafe {
+            match GetThreadPriority(thread) {
+                current if current != THREAD_PRIORITY_ERROR_RETURN && current >= wanted => {
+                    Raised::LevelAlready(current)
+                }
+                _ if SetThreadPriority(thread, wanted) != 0 => Raised::Level(wanted),
+                _ => Raised::LevelRefused(GetLastError()),
+            }
+        };
+        // SAFETY: closes the handle opened above.
+        unsafe { CloseHandle(thread) };
+        raised
+    }
+
+    #[cfg(test)]
+    pub(super) fn level_of(tid: u32) -> Option<i32> {
+        // SAFETY: as in `raise`.
+        let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid) };
+        if thread.is_null() {
+            return None;
+        }
+        // SAFETY: the handle is open for queries, then closed.
+        let level = unsafe { GetThreadPriority(thread) };
+        unsafe { CloseHandle(thread) };
+        (level != THREAD_PRIORITY_ERROR_RETURN).then_some(level)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 mod sys {
     use super::Raised;
 
@@ -199,6 +303,38 @@ mod sys {
 
     pub(super) fn raise(_tid: u32, _wanted: i32) -> Raised {
         Raised::Unsupported
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn roles_raise_to_their_level_and_never_lower_a_thread() {
+        let (first, again, lower, level) = std::thread::spawn(|| {
+            let tid = current_thread_id().unwrap();
+            let first = raise("test", tid, Role::Audio);
+            let again = raise("test", tid, Role::Video);
+            let lower = raise("test", tid, Role::Interactive);
+            (first, again, lower, sys::level_of(tid))
+        })
+        .join()
+        .unwrap();
+        assert_eq!(first, Raised::Level(2), "audio runs at HIGHEST");
+        assert_eq!(again, Raised::LevelAlready(2));
+        assert_eq!(lower, Raised::LevelAlready(2), "a lesser role leaves it there");
+        assert_eq!(level, Some(2));
+        assert_eq!(sys::level(Role::Interactive.nice()), 1);
+        assert_eq!(sys::level(0), 0);
+    }
+
+    #[test]
+    fn a_thread_of_another_process_cannot_be_opened() {
+        assert!(matches!(
+            raise("test", u32::MAX - 3, Role::Video),
+            Raised::LevelRefused(_)
+        ));
     }
 }
 

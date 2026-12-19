@@ -124,12 +124,11 @@ impl MockHost {
                     match method.as_str() {
                         "DESCRIBE" => {
                             let supported = if protected_media { 7 } else { 1 };
-                            let mut body = format!(
-                                "a=x-ss-general.featureFlags:3\na=x-ss-general.encryptionSupported:{supported}\na=x-ss-general.encryptionRequested:1\na=fmtp:97 surround-params=21101\n"
+                            // HEVC and AV1 on offer, as Hermes announces them; the
+                            // client's own order picks among them.
+                            let body = format!(
+                                "a=x-ss-general.featureFlags:3\na=x-ss-general.encryptionSupported:{supported}\na=x-ss-general.encryptionRequested:1\na=fmtp:97 surround-params=21101\na=fmtp:96 sprop-parameter-sets=AAAAAU\na=rtpmap:98 AV1/90000\n"
                             ).into_bytes();
-                            if hdr.is_some() {
-                                body.extend_from_slice(b"a=fmtp:96 sprop-parameter-sets=AAAAAU\n");
-                            }
                             resp = resp.with_body("application/sdp", body);
                         }
                         "SETUP" => {

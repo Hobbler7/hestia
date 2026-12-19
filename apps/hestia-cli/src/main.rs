@@ -174,6 +174,8 @@ enum CheckBackend {
     Software,
     Vaapi,
     VulkanVideo,
+    /// Windows: FFmpeg's D3D11VA hwaccels.
+    D3d11va,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -230,6 +232,7 @@ fn run(cli: Cli) -> Result<()> {
             CheckBackend::Software => benchmark::CheckBackend::Software,
             CheckBackend::Vaapi => benchmark::CheckBackend::Vaapi { readback },
             CheckBackend::VulkanVideo => benchmark::CheckBackend::VulkanVideo,
+            CheckBackend::D3d11va => benchmark::CheckBackend::D3d11va,
         };
         let codec = match codec {
             CheckCodec::H264 => VideoCodec::H264,

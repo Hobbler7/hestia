@@ -1,4 +1,4 @@
-//! Data shared by the offline Android and Linux controller testers.
+//! Data shared by the offline Android, Linux and Windows controller testers.
 use std::collections::VecDeque;
 
 use hestia_core::settings::ControllerDeadzones;

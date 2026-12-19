@@ -1561,6 +1561,10 @@ export component SettingsPage inherits Page {
     in-out property <bool> vulkan-decode;
     in property <bool> android;
     in property <bool> software-video-only;
+    // Decoders that keep every picture on the GPU, for Strict GPU-only and
+    // Vulkan Video decoding (not on Windows, whose decoder copies them).
+    in property <bool> gpu-only-decoders: true;
+    in property <string> tearing-hint;
     in property <length> keyboard-overlap;
     in property <bool> physical-keyboard;
     in property <string> host-name;
@@ -1784,11 +1788,16 @@ export component SettingsPage inherits Page {
         // 28 closes the Decoding group, after 8 when that row is shown and
         // after 34 on the desktop.
         if (from == 34) { return dir > 0 ? 28 : root.valid(8) ? 8 : 7; }
-        if (from == 28) { return dir > 0 ? root.strict-gpu-row : !root.android ? 34 : root.valid(8) ? 8 : 7; }
+        if (from == 28) {
+            if (dir > 0) { return root.gpu-only-decoders ? root.strict-gpu-row : 9; }
+            return !root.android ? 34 : root.valid(8) ? 8 : 7;
+        }
         if (from == root.strict-gpu-row) { return dir > 0 ? (root.android ? 9 : root.vulkan-decode-row) : 28; }
         if (from == root.vulkan-decode-row) { return dir > 0 ? 9 : root.strict-gpu-row; }
         if (dir > 0 && (from == 8 || (from == 7 && !root.valid(8)))) { return !root.android ? 34 : 28; }
-        if (from == 9 && dir < 0) { return root.android ? root.strict-gpu-row : root.vulkan-decode-row; }
+        if (from == 9 && dir < 0) {
+            return !root.gpu-only-decoders ? 28 : root.android ? root.strict-gpu-row : root.vulkan-decode-row;
+        }
         if (root.mediacodec && ((from == 7 && dir > 0) || (from == 8 && dir < 0))) { return 19; }
         if (from == root.statistics-row) { return dir > 0 ? root.stats-layout-row : 20; }
         if (from == root.stats-layout-row) { return dir > 0 ? root.stats-position-row : root.statistics-row; }
@@ -2319,7 +2328,7 @@ export component SettingsPage inherits Page {
                         }
                         if !root.android && !root.software-video-only: SwitchRow {
                             label: "Allow tearing";
-                            hint: "In full screen, each picture shows as soon as it is drawn instead of at the next refresh: up to a refresh sooner, with tearing. Where the compositor allows it (KDE Plasma: Display settings)";
+                            hint: root.tearing-hint;
                             checked <=> root.allow-tearing;
                             want-focus: root.at(34);
                             nav(k) => { return root.move(34, k); }
@@ -2333,7 +2342,7 @@ export component SettingsPage inherits Page {
                             nav(k) => { return root.move(28, k); }
                             entered => { root.nav = 28; }
                         }
-                        if !root.software-video-only: SwitchRow {
+                        if !root.software-video-only && root.gpu-only-decoders: SwitchRow {
                             label: "Strict GPU-only (beta)";
                             hint: "Only stream when the picture stays on the GPU from host capture to this screen. Needs hardware decoding, GPU video and a Hermes host that confirms it. Otherwise the stream is refused or ended with the reason";
                             checked <=> root.strict-gpu-only;
@@ -2341,7 +2350,7 @@ export component SettingsPage inherits Page {
                             nav(k) => { return root.move(root.strict-gpu-row, k); }
                             entered => { root.nav = root.strict-gpu-row; }
                         }
-                        if !root.android && !root.software-video-only: SwitchRow {
+                        if !root.android && !root.software-video-only && root.gpu-only-decoders: SwitchRow {
                             label: "Vulkan Video decoding (beta)";
                             hint: "Decode with Vulkan on this window's GPU, keeping every picture on the GPU, NVIDIA included. Falls back to the usual decoder, with a notice, when Vulkan Video is unavailable";
                             checked <=> root.vulkan-decode;

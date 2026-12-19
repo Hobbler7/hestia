@@ -403,13 +403,19 @@ mod mode_tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_offers_only_software_codecs_and_falls_back_for_saved_profiles() {
-        assert_eq!(
-            client_codecs().collect::<Vec<_>>(),
-            [CodecPreference::Auto, CodecPreference::H264]
-        );
-        assert_eq!(client_codec(CodecPreference::Hevc), CodecPreference::Auto);
-        assert_eq!(client_codec(CodecPreference::H264), CodecPreference::H264);
+    fn windows_offers_hardware_codecs_with_d3d11va_and_falls_back_for_saved_profiles() {
+        use CodecPreference::*;
+        let codecs = client_codecs().collect::<Vec<_>>();
+        if hestia_media::video_decoder::SOFTWARE_VIDEO_ONLY {
+            // Built without D3D11VA: OpenH264 only.
+            assert_eq!(codecs, [Auto, H264]);
+            assert_eq!(client_codec(Hevc), Auto);
+        } else {
+            assert_eq!(codecs, [Auto, H264, Hevc, Av1]);
+            assert_eq!(client_codec(Hevc), Hevc);
+        }
+        assert_eq!(client_codec(PyroWave), Auto, "no PyroWave runtime on Windows");
+        assert_eq!(client_codec(H264), H264);
     }
 
     #[test]

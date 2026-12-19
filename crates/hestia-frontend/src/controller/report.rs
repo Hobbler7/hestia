@@ -295,7 +295,7 @@ impl Controller {
 
     /// The offline tester exports its own snapshot without replacing the
     /// most recent stream report.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     pub fn export_controller_report(&self, text: &str) -> String {
         let subject = "Hestia controller tester";
         #[cfg(target_os = "android")]
@@ -306,7 +306,7 @@ impl Controller {
                 Err(e) => format!("Could not share: {e}"),
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let Some(core) = self.core() else {
                 return "App data directory unavailable".into();

@@ -335,6 +335,9 @@ export component AppWindow inherits Window {
     callback apps-profile-chosen(int);
     in property <bool> is-android: false;
     in property <bool> software-video-only;
+    // See SettingsPage. Windows sets both.
+    in property <bool> gpu-only-decoders: true;
+    in property <string> tearing-hint: "In full screen, each picture shows as soon as it is drawn instead of at the next refresh: up to a refresh sooner, with tearing. Where the compositor allows it (KDE Plasma: Display settings)";
     // Android reports touchscreen support. Desktop input enables this on first touch.
     in property <bool> has-touch-input;
     in-out property <int> cfg-orientation: 0;
@@ -367,6 +370,8 @@ export component AppWindow inherits Window {
     callback debug-copy-info();
     // The offline tester opens from Home or Settings → Controllers.
     in property <bool> desktop-gamepads;
+    // The controller tester's label for the desktop reader's raw input.
+    in property <string> controller-key-label: "Last evdev key";
     in-out property <int> cfg-gamepad-source: 0;
     in property <int> gamepad-source-override: -1;
     private property <bool> tester-available: root.is-android || root.desktop-gamepads;
@@ -950,6 +955,8 @@ export component AppWindow inherits Window {
             vulkan-decode <=> root.cfg-vulkan-decode;
             android: root.is-android;
             software-video-only: root.software-video-only;
+            gpu-only-decoders: root.gpu-only-decoders;
+            tearing-hint: root.tearing-hint;
             keyboard-overlap: root.keyboard-overlap;
             physical-keyboard: root.cfg-physical-keyboard;
             host-name: root.cfg-host-name;
@@ -1045,6 +1052,7 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
             android: root.is-android;
+            desktop-key-label: root.controller-key-label;
             tuning <=> root.tuning-controller;
             close => { root.go-back(); }
             load-zones(defaults) => { return root.controller-deadzones(defaults); }

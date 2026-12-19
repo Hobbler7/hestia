@@ -320,6 +320,58 @@ fn host_settings_can_leave_the_profile_section_and_jump_between_groups() {
     assert_eq!(ui.get_cfg_resolution(), 2);
 }
 
+/// Windows' decoder copies its pictures out: no Strict GPU-only or Vulkan
+/// Video rows, and a remote or controller walks Decoding straight on to
+/// Picture.
+#[test]
+fn windows_decoding_settings_skip_the_gpu_only_rows() {
+    use i_slint_backend_testing::ElementHandle;
+
+    let ui = tv_window();
+    ui.set_is_android(false);
+    ui.set_software_video_only(false);
+    ui.set_gpu_only_decoders(false);
+    ui.set_tearing_hint("Windows tearing hint".into());
+    ui.set_screen(3);
+    settle();
+    for label in ["Strict GPU-only (beta)", "Vulkan Video decoding (beta)"] {
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, label).next().is_none(),
+            "{label}"
+        );
+    }
+    for label in ["Hardware decoding", "GPU colour conversion", "Allow tearing", "HDR"] {
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, label).next().is_some(),
+            "{label}"
+        );
+    }
+    // Theme, then Loading screen -> Stream quality -> Decoding.
+    press(&ui, Key::DownArrow);
+    for _ in 0..3 {
+        press(&ui, Key::PageDown);
+    }
+    press(&ui, Key::Return);
+    assert!(!ui.get_cfg_hardware_decoding(), "Decoding starts at Hardware decoding");
+    // GPU colour conversion, Allow tearing, Keep video moving, then Picture.
+    press(&ui, Key::DownArrow);
+    press(&ui, Key::DownArrow);
+    press(&ui, Key::Return);
+    assert!(ui.get_cfg_allow_tearing());
+    press(&ui, Key::DownArrow);
+    press(&ui, Key::DownArrow);
+    press(&ui, Key::RightArrow);
+    assert_eq!(
+        ui.get_cfg_video_scale(),
+        1,
+        "the row after Keep video moving is Picture"
+    );
+    // And back up into the group.
+    press(&ui, Key::UpArrow);
+    press(&ui, Key::Return);
+    assert!(ui.get_cfg_show_video_through_loss());
+}
+
 #[test]
 fn host_profile_list_does_not_pull_focus_back_from_theme() {
     let ui = tv_window();

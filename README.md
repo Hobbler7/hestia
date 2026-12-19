@@ -129,12 +129,20 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   - *Linux on ARM boards* (no VA-API): GStreamer's V4L2 and Rockchip MPP
     H.264 decoders when the system has them, else OpenH264 (with NEON, like
     the colour conversion).
+  - *Windows*: D3D11VA (H.264, HEVC, AV1) on any NVIDIA, AMD or Intel GPU,
+    through Hestia's own static FFmpeg (no codec from the Microsoft Store
+    needed). Pictures are copied from the GPU as NV12 and converted to RGB
+    by OpenGL while drawing; OpenH264 decodes H.264 without a hardware
+    decoder (or with Settings → Hardware decoding off), and takes over a
+    failing hardware H.264 stream at the next keyframe, as on Linux.
   - Decoding runs on its own thread and never drops a compressed frame for
     being late (dropping one would cost a keyframe): bursts decode through
     and only the newest picture is shown. Keyframe requests back off when
     they don't fix a failing decoder.
 - **Audio**: stereo, 5.1 and 7.1 Opus. On Linux, surround uses the speaker
-  layout reported by the default ALSA device. If stereo playback fails
+  layout reported by the default ALSA device. On Windows it plays by speaker
+  position when the output is set to 5.1 or 7.1 in Windows' sound settings,
+  and is mixed down to stereo otherwise. If stereo playback fails
   during a stream, Hestia retries with the default buffer size and then
   tries direct ALSA playback on Linux. On Android, AAudio uses
   positional surround on Android 12L (API 32) and newer. Playback falls
@@ -166,9 +174,12 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   the controller's motor or the phone's. On desktop Linux, controllers are
   read straight from evdev (no SDL or libudev), with force feedback and hot
   plugging. Virtual keyboards that announce gamepad buttons (uinput tools)
-  don't take a slot. Outside a stream on Linux and Android, use the D-pad
-  to navigate menus, A to confirm and B to go back.
-  Linux also supports the left stick. Hold a direction to repeat, press
+  don't take a slot. On Windows, Xbox-compatible controllers are read through
+  XInput and the DualShock 4 and DualSense straight from their HID reports
+  (USB and Bluetooth), with rumble and hot plugging. Outside a stream on
+  Linux, Windows and Android, use the D-pad to navigate menus, A to confirm
+  and B to go back.
+  Linux and Windows also support the left stick. Hold a direction to repeat, press
   LB/RB to page through hosts or apps and jump between settings groups,
   or press X on a host to open its options.
 - **Navigation sounds** play when you move, confirm or go back with a
@@ -246,7 +257,7 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 
 ### Controller tester
 
-- On Linux, Android and Android TV, select **Controller tester** on the home
+- On Linux, Windows, Android and Android TV, select **Controller tester** on the home
   screen (the gamepad icon on small screens) or go to **Settings → Controllers
   → Controller tester**. You can test a gamepad offline before adding a host.
   The 2D preview follows the active controller and shows the GameStream
@@ -296,8 +307,10 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 
 - **Desktop Linux on Wayland** and **Android** 8+ (NativeActivity,
   universal APK).
-- **Windows x64** (experimental) has a desktop GUI and CLI with software
-  H.264 decoding, stereo audio, keyboard and mouse input.
+- **Windows x64** (experimental) has a desktop GUI and CLI with hardware
+  H.264, HEVC and AV1 decoding (D3D11VA), stereo, 5.1 and 7.1 audio, game
+  controllers (XInput, DualShock 4, DualSense) with the controller tester,
+  keyboard and mouse input.
 - **Android TV**: launcher banner and entry, nothing touch-only, and the
   whole app works with a remote. The arrows move an ember focus glow over
   every control, left/right change a settings row's value, and the focused
@@ -414,6 +427,14 @@ Install Rust with the `x86_64-pc-windows-msvc` toolchain, Visual Studio
 Build Tools with **Desktop development with C++** and the Windows SDK,
 and CMake. Put `nasm` on `PATH` for faster OpenH264 decoding.
 
+Hardware decoding (the default `d3d11va` feature) links a small static
+FFmpeg that `scripts/build-ffmpeg-windows.sh` builds with MSVC: the build
+runs it from bash (Git Bash or MSYS2) with GNU make on `PATH`, in an
+environment where MSVC is set up (a Developer PowerShell). Set
+`HESTIA_FFMPEG_DIR` to a prefix that script already filled to skip it, or
+build with `--no-default-features --features openh264` for software H.264
+only.
+
 Run these commands in PowerShell from the repository root. The CMake
 setting lets CMake 4 build the bundled Opus sources.
 
@@ -421,15 +442,15 @@ setting lets CMake 4 build the bundled Opus sources.
 $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
 cargo build --release -p hestia-app -p hestia-cli
 .\target\release\hestia.exe check-decode --backend software --codec h264 --height 720 --fps 30
+.\target\release\hestia.exe check-decode --backend d3d11va --codec hevc --height 1080 --fps 60
 .\target\release\hestia-app.exe
 ```
 
 The Windows CI job also uploads both executables as the
-`hestia-rs-windows-x86_64` artifact. The CLI decode check uses a bundled clip
-and works without a host. For a first stream, choose **Auto** or **H.264**
-and stereo audio. Hardware decoding, HDR and physical gamepads are not yet
-supported on Windows. If the OpenGL driver cannot open the window, set
-`$env:SLINT_BACKEND = "winit-software"` before launching the GUI.
+`hestia-rs-windows-x86_64` artifact. The CLI decode checks use bundled clips
+and work without a host. HDR presentation is not supported (as on Linux).
+If the OpenGL driver cannot open the window, the GUI restarts itself once
+with Slint's software renderer (setting `SLINT_BACKEND` picks one yourself).
 
 ### Android
 

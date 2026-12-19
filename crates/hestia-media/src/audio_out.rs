@@ -1,4 +1,6 @@
-//! Desktop PCM playback, with position-aware surround on Linux.
+//! Desktop PCM playback, with position-aware surround on Linux (ALSA) and
+//! Windows (WASAPI through cpal, whose 5.1 and 7.1 channel orders are
+//! GameStream's own).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -83,7 +85,7 @@ fn raise_callback_once() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Output {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     Surround,
     CpalFixed,
     CpalDefault,
@@ -96,7 +98,7 @@ impl Output {
     // If CPAL's default also fails, use ALSA's PCM recovery path on Linux.
     fn fallback(self) -> Self {
         match self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Self::Surround => Self::CpalFixed,
             #[cfg(target_os = "linux")]
             Self::CpalDefault => Self::AlsaStereo,
@@ -112,7 +114,24 @@ impl Output {
             started();
             return output.play(reader, stop).map_err(|e| e.to_string());
         }
-        play_cpal(reader, stop, self == Self::CpalFixed, started)
+        // WASAPI shares the device at the speaker layout set in Windows'
+        // sound settings: a 5.1 or 7.1 layout takes the channels in place.
+        #[cfg(windows)]
+        if self == Self::Surround {
+            return play_cpal(reader, stop, true, surround_layouts(reader.channels()), started);
+        }
+        play_cpal(reader, stop, self == Self::CpalFixed, &[], started)
+    }
+}
+
+/// Device channel counts that keep a `channels`-channel stream's speaker
+/// positions, best first (7.1 folds its side pair into 5.1's surrounds).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn surround_layouts(channels: usize) -> &'static [u16] {
+    match channels {
+        8 => &[8, 6],
+        6 => &[6],
+        _ => &[],
     }
 }
 
@@ -121,7 +140,7 @@ const MAX_RETRY: Duration = Duration::from_secs(5);
 
 fn run_output(reader: PcmReader, stop: Arc<AtomicBool>, ready: mpsc::Sender<Result<(), String>>) {
     let mut output = Output::CpalFixed;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if reader.channels() > 2 {
         output = Output::Surround;
     }
@@ -179,13 +198,22 @@ fn error_callback(error: Arc<OnceLock<cpal::StreamError>>) -> impl FnMut(cpal::S
     }
 }
 
-fn play_cpal(reader: &PcmReader, stop: &AtomicBool, fixed: bool, started: impl FnOnce()) -> Result<(), String> {
+/// Plays through cpal's default device. `surround`: device channel counts
+/// to take the stream's speakers in place (GameStream order), best first;
+/// empty for stereo, which keeps the first two device channels.
+fn play_cpal(
+    reader: &PcmReader,
+    stop: &AtomicBool,
+    fixed: bool,
+    surround: &[u16],
+    started: impl FnOnce(),
+) -> Result<(), String> {
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
         return Err("no audio output device".into());
     };
     let wanted = cpal::SampleRate(SAMPLE_RATE);
-    let config = device
+    let configs = device
         .supported_output_configs()
         .map_err(|e| format!("cannot query output formats: {e}"))?
         .filter(|c| {
@@ -193,11 +221,32 @@ fn play_cpal(reader: &PcmReader, stop: &AtomicBool, fixed: bool, started: impl F
                 && c.max_sample_rate() >= wanted
                 && matches!(c.sample_format(), cpal::SampleFormat::F32 | cpal::SampleFormat::I16)
         })
-        .min_by_key(|c| (c.channels().abs_diff(2), c.sample_format() != cpal::SampleFormat::F32))
-        .map(|c| c.with_sample_rate(wanted));
+        .collect::<Vec<_>>();
+    let float_first = |c: &&cpal::SupportedStreamConfigRange| c.sample_format() != cpal::SampleFormat::F32;
+    let chosen = if surround.is_empty() {
+        configs
+            .iter()
+            .min_by_key(|c| (c.channels().abs_diff(2), float_first(c)))
+    } else {
+        surround.iter().find_map(|&channels| {
+            configs
+                .iter()
+                .filter(|c| c.channels() == channels)
+                .min_by_key(float_first)
+        })
+    };
+    let config = chosen.map(|c| c.with_sample_rate(wanted));
     let Some(config) = config else {
+        if !surround.is_empty() {
+            let offered: Vec<u16> = configs.iter().map(|c| c.channels()).collect();
+            return Err(format!(
+                "the audio device has no {surround:?}-channel output at 48 kHz (it offers {offered:?}; \
+                 set the speakers to 5.1 or 7.1 in Windows' sound settings for surround)"
+            ));
+        }
         return Err("the audio device does not support 48 kHz output".into());
     };
+    let positional = !surround.is_empty();
     let format = config.sample_format();
     let buffer = if fixed {
         device_buffer(config.buffer_size())
@@ -216,7 +265,12 @@ fn play_cpal(reader: &PcmReader, stop: &AtomicBool, fixed: bool, started: impl F
             move |out: &mut [i16], _: &cpal::OutputCallbackInfo| {
                 raise_callback_once();
                 playback.stats().note_callback((out.len() / channels.max(1)) as u64);
-                playback.read_stereo(out, channels, |s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16, 0)
+                let convert = |s: f32| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                if positional {
+                    playback.read(out, channels, convert, 0)
+                } else {
+                    playback.read_stereo(out, channels, convert, 0)
+                }
             },
             on_error,
             None,
@@ -226,7 +280,11 @@ fn play_cpal(reader: &PcmReader, stop: &AtomicBool, fixed: bool, started: impl F
             move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 raise_callback_once();
                 playback.stats().note_callback((out.len() / channels.max(1)) as u64);
-                playback.read_stereo(out, channels, |s| s, 0.0)
+                if positional {
+                    playback.read(out, channels, |s| s, 0.0)
+                } else {
+                    playback.read_stereo(out, channels, |s| s, 0.0)
+                }
             },
             on_error,
             None,
@@ -235,9 +293,10 @@ fn play_cpal(reader: &PcmReader, stop: &AtomicBool, fixed: bool, started: impl F
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     info!(
-        "audio output: cpal {} (host {} ch, device {channels} ch, {format:?}, buffer {:?})",
+        "audio output: cpal {} (host {} ch, device {channels} ch{}, {format:?}, buffer {:?})",
         device.name().unwrap_or_else(|_| "default".into()),
         reader.channels(),
+        if positional { " by speaker position" } else { "" },
         stream_config.buffer_size
     );
     started();
@@ -282,6 +341,85 @@ mod tests {
         assert_eq!(CpalFixed.fallback(), CpalDefault);
         assert_eq!(CpalDefault.fallback(), AlsaStereo);
         assert_eq!(AlsaStereo.fallback(), CpalDefault);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_tries_surround_then_falls_back_to_stereo() {
+        use Output::*;
+        assert_eq!(Surround.fallback(), CpalFixed);
+        assert_eq!(CpalFixed.fallback(), CpalDefault);
+        assert_eq!(CpalDefault.fallback(), CpalDefault);
+        assert_eq!(surround_layouts(8), [8, 6]);
+        assert_eq!(surround_layouts(6), [6]);
+        assert!(surround_layouts(2).is_empty());
+    }
+
+    /// A synthetic 5.1 stream on this machine's default output: plays
+    /// silence through the playback buffer, by speaker position where the
+    /// device takes six channels (Windows' speaker setup at 5.1), or folded
+    /// to stereo otherwise. Either way the output must run without errors.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "plays half a second of silence on the default audio device"]
+    fn synthetic_surround_stream_plays_on_the_default_device() {
+        use hestia_stream::{AudioFormat, AudioSink};
+
+        use crate::audio_playback::{AudioDecoder, DecodedAudio, PlaybackSink};
+
+        struct Silence(Vec<f32>);
+        impl AudioDecoder for Silence {
+            fn configure(&mut self, format: &AudioFormat) -> Result<(), String> {
+                self.0 = vec![0.0; 240 * usize::from(format.channels)];
+                Ok(())
+            }
+            fn decode(&mut self, _: &[u8]) -> Result<DecodedAudio<'_>, String> {
+                Ok(DecodedAudio {
+                    samples: &self.0,
+                    channels: self.0.len() / 240,
+                    gap_frames: 0,
+                })
+            }
+            fn cleanup(&mut self) {}
+        }
+
+        let device = cpal::default_host().default_output_device().expect("an audio device");
+        let surround = device
+            .supported_output_configs()
+            .unwrap()
+            .any(|c| c.channels() == 6 && c.min_sample_rate().0 <= SAMPLE_RATE && c.max_sample_rate().0 >= SAMPLE_RATE);
+        eprintln!(
+            "{}: {}",
+            device.name().unwrap_or_default(),
+            if surround {
+                "6 channels, 5.1 by speaker position"
+            } else {
+                "no 6-channel mode, 5.1 folded to stereo"
+            }
+        );
+        let mut sink = PlaybackSink::new(Silence(Vec::new()), CpalOutput::default());
+        let stats = sink.stats();
+        sink.setup(&AudioFormat {
+            sample_rate: SAMPLE_RATE,
+            channels: 6,
+            streams: 4,
+            coupled_streams: 2,
+            samples_per_frame: 240,
+            mapping: [0, 1, 2, 3, 4, 5, 6, 7],
+        })
+        .expect("5.1 playback starts (surround or stereo)");
+        // 5 ms packets, as the host sends them, for half a second.
+        for _ in 0..100 {
+            sink.submit(&[1]);
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(sink);
+        assert_eq!(stats.output_errors.load(Ordering::Relaxed), 0);
+        assert!(stats.decoded.load(Ordering::Relaxed) >= 100);
+        assert!(
+            stats.max_callback_frames.load(Ordering::Relaxed) > 0,
+            "the device pulled audio"
+        );
     }
 
     #[test]

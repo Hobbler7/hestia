@@ -19,7 +19,11 @@ audio = ["dep:opus", "dep:cpal", "dep:alsa"]
 vaapi = ["dep:cros-codecs"]
 # Beta: Vulkan Video decoding (H.264, HEVC, AV1) through a static FFmpeg
 # that the build makes itself (scripts/build-ffmpeg.sh). Linux only.
-vulkan-video = ["dep:hestia-ffmpeg-sys"]
+vulkan-video = ["dep:hestia-ffmpeg-sys", "hestia-ffmpeg-sys/vulkan"]
+# Hardware H.264/HEVC/AV1 decoding through D3D11VA (Windows only): a static
+# FFmpeg that the build makes with MSVC (scripts/build-ffmpeg-windows.sh).
+# Builds nothing elsewhere.
+d3d11va = ["dep:hestia-ffmpeg-sys", "hestia-ffmpeg-sys/d3d11va"]
 
 [dependencies]
 hestia-stream.workspace = true
@@ -33,6 +37,13 @@ cpal = { workspace = true, optional = true }
 alsa = { version = "0.10", optional = true }
 cros-codecs = { workspace = true, optional = true }
 hestia-ffmpeg-sys = { path = "../hestia-ffmpeg-sys", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+hestia-ffmpeg-sys = { path = "../hestia-ffmpeg-sys", optional = true }
+
+[dev-dependencies]
+# tests/synthetic_stream.rs streams the reference clips through the fake host.
+hestia-stream = { workspace = true, features = ["mock-host"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # To build cros-codecs' errors in tests (it already depends on anyhow).

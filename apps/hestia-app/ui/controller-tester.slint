@@ -522,6 +522,8 @@ component LiveView inherits Rectangle {
     in-out property <int> selected;
     callback nav(string) -> bool;
     in property <bool> android;
+    // What the desktop reader calls a raw input (evdev on Linux).
+    in property <string> desktop-key-label: "Last evdev key";
     in property <ControllerPreview> pad;
     private property <bool> stacked: self.width < 620px;
     private property <bool> connected: pad.device != "";
@@ -683,7 +685,7 @@ component LiveView inherits Rectangle {
             }
             if !root.tuning && root.connected && panel.expanded: Rectangle { height: 1px; background: Theme.border; }
             if !root.tuning && root.connected: Readout {
-                label: root.android ? "Last Android key" : "Last evdev key";
+                label: root.android ? "Last Android key" : root.desktop-key-label;
                 value: root.pad.last-key == "" ? "Press a button" : root.pad.last-key;
             }
         }
@@ -692,6 +694,7 @@ component LiveView inherits Rectangle {
 
 export component ControllerTester inherits Rectangle {
     in property <bool> android;
+    in property <string> desktop-key-label: "Last evdev key";
     callback close;
     in-out property <bool> tuning;
     private property <ControllerDeadzones> zones;
@@ -848,6 +851,7 @@ export component ControllerTester inherits Rectangle {
                 selected <=> root.selected;
                 nav(k) => { return root.navigate(k); }
                 android: root.android;
+                desktop-key-label: root.desktop-key-label;
                 width: scroll.width;
                 height: scroll.content-height;
                 pad: root.pad;

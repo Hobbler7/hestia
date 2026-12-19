@@ -8,7 +8,11 @@ use crate::native_picture::GpuOutput;
 use crate::{Colorimetry, FrameDecoder, VideoFormat};
 
 /// Platforms without a hardware probe can only offer OpenH264.
-pub const SOFTWARE_VIDEO_ONLY: bool = !cfg!(any(target_os = "linux", target_os = "android"));
+pub const SOFTWARE_VIDEO_ONLY: bool = !cfg!(any(
+    target_os = "linux",
+    target_os = "android",
+    all(windows, feature = "d3d11va")
+));
 
 /// Whether this build can open the PyroWave runtime. Device and driver support
 /// are checked when the user explicitly selects the codec.
@@ -78,7 +82,7 @@ pub fn select_decoder_for_renderer(
         return Ok((decoder, formats));
     }
     if hardware && let Some(decoder) = probe_hardware(colorimetry) {
-        #[cfg(all(target_os = "linux", feature = "openh264"))]
+        #[cfg(all(any(target_os = "linux", all(windows, feature = "d3d11va")), feature = "openh264"))]
         let decoder = crate::linux_decoder::with_fallback(decoder, colorimetry, software_output);
         return Ok(decoder);
     }
@@ -102,12 +106,32 @@ pub fn decoder_with(colorimetry: Colorimetry, hardware: bool) -> Result<DecoderC
         {
             probe_linux_hardware(colorimetry, None)
         }
-        #[cfg(not(any(target_os = "android", target_os = "linux")))]
+        #[cfg(windows)]
+        {
+            probe_windows_hardware(colorimetry, None)
+        }
+        #[cfg(not(any(target_os = "android", target_os = "linux", windows)))]
         {
             let _ = colorimetry;
             None
         }
     })
+}
+
+/// Windows' hardware decoder: FFmpeg's D3D11VA hwaccels (H.264, HEVC and
+/// AV1 on the GPU), with pictures read back for the window's renderer
+/// (`output`) or as RGBA.
+#[cfg(windows)]
+pub fn probe_windows_hardware(colorimetry: Colorimetry, output: Option<Arc<GpuOutput>>) -> Option<DecoderChoice> {
+    #[cfg(feature = "d3d11va")]
+    {
+        crate::d3d11va::probe(colorimetry, output)
+    }
+    #[cfg(not(feature = "d3d11va"))]
+    {
+        let _ = (colorimetry, output);
+        None
+    }
 }
 
 /// Linux hardware decoders, best first: VA-API, then on ARM boards (which
@@ -232,7 +256,7 @@ mod tests {
         };
         let (_, advertised) = select_decoder(Colorimetry::default(), true, |_| Some((decoder, vec![format]))).unwrap();
         assert_eq!(advertised[0], format);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", all(windows, feature = "d3d11va")))]
         assert_eq!(&advertised[1..], crate::software_h264::OpenH264Decoder::formats());
     }
 
