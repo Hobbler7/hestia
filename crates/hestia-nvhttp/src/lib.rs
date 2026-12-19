@@ -12,6 +12,8 @@ pub mod http;
 pub mod launch;
 pub mod pairing;
 pub mod serverinfo;
+mod timing;
+pub use timing::LOG_TARGET as TIMING_LOG_TARGET;
 pub mod tls;
 pub mod url;
 pub mod xml;
