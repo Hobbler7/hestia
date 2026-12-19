@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use hestia_core::nvhttp::{PairingOutcome, PairingPin, codecs};
@@ -18,6 +18,10 @@ struct Cli {
     /// Data directory (identity, hosts, settings). Defaults to the app's.
     #[arg(long, global = true, env = "HESTIA_DATA_DIR")]
     data_dir: Option<PathBuf>,
+
+    /// Print startup and request timings to stderr.
+    #[arg(long, global = true)]
+    timing: bool,
 
     #[command(subcommand)]
     command: Command,
@@ -52,7 +56,12 @@ enum Command {
         passphrase: Option<String>,
     },
     /// List the host's apps.
-    Apps { host: String },
+    Apps {
+        host: String,
+        /// Fetch artwork from the host after listing the apps.
+        #[arg(long)]
+        artwork: bool,
+    },
     /// Launch (or resume) an app by id or name, without streaming it.
     Launch {
         host: String,
@@ -191,10 +200,14 @@ fn default_data_dir() -> PathBuf {
 
 fn main() -> ExitCode {
     // Console logging as before; the capture feeds `hestia stream` reports.
-    let console = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).build();
+    let cli = Cli::parse();
+    let mut console = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"));
+    if cli.timing {
+        console.filter_module(hestia_core::nvhttp::TIMING_LOG_TARGET, log::LevelFilter::Trace);
+    }
+    let console = console.build();
     let level = console.filter();
     let _ = hestia_core::logcapture::install(Box::new(console), level);
-    let cli = Cli::parse();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -205,6 +218,43 @@ fn main() -> ExitCode {
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn log_timing(operation: &str, elapsed: Duration, ok: bool) {
+    log::trace!(
+        target: hestia_core::nvhttp::TIMING_LOG_TARGET,
+        "op={operation} elapsed_ms={:.3} ok={ok}",
+        elapsed.as_secs_f64() * 1000.0,
+    );
+}
+
+fn timed<T, E>(operation: &str, f: impl FnOnce() -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+    let start = Instant::now();
+    let result = f();
+    log_timing(operation, start.elapsed(), result.is_ok());
+    result
+}
+
+fn fetch_artwork(client: &HestiaClient, host: &str, apps: &[hestia_core::nvhttp::AppInfo]) -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let started = Instant::now();
+    let next = AtomicUsize::new(0);
+    let found: usize = std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..apps.len().min(4) {
+            workers.push(scope.spawn(|| {
+                let mut found = 0;
+                while let Some(app) = apps.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    found += usize::from(client.box_art(host, app.id).is_ok());
+                }
+                found
+            }));
+        }
+        workers.into_iter().map(|worker| worker.join().unwrap()).sum()
+    });
+    log_timing("artwork_batch", started.elapsed(), found == apps.len());
+    found
+}
 
 fn run(cli: Cli) -> Result<()> {
     let data_dir = cli.data_dir.unwrap_or_else(default_data_dir);
@@ -272,7 +322,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Status { host } => {
             let id = resolve(&client, &host)?.id;
-            print_snapshot(&client.refresh(&id)?);
+            print_snapshot(&timed("host_check", || client.refresh(&id))?);
         }
         Command::Pair { host, otp, passphrase } => {
             let id = resolve(&client, &host)?.id;
@@ -299,15 +349,20 @@ fn run(cli: Cli) -> Result<()> {
                 PairingOutcome::Failed(why) => return Err(why.into()),
             }
         }
-        Command::Apps { host } => {
+        Command::Apps { host, artwork } => {
             let id = resolve(&client, &host)?.id;
-            for app in client.apps(&id)? {
+            let apps = timed("app_list", || client.apps(&id))?;
+            for app in &apps {
                 println!(
                     "{:>12}  {}{}",
                     app.id,
                     app.title,
                     if app.hdr_supported { "  [HDR]" } else { "" }
                 );
+            }
+            if artwork {
+                let found = fetch_artwork(&client, &id, &apps);
+                println!("Artwork received: {found}/{}", apps.len());
             }
         }
         Command::Launch {
@@ -318,7 +373,7 @@ fn run(cli: Cli) -> Result<()> {
             fps,
         } => {
             let id = resolve(&client, &host)?.id;
-            let apps = client.apps(&id)?;
+            let apps = timed("app_list", || client.apps(&id))?;
             let app = apps
                 .iter()
                 .find(|a| a.id.to_string() == app || a.title.eq_ignore_ascii_case(&app))
@@ -327,7 +382,9 @@ fn run(cli: Cli) -> Result<()> {
             settings.width = width.unwrap_or(settings.width);
             settings.height = height.unwrap_or(settings.height);
             settings.fps = fps.unwrap_or(settings.fps);
-            let session = client.launch_with(&id, app.id, &DeviceInfo::default(), settings)?;
+            let session = timed("launch_or_resume", || {
+                client.launch_with(&id, app.id, &DeviceInfo::default(), settings)
+            })?;
             println!(
                 "{} '{}' on {}",
                 if session.response.resumed {

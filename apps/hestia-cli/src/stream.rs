@@ -91,7 +91,8 @@ fn save_report(client: &HestiaClient, report: &mut StreamReport, outcome: &str) 
 
 pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
     let log_mark = logcapture::mark();
-    let apps = client.apps(host_id)?;
+    let startup = Instant::now();
+    let apps = super::timed("app_list", || client.apps(host_id))?;
     let app = apps
         .iter()
         .find(|a| a.id.to_string() == opts.app || a.title.eq_ignore_ascii_case(&opts.app))
@@ -192,7 +193,9 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
             None,
         )
     };
-    let session = host.connect(config, video_sink, audio_sink, Arc::new(Forward(tx.clone())));
+    let session = super::timed("stream_connect", || {
+        host.connect(config, video_sink, audio_sink, Arc::new(Forward(tx.clone())))
+    });
     let session = match session {
         Ok(session) => session,
         Err(e) => {
@@ -323,6 +326,7 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
             }
             Ok(Msg::Event(StreamEvent::FirstFrame)) => {
                 eprintln!("first video frame received");
+                super::log_timing("first_frame_ready", startup.elapsed(), true);
                 report.first_frame();
             }
             Ok(Msg::Event(StreamEvent::HdrMode(on))) => {

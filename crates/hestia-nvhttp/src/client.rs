@@ -12,6 +12,7 @@ use crate::apps::{AppInfo, parse_app_list};
 use crate::http::{self, Request, Response};
 use crate::launch::{LaunchRequest, LaunchResponse};
 use crate::serverinfo::ServerInfo;
+use crate::timing::Timing;
 use crate::xml::{self, Element};
 use crate::{NvHttpError, Result, tls, url};
 
@@ -128,14 +129,17 @@ impl NvHttpClient {
     }
 
     pub fn http_request(&self, request: &Request<'_>, timeout: Duration) -> Result<Response> {
-        let mut stream = http::connect(&self.host, self.http_port, self.timeout)?;
-        stream.set_read_timeout(Some(timeout))?;
-        stream.set_write_timeout(Some(self.timeout))?;
-        Ok(http::exchange(
-            &mut stream,
-            &http::authority(&self.host, self.http_port),
-            request,
-        )?)
+        let timing = Timing::new(request.target, "http");
+        timing.measure("total", || {
+            let mut stream = timing.measure("resolve_and_tcp_connect", || {
+                http::connect(&self.host, self.http_port, self.timeout)
+            })?;
+            stream.set_read_timeout(Some(timeout))?;
+            stream.set_write_timeout(Some(self.timeout))?;
+            Ok(timing.measure("http_exchange", || {
+                http::exchange(&mut stream, &http::authority(&self.host, self.http_port), request)
+            })?)
+        })
     }
 
     /// HTTPS request to `port` with our client certificate and the pinned host cert.
@@ -151,27 +155,48 @@ impl NvHttpClient {
         request: &Request<'_>,
         timeout: Duration,
     ) -> Result<(Response, Option<std::net::SocketAddr>)> {
+        let timing = Timing::new(request.target, "https");
+        timing.measure("total", || self.https_exchange(port, request, timeout, &timing))
+    }
+
+    fn https_exchange(
+        &self,
+        port: u16,
+        request: &Request<'_>,
+        timeout: Duration,
+        timing: &Timing,
+    ) -> Result<(Response, Option<std::net::SocketAddr>)> {
         let config = self.tls_config()?;
         let bare_host = self.host.trim_start_matches('[').trim_end_matches(']');
         let server_name = ServerName::try_from(bare_host.to_owned())
             .map_err(|_| NvHttpError::InvalidResponse(format!("invalid host name {bare_host}")))?;
         let conn = rustls::ClientConnection::new(config, server_name)?;
-        let tcp = http::connect(&self.host, port, self.timeout)?;
+        let tcp = timing.measure("resolve_and_tcp_connect", || {
+            http::connect(&self.host, port, self.timeout)
+        })?;
         tcp.set_read_timeout(Some(timeout))?;
         tcp.set_write_timeout(Some(self.timeout))?;
         let peer = tcp.peer_addr().ok();
         let mut stream = rustls::StreamOwned::new(conn, tcp);
-        http::exchange(&mut stream, &http::authority(&self.host, port), request)
-            .map(|response| (response, peer))
-            .map_err(|e| {
-                if tls::is_certificate_rejection(&e) {
-                    NvHttpError::CertificateMismatch
-                } else if let Some(tls_err) = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
-                    NvHttpError::TlsHandshake(tls_err.to_string())
-                } else {
-                    NvHttpError::Io(e)
-                }
+        (|| {
+            // Rustls normally completes the handshake before the first write.
+            if timing.enabled() {
+                timing.measure("tls_handshake", || stream.conn.complete_io(&mut stream.sock))?;
+            }
+            timing.measure("http_exchange", || {
+                http::exchange(&mut stream, &http::authority(&self.host, port), request)
             })
+        })()
+        .map(|response| (response, peer))
+        .map_err(|e| {
+            if tls::is_certificate_rejection(&e) {
+                NvHttpError::CertificateMismatch
+            } else if let Some(tls_err) = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
+                NvHttpError::TlsHandshake(tls_err.to_string())
+            } else {
+                NvHttpError::Io(e)
+            }
+        })
     }
 
     fn xml_from(response: Response) -> Result<Element> {
