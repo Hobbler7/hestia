@@ -157,6 +157,64 @@ pub(crate) fn set_source(source: Source) {
     *SAVED_SOURCE.lock().unwrap_or_else(|p| p.into_inner()) = source;
 }
 
+/// Home's offer to switch to Steam Input, made at most once per run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SteamOffer {
+    Off,
+    /// The saved source is Direct: watching for a controller only Steam has.
+    Waiting,
+    Open,
+}
+
+static STEAM_OFFER: Mutex<SteamOffer> = Mutex::new(SteamOffer::Off);
+
+fn steam_offer() -> SteamOffer {
+    *STEAM_OFFER.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn set_steam_offer(offer: SteamOffer) {
+    *STEAM_OFFER.lock().unwrap_or_else(|p| p.into_inner()) = offer;
+}
+
+/// Call once the saved source is known: until then Direct is only a default.
+pub(crate) fn watch_for_steam_only() {
+    if source_override().is_none() {
+        set_steam_offer(SteamOffer::Waiting);
+    }
+}
+
+/// On the UI thread, for [`Navigation::OfferSteam`]. `show` returns false
+/// while the UI has something else up, and the next scan asks again.
+pub fn show_steam_offer(show: impl FnOnce() -> bool) {
+    if steam_offer() == SteamOffer::Waiting && show() {
+        info!("Direct found no controller but Steam Input has one, offering to switch");
+        set_steam_offer(SteamOffer::Open);
+    }
+}
+
+pub(crate) fn close_steam_offer() {
+    set_steam_offer(SteamOffer::Off);
+}
+
+/// The controller that Direct ignores has to be able to answer the offer.
+fn source_during(offer: SteamOffer, source: Source) -> Source {
+    if offer == SteamOffer::Open && source == Source::Direct {
+        Source::Steam
+    } else {
+        source
+    }
+}
+
+/// `ignored`: Steam controllers the last scan left out. A direct controller
+/// another process holds exclusively (InputPlumber) never reports anything.
+fn steam_only(source: Source, ignored: usize, pads: &[Pad]) -> bool {
+    source == Source::Direct
+        && ignored > 0
+        && pads
+            .iter()
+            .all(|pad| pad.grab_error == Some(io::ErrorKind::ResourceBusy))
+}
+
 /// An explicit process override never changes the saved preference.
 pub fn source_override() -> Option<Source> {
     static OVERRIDE: OnceLock<Option<Source>> = OnceLock::new();
@@ -509,10 +567,11 @@ pub fn start_with_navigation(navigate: impl Fn(Navigation) + Send + 'static) {
     }
 }
 
-fn scan(pads: &mut Vec<Pad>, next_id: &mut i32, source: Source) -> String {
+/// The summary for the log, and how many gamepads `source` leaves out.
+fn scan(pads: &mut Vec<Pad>, next_id: &mut i32, source: Source) -> (String, usize) {
     let dir = match std::fs::read_dir("/dev/input") {
         Ok(dir) => dir,
-        Err(e) => return format!("cannot scan /dev/input ({e})"),
+        Err(e) => return (format!("cannot scan /dev/input ({e})"), 0),
     };
     // Unreadable nodes can also be keyboards or mice. Report counts only,
     // without identifying those devices or implying they are gamepads.
@@ -559,11 +618,12 @@ fn scan(pads: &mut Vec<Pad>, next_id: &mut i32, source: Source) -> String {
             if pad.can_rumble { ", rumble" } else { "" },
         );
     }
-    format!(
+    let summary = format!(
         "/dev/input scan found {} gamepads ({steam} Steam Input), source {source:?}, {ignored} {skipped} ignored, \
          {denied} nodes denied, {failed} I/O errors, {other} without BTN_SOUTH, {filtered} rejected by capability checks",
         pads.len()
-    )
+    );
+    (summary, ignored)
 }
 
 fn run(navigate: impl Fn(Navigation)) {
@@ -582,12 +642,18 @@ fn run(navigate: impl Fn(Navigation)) {
         let current_serial = STREAM_SERIAL.load(Ordering::Acquire);
         let started = current_serial != stream_serial;
         stream_serial = current_serial;
-        let requested = source_override().unwrap_or_else(|| *SAVED_SOURCE.lock().unwrap_or_else(|p| p.into_inner()));
+        let offer = steam_offer();
+        let requested = source_during(
+            offer,
+            source_override().unwrap_or_else(|| *SAVED_SOURCE.lock().unwrap_or_else(|p| p.into_inner())),
+        );
         let changed = requested != source;
         source = requested;
         let rescan = changed || started || scanned.is_none_or(|at| at.elapsed() >= RESCAN);
+        let mut ignored = 0;
         if rescan {
-            let latest = scan(&mut pads, &mut next_id, source);
+            let latest;
+            (latest, ignored) = scan(&mut pads, &mut next_id, source);
             for pad in &mut pads {
                 if started || changed {
                     pad.menu = Default::default();
@@ -636,6 +702,10 @@ fn run(navigate: impl Fn(Navigation)) {
             });
         }
         focused = has_focus;
+        // After the grabs above, which tell whether a direct pad is usable.
+        if offer == SteamOffer::Waiting && steam_only(source, ignored, &pads) {
+            navigate(Navigation::OfferSteam);
+        }
         tester::inventory(&pads, &summary);
         let requests = std::mem::take(&mut *RUMBLE.lock().unwrap_or_else(|p| p.into_inner()));
         for (device, low, high) in requests {
@@ -801,6 +871,32 @@ mod tests {
         assert_eq!(select_source(Source::All, &mut mixed, |_| panic!()), 0);
         assert_eq!(select_source(Source::Steam, &mut mixed, |_| panic!()), 1);
         assert_eq!(mixed[0].id, 2);
+    }
+
+    #[test]
+    fn steam_is_offered_only_when_direct_has_nothing_usable() {
+        let ignored = |pads: &mut Vec<Pad>| select_source(Source::Direct, pads, |_| panic!("unused slot"));
+        let mut pads = vec![steam(1)];
+        let left_out = ignored(&mut pads);
+        assert!(steam_only(Source::Direct, left_out, &pads));
+        assert!(!steam_only(Source::Auto, left_out, &pads));
+        assert!(!steam_only(Source::Direct, 0, &[]));
+
+        let mut pads = vec![steam(1), pad(2, "AYN Odin2 Gamepad")];
+        let left_out = ignored(&mut pads);
+        assert!(!steam_only(Source::Direct, left_out, &pads));
+        // InputPlumber reads the physical pad exclusively.
+        pads[0].grab_error = Some(io::ErrorKind::ResourceBusy);
+        assert!(steam_only(Source::Direct, left_out, &pads));
+    }
+
+    #[test]
+    fn steam_answers_the_offer_without_changing_other_sources() {
+        use SteamOffer::{Off, Open, Waiting};
+        assert_eq!(source_during(Open, Source::Direct), Source::Steam);
+        assert_eq!(source_during(Open, Source::All), Source::All);
+        assert_eq!(source_during(Waiting, Source::Direct), Source::Direct);
+        assert_eq!(source_during(Off, Source::Direct), Source::Direct);
     }
 
     #[test]

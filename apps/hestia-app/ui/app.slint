@@ -155,6 +155,22 @@ export component AppWindow inherits Window {
     in property <string> band-warning-text;
     callback band-warning-stream();
     callback band-warning-cancel();
+    // Linux, controller source Direct: only Steam Input has a controller.
+    // The answer is true to switch the source to Steam Input.
+    in-out property <bool> steam-offer-visible;
+    callback steam-offer-answered(bool);
+    // False while Home isn't free to ask: the caller tries again later.
+    public function offer-steam-controller() -> bool {
+        if (root.starting || root.screen != 0 || root.dialog-open || root.controller-tester) {
+            return false;
+        }
+        root.steam-offer-visible = true;
+        return true;
+    }
+    function answer-steam-offer(switch: bool) {
+        root.steam-offer-visible = false;
+        root.steam-offer-answered(switch);
+    }
     callback quit-app();
     callback forget-host();
     callback delete-host(string);
@@ -404,6 +420,10 @@ export component AppWindow inherits Window {
             root.band-warning-cancel();
             return true;
         }
+        if (root.steam-offer-visible) {
+            root.answer-steam-offer(false);
+            return true;
+        }
         if (root.controller-tester) {
             if (root.tuning-controller && !root.deadzones-only) {
                 root.tuning-controller = false;
@@ -471,7 +491,7 @@ export component AppWindow inherits Window {
     // Pages hold the focus themselves (remote navigation) and take it on
     // creation; after a dialog closes they get it back.
     property <int> nav-refocus;
-    private property <bool> dialog-open: root.add-visible || root.pair-visible || root.host-edit-visible || root.band-warning-visible;
+    private property <bool> dialog-open: root.add-visible || root.pair-visible || root.host-edit-visible || root.band-warning-visible || root.steam-offer-visible;
     private property <int> last-host;
     private property <string> last-host-id;
     private property <int> last-tile;
@@ -501,6 +521,15 @@ export component AppWindow inherits Window {
     changed band-warning-visible => {
         if (root.band-warning-visible) {
             root.dlg = Nav.keyboard ? 1 : -1;
+        } else {
+            root.dlg = -1;
+            root.take-focus();
+        }
+    }
+    changed steam-offer-visible => {
+        if (root.steam-offer-visible) {
+            // Whoever sees this has a controller in hand: one press answers.
+            root.dlg = 1;
         } else {
             root.dlg = -1;
             root.take-focus();
@@ -1222,6 +1251,46 @@ export component AppWindow inherits Window {
                         root.band-warning-visible = false;
                         root.band-warning-stream();
                     }
+                }
+            }
+        }
+
+        // Home, when Direct finds no controller but Steam Input has one.
+        // Keep Direct (0), Use Steam Input (1)
+        // ---------------------------------------------------------------
+        if root.steam-offer-visible: Modal {
+            width: 100%;
+            height: 100%;
+            hold-focus: root.dlg < 0;
+            arrow => { root.dlg = 1; }
+            dismissed => { root.answer-steam-offer(false); }
+
+            DialogTitle { text: "Controller found only through Steam"; }
+            DialogText { text: "Hestia is set to read controllers directly and found none, but Steam Input has one. Switch to Steam Input to use it? You can change this later in Settings."; }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                ActionButton {
+                    text: "Keep Direct";
+                    back-action: true;
+                    want-focus: root.dlg == 0;
+                    nav(k) => {
+                        if (k == Key.RightArrow) { root.dlg = 1; return true; }
+                        return false;
+                    }
+                    entered => { root.dlg = 0; }
+                    clicked => { root.answer-steam-offer(false); }
+                }
+                ActionButton {
+                    text: "Use Steam Input";
+                    kind: 1;
+                    want-focus: root.dlg == 1;
+                    nav(k) => {
+                        if (k == Key.LeftArrow) { root.dlg = 0; return true; }
+                        return false;
+                    }
+                    entered => { root.dlg = 1; }
+                    clicked => { root.answer-steam-offer(true); }
                 }
             }
         }

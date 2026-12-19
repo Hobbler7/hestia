@@ -710,6 +710,11 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
         if let Some(source) = hestia_frontend::desktop_pads::source_override() {
             ui.set_gamepad_source_override(source.index());
         }
+        #[cfg(target_os = "linux")]
+        {
+            let c = controller.clone();
+            ui.on_steam_offer_answered(move |switch| c.answer_steam_offer(switch));
+        }
         ui.on_controller_tester_toggle(platform::controller_tester_active);
         ui.on_controller_deadzones(|defaults| {
             if defaults {

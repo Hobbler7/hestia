@@ -64,6 +64,9 @@ pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
                     }
                 }
                 Navigation::Press(button) => navigate(&ui, focused, button, false),
+                Navigation::OfferSteam => {
+                    hestia_frontend::desktop_pads::show_steam_offer(|| ui.invoke_offer_steam_controller());
+                }
                 Navigation::Repeat(button) if queued.elapsed() < std::time::Duration::from_millis(100) => {
                     navigate(&ui, focused, button, true);
                 }
@@ -487,6 +490,55 @@ mod tests {
                 MenuSound::Back
             ]
         );
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[test]
+    fn steam_offer_waits_for_home_and_one_button_answers_it() {
+        use crate::AppWindow;
+        use hestia_core::stream::input::buttons;
+        use hestia_frontend::ui::Screen;
+        use slint::platform::WindowEvent;
+        use slint::{ComponentHandle, LogicalSize};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1280.0, 720.0));
+        ui.show().unwrap();
+        ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let calls = answers.clone();
+        ui.on_steam_offer_answered(move |switch| calls.borrow_mut().push(switch));
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+            slint::platform::update_timers_and_animations();
+        };
+        assert!(!ui.invoke_offer_steam_controller(), "still starting");
+        ui.set_starting(false);
+        ui.set_screen(Screen::Apps.index());
+        assert!(!ui.invoke_offer_steam_controller(), "not on Home");
+        ui.set_screen(Screen::Hosts.index());
+        ui.set_add_visible(true);
+        assert!(!ui.invoke_offer_steam_controller(), "another dialog is open");
+        ui.set_add_visible(false);
+        settle();
+
+        let answer = |keys: &[u32]| {
+            assert!(ui.invoke_offer_steam_controller());
+            assert!(!ui.invoke_offer_steam_controller(), "already showing");
+            settle();
+            for key in keys {
+                super::navigate(&ui, true, *key, false);
+                settle();
+            }
+            assert!(!ui.get_steam_offer_visible());
+            answers.take()
+        };
+        assert_eq!(answer(&[buttons::A]), [true]);
+        assert_eq!(answer(&[buttons::B]), [false]);
+        assert_eq!(answer(&[buttons::LEFT, buttons::A]), [false]);
     }
 
     #[test]
