@@ -503,6 +503,8 @@ export component Focusable inherits Rectangle {
     out property <bool> hovered: touch.has-hover;
     // Room kept around the control when it scrolls into view.
     in property <length> reveal: 20px;
+    in property <length> reveal-above: root.reveal;
+    in property <length> reveal-below: root.reveal;
     callback clicked();
     callback context-requested();
     callback nav(string) -> bool;
@@ -522,18 +524,32 @@ export component Focusable inherits Rectangle {
         }
     }
 
-    reveal-area := Rectangle {
-        x: -root.reveal;
-        y: -root.reveal;
-        width: root.width + 2 * root.reveal;
-        height: root.height + 2 * root.reveal;
+    // Scroll with each navigation step, including held keys. Slint also
+    // reveals the focus scope after focus-gained, so it needs the same
+    // bounds as the control and its glow. On very short viewports the
+    // control may fit even if the extra margin does not.
+    function reveal-focus() {
+        root.ensure-visible(ScrollBehavior.instant);
+        fs.ensure-visible(ScrollBehavior.instant);
+    }
+    // A resize can move the current tile to a different row without
+    // changing focus. Don't undo manual scrolling on pointer movement.
+    private property <{ w: length, h: length }> focus-window: root.focused
+        ? { w: Theme.window-width, h: Theme.window-height } : { w: 0px, h: 0px };
+    changed focus-window => {
+        if (root.focused && Nav.keyboard) {
+            root.reveal-focus();
+        }
     }
 
     fs := FocusScope {
-        width: 0px;
-        height: 0px;
+        focus-on-click: false;
+        x: -root.reveal;
+        y: -root.reveal-above;
+        width: root.width + 2 * root.reveal;
+        height: root.height + root.reveal-above + root.reveal-below;
         focus-gained => {
-            reveal-area.ensure-visible(ScrollBehavior.smooth);
+            root.reveal-focus();
             root.entered();
         }
         key-pressed(event) => {
@@ -838,10 +854,11 @@ export component TextField inherits Rectangle {
     animate border-color { duration: 120ms; }
 
     fs := FocusScope {
-        width: 0px;
-        height: 0px;
+        focus-on-click: false;
+        width: root.width;
+        height: root.height;
         focus-gained => {
-            root.ensure-visible(ScrollBehavior.smooth);
+            root.ensure-visible(ScrollBehavior.instant);
             root.entered();
         }
         key-pressed(event) => {

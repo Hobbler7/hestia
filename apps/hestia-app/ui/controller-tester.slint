@@ -424,7 +424,7 @@ component DeadzoneSlider inherits Rectangle {
     keys := FocusScope {
         focus-gained => {
             root.entered();
-            root.ensure-visible(ScrollBehavior.smooth);
+            root.ensure-visible(ScrollBehavior.instant);
         }
         key-pressed(event) => {
             if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {

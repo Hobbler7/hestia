@@ -33,6 +33,8 @@ export component RowText inherits VerticalLayout {
 // the focused row's shadow texture is drawn from it and would be rendered
 // again on every frame of a fade (see `ActionButton` for the other rules).
 export component RowBase inherits Focusable {
+    // Leave space for the section title when navigating up to its first row.
+    reveal-above: Theme.control-height;
     border-radius: Theme.radius - 5px;
     background: root.pressed && !Theme.electric-effects && !Theme.frost-effects ? Theme.border
         : root.pressed || root.focused || root.hovered ? Theme.card-hover : transparent;
@@ -539,6 +541,9 @@ export component FieldRow inherits Rectangle {
                     return root.nav(k);
                 }
                 entered => {
+                    if (Nav.keyboard) {
+                        root.ensure-visible(ScrollBehavior.instant);
+                    }
                     root.entered();
                 }
                 accepted(t) => {

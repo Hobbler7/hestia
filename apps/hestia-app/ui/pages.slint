@@ -491,6 +491,7 @@ export component HostsPage inherits Page {
                 width: root.tile-w;
                 height: root.tile-h;
                 host: host;
+                reveal-below: Theme.compact ? root.bottom-space : self.reveal;
                 want-focus: !root.dialog-open && root.nav == i && !root.actions-open && !root.delete-open;
                 nav(key) => {
                     return root.move(i, key);
@@ -872,9 +873,16 @@ export component AppsPage inherits Page {
     callback edit-host;
 
     // Focus: an app (0…); the header's Back (-2), Host tools (-3) and
-    // Forget (-5); the stream profile (-7); Resume (-6) and Quit (-4) on
-    // the running app.
+    // Forget (-5), Settings (-8) and Edit (-9); Active profile (-7),
+    // Manage profiles (-10); Resume (-6) and Quit (-4) on the running app.
     property <int> nav: -1;
+    // The toolbar is outside the scroll area. When returning from the
+    // grid, show the top of the page including the profile group heading.
+    changed nav => {
+        if (root.nav < -1 && root.nav != -6 && root.nav != -4) {
+            app-list.content-y = 0px;
+        }
+    }
     changed app-running => {
         if (!root.app-running && (root.nav == -6 || root.nav == -4)) {
             root.nav = -1;
@@ -1130,7 +1138,7 @@ export component AppsPage inherits Page {
             }
         }
 
-        Flickable {
+        app-list := Flickable {
             vertical-stretch: 1;
             content-width: self.width;
             content-height: column.preferred-height;
