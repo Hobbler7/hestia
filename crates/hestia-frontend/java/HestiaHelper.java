@@ -884,25 +884,16 @@ public final class HestiaHelper {
     }
 
     /**
-     * Rumble from the host: on the controller's own motor when it has one,
-     * otherwise on the phone. Strengths are 0-65535; 0 and 0 stops it.
-     * GameStream rumble is a level that holds until changed, hence the
-     * long one-shot that the next call replaces or cancels.
+     * Send host rumble to the assigned controller's own motor.
+     * Strengths are 0-65535. GameStream rumble holds until changed, so
+     * the next call replaces the long one-shot or cancels it.
      */
-    public static void rumble(final Activity activity, final int deviceId, final int low, final int high) {
-        Vibrator vibrator = null;
-        if (deviceId >= 0) {
-            InputDevice device = InputDevice.getDevice(deviceId);
-            if (device != null) {
-                Vibrator own = device.getVibrator();
-                if (own != null && own.hasVibrator()) {
-                    vibrator = own;
-                }
-            }
+    public static void rumble(final int deviceId, final int low, final int high) {
+        InputDevice device = InputDevice.getDevice(deviceId);
+        if (device == null) {
+            return;
         }
-        if (vibrator == null) {
-            vibrator = (Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE);
-        }
+        Vibrator vibrator = device.getVibrator();
         if (vibrator == null || !vibrator.hasVibrator()) {
             return;
         }

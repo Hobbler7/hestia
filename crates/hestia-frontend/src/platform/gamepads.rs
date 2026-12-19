@@ -99,7 +99,6 @@ pub(crate) fn release_android_gamepads() {
     for device in devices {
         rumble_device(device, 0, 0);
     }
-    rumble_device(-1, 0, 0);
 }
 
 /// Controllers drive the host only while streaming; otherwise their d-pad
@@ -117,6 +116,7 @@ pub fn set_gamepads_streaming(on: bool) {
         for device in devices {
             rumble_device(device, 0, 0);
         }
+        #[cfg(target_os = "linux")]
         rumble_device(-1, 0, 0);
     }
     #[cfg(target_os = "linux")]
@@ -156,14 +156,16 @@ pub fn rumble(index: u8, low: u16, high: u16) {
 fn rumble_device(device: i32, low: u16, high: u16) {
     #[cfg(target_os = "android")]
     {
-        let result = with_helper(|env, activity, helper| {
+        if device < 0 {
+            return;
+        }
+        let result = with_helper(|env, _, helper| {
             use jni::objects::JValue;
             env.call_static_method(
                 helper,
                 "rumble",
-                "(Landroid/app/Activity;III)V",
+                "(III)V",
                 &[
-                    JValue::Object(activity),
                     JValue::Int(device),
                     JValue::Int(i32::from(low)),
                     JValue::Int(i32::from(high)),

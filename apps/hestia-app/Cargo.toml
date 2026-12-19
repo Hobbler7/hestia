@@ -100,7 +100,7 @@ name = "android.permission.WAKE_LOCK"
 name = "android.permission.BLUETOOTH"
 max_sdk_version = 30
 
-# Controller rumble on the phone when the controller has no motor.
+# Rumble on connected game controllers.
 [[package.metadata.android.uses_permission]]
 name = "android.permission.VIBRATE"
 
