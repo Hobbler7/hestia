@@ -182,6 +182,7 @@ pub struct SettingsForm {
     pub show_stats_overlay: bool,
     pub stats_layout: i32,
     pub stats_position: i32,
+    pub gamepad_source: i32,
     pub show_report: bool,
     pub show_menu_button: bool,
     pub hardware_decoding: bool,
@@ -354,7 +355,7 @@ pub trait View {
     fn set_settings_host_name(&self, name: String);
     fn set_physical_keyboard(&self, on: bool);
     fn set_shortcut_labels(&self, labels: [String; 3]);
-    fn set_gamepad_shortcut_labels(&self, labels: [String; 3]);
+    fn set_gamepad_shortcut_labels(&self, labels: [String; 4]);
     /// Close the matching recorder. False if the user already cancelled.
     fn finish_gamepad_recording(&self, which: i32) -> bool;
     fn show_settings(&self, form: SettingsForm);

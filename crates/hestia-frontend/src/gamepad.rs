@@ -7,7 +7,7 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use hestia_core::settings::ControllerDeadzones;
-use hestia_core::shortcuts::{GamepadShortcuts, ShortcutAction};
+use hestia_core::shortcuts::{GamepadAction, GamepadShortcuts};
 use hestia_core::stream::input::{GamepadState, buttons};
 
 /// Most controllers GameStream addresses.
@@ -76,7 +76,7 @@ impl ShortcutState {
         state: &mut GamepadState,
         bindings: GamepadShortcuts,
         focused: bool,
-    ) -> Option<ShortcutAction> {
+    ) -> Option<GamepadAction> {
         let held = shortcut_buttons(*state, self.previous);
         let pressed = held & !self.previous;
         self.previous = held;
@@ -398,6 +398,7 @@ impl Controllers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hestia_core::shortcuts::ShortcutAction;
 
     #[test]
     fn recording_requires_simultaneous_buttons_on_one_connected_pad() {
@@ -420,7 +421,9 @@ mod tests {
     fn shortcuts_fire_on_press_and_filter_only_the_consumed_buttons() {
         let mut shortcuts = GamepadShortcuts::default();
         let combo = buttons::BACK | buttons::Y;
-        shortcuts.assign(ShortcutAction::Stats, combo).unwrap();
+        shortcuts
+            .assign(GamepadAction::Shortcut(ShortcutAction::Stats), combo)
+            .unwrap();
         let mut pad = ShortcutState::default();
         let mut route = |buttons, focused| {
             let mut state = GamepadState {
@@ -434,7 +437,10 @@ mod tests {
             (action, state.buttons)
         };
         assert_eq!(route(buttons::BACK, true), (None, buttons::BACK));
-        assert_eq!(route(combo, true), (Some(ShortcutAction::Stats), 0));
+        assert_eq!(
+            route(combo, true),
+            (Some(GamepadAction::Shortcut(ShortcutAction::Stats)), 0)
+        );
         assert_eq!(route(combo, true), (None, 0));
         assert_eq!(route(combo | buttons::X, true), (None, buttons::X));
         assert_eq!(route(combo, true), (None, 0));
@@ -443,14 +449,20 @@ mod tests {
         assert_eq!(route(combo, false), (None, combo));
         assert_eq!(route(combo, true), (None, combo));
         assert_eq!(route(0, true), (None, 0));
-        assert_eq!(route(combo, true), (Some(ShortcutAction::Stats), 0));
+        assert_eq!(
+            route(combo, true),
+            (Some(GamepadAction::Shortcut(ShortcutAction::Stats)), 0)
+        );
     }
 
     #[test]
     fn trigger_noise_does_not_repeat_shortcuts() {
         let mut shortcuts = GamepadShortcuts::default();
         shortcuts
-            .assign(ShortcutAction::MouseCapture, buttons::Y | GamepadShortcuts::RT)
+            .assign(
+                GamepadAction::Shortcut(ShortcutAction::MouseCapture),
+                buttons::Y | GamepadShortcuts::RT,
+            )
             .unwrap();
         let mut pad = ShortcutState::default();
         for (value, expected) in [

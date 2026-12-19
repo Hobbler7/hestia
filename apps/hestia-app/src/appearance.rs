@@ -215,9 +215,10 @@ impl Catalogue {
         Ok(index)
     }
 
-    fn save(&mut self, index: i32, style: LaunchStyle, store: &Store) -> std::io::Result<i32> {
+    fn save(&mut self, index: i32, style: LaunchStyle, sounds: bool, store: &Store) -> std::io::Result<i32> {
         let mut saved = self.saved.clone();
         saved.launch_style = style;
+        saved.navigation_sounds_muted = !sounds;
         match usize::try_from(index).ok().and_then(|i| self.choices().nth(i)) {
             Some(Selection::BuiltIn(base)) => {
                 saved.theme = base;
@@ -268,12 +269,13 @@ pub(crate) fn install(ui: &AppWindow, data_dir: PathBuf, picker: theme_file::Pic
     state.update_options(ui);
     ui.set_saved_theme(state.active_index());
     ui.set_saved_launch_style(state.saved.launch_style.index() as i32);
+    ui.set_saved_navigation_sounds(!state.saved.navigation_sounds_muted);
     let state = Arc::new(Mutex::new(state));
 
     let window = ui.as_weak();
     let catalogue = state.clone();
     let save_dir = data_dir.clone();
-    ui.on_save_theme(move |index, launch| {
+    ui.on_save_theme(move |index, launch, sounds| {
         let Some(&style) = LaunchStyle::ALL.get(launch as usize) else {
             return APPEARANCE_ERROR;
         };
@@ -281,7 +283,7 @@ pub(crate) fn install(ui: &AppWindow, data_dir: PathBuf, picker: theme_file::Pic
             return APPEARANCE_ERROR;
         };
         let mut catalogue = catalogue.lock().unwrap();
-        match Store::open(&save_dir).and_then(|store| catalogue.save(index, style, &store)) {
+        match Store::open(&save_dir).and_then(|store| catalogue.save(index, style, sounds, &store)) {
             Ok(index) => {
                 catalogue.update_options(&window);
                 index
@@ -685,19 +687,24 @@ mod tests {
             preview: Some(starter.clone()),
             ..Default::default()
         };
-        assert_eq!(catalogue.save(imported, LaunchStyle::Orbit, &store).unwrap(), imported);
+        assert_eq!(
+            catalogue.save(imported, LaunchStyle::Orbit, false, &store).unwrap(),
+            imported
+        );
         let saved = store.load_appearance().unwrap();
         assert_eq!(saved.packs.len(), 1);
         assert_eq!(saved.active_pack.as_deref(), Some(starter.id.as_str()));
         assert_eq!(saved.launch_style, LaunchStyle::Orbit);
-        assert_eq!(catalogue.save(1, LaunchStyle::Still, &store).unwrap(), 1);
+        assert!(saved.navigation_sounds_muted);
+        assert_eq!(catalogue.save(1, LaunchStyle::Still, true, &store).unwrap(), 1);
+        assert!(!store.load_appearance().unwrap().navigation_sounds_muted);
         assert_eq!(store.load_appearance().unwrap().packs.len(), 1);
 
         let mut revision = starter;
         revision.name = "Harbor revision".into();
         catalogue.preview = Some(revision);
         assert_eq!(
-            catalogue.save(imported + 1, LaunchStyle::Flame, &store).unwrap(),
+            catalogue.save(imported + 1, LaunchStyle::Flame, true, &store).unwrap(),
             imported
         );
         let saved = Store::open(&dir).unwrap().load_appearance().unwrap();

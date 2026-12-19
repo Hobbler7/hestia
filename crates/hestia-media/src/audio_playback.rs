@@ -1,5 +1,6 @@
 //! Connects Opus decoding to a platform's PCM playback callback.
 
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -32,9 +33,41 @@ pub trait AudioDecoder: Send {
 /// The audio callback's side of the PCM buffer.
 #[derive(Clone)]
 pub struct PcmReader {
-    fifo: Arc<Mutex<Fifo>>,
+    source: Source,
     channels: usize,
     stats: Arc<AudioStats>,
+}
+
+#[derive(Clone)]
+enum Source {
+    Stream(Arc<Mutex<Fifo>>),
+    Sounds(SoundBuffer),
+}
+
+/// Short local sounds need neither the stream's jitter buffer nor its
+/// underrun recovery. Silence between sounds is normal.
+#[derive(Clone, Default)]
+pub struct SoundBuffer(Arc<Mutex<VecDeque<f32>>>);
+
+impl SoundBuffer {
+    pub fn reader(&self) -> PcmReader {
+        PcmReader {
+            source: Source::Sounds(self.clone()),
+            channels: 2,
+            stats: Arc::default(),
+        }
+    }
+
+    /// Mix mono 48 kHz PCM at the current playback position. Repeated
+    /// actions overlap instead of accumulating a backlog of sounds.
+    pub fn play(&self, samples: &[f32]) {
+        let mut buffer = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        let length = buffer.len().max(samples.len());
+        buffer.resize(length, 0.0);
+        for (dst, sample) in buffer.iter_mut().zip(samples) {
+            *dst = (*dst + sample).clamp(-1.0, 1.0);
+        }
+    }
 }
 
 impl PcmReader {
@@ -50,21 +83,27 @@ impl PcmReader {
 
     /// Fill the device buffer in GameStream speaker order without waiting for decoding.
     pub fn read<T: Copy>(&self, out: &mut [T], channels: usize, convert: impl Fn(f32) -> T, silence: T) {
-        fill(&self.fifo, &self.stats, out, channels, channels, convert, silence);
+        self.render(out, channels, channels, convert, silence);
     }
 
     /// In a backend without speaker positions, only use the first two outputs.
     #[cfg(feature = "audio")]
     pub(crate) fn read_stereo<T: Copy>(&self, out: &mut [T], channels: usize, convert: impl Fn(f32) -> T, silence: T) {
-        fill(
-            &self.fifo,
-            &self.stats,
-            out,
-            channels,
-            channels.min(2),
-            convert,
-            silence,
-        );
+        self.render(out, channels, channels.min(2), convert, silence);
+    }
+
+    fn render<T: Copy>(&self, out: &mut [T], stride: usize, channels: usize, convert: impl Fn(f32) -> T, silence: T) {
+        match &self.source {
+            Source::Stream(fifo) => fill(fifo, &self.stats, out, stride, channels, convert, silence),
+            Source::Sounds(sounds) => {
+                out.fill(silence);
+                let Ok(mut samples) = sounds.0.try_lock() else { return };
+                for frame in out.chunks_exact_mut(stride.max(1)) {
+                    let Some(sample) = samples.pop_front() else { break };
+                    frame[..channels.min(2)].fill(convert(sample));
+                }
+            }
+        }
     }
 }
 
@@ -81,7 +120,7 @@ pub trait PcmOutput: Send {
 pub struct PlaybackSink<D: AudioDecoder, O: PcmOutput> {
     decoder: D,
     output: O,
-    reader: Option<PcmReader>,
+    fifo: Option<Arc<Mutex<Fifo>>>,
     stats: Arc<AudioStats>,
     /// Underruns already logged (they happen in the output callback, which
     /// must not log; this thread reports them, with their time).
@@ -97,7 +136,7 @@ impl<D: AudioDecoder, O: PcmOutput> PlaybackSink<D, O> {
         Self {
             decoder,
             output,
-            reader: None,
+            fifo: None,
             stats,
             underruns_seen: 0,
             underrun_logs: 0,
@@ -140,21 +179,22 @@ impl<D: AudioDecoder, O: PcmOutput> AudioSink for PlaybackSink<D, O> {
             return Err(e);
         }
         let channels = usize::from(format.channels);
+        let fifo = Arc::new(Mutex::new(Fifo::new(channels, self.stats.clone())));
         let reader = PcmReader {
-            fifo: Arc::new(Mutex::new(Fifo::new(channels, self.stats.clone()))),
+            source: Source::Stream(fifo.clone()),
             channels,
             stats: self.stats.clone(),
         };
-        if let Err(e) = self.output.start(reader.clone()) {
+        if let Err(e) = self.output.start(reader) {
             self.cleanup();
             return Err(e);
         }
-        self.reader = Some(reader);
+        self.fifo = Some(fifo);
         Ok(())
     }
 
     fn submit(&mut self, packet: &[u8]) {
-        let Some(reader) = &self.reader else {
+        let Some(fifo) = &self.fifo else {
             return;
         };
         self.output.maintain();
@@ -175,7 +215,7 @@ impl<D: AudioDecoder, O: PcmOutput> AudioSink for PlaybackSink<D, O> {
                 return;
             }
         };
-        let mut fifo = lock(&reader.fifo);
+        let mut fifo = lock(fifo);
         if !decoded.samples.is_empty() {
             fifo.push(decoded.samples, decoded.channels);
         }
@@ -187,7 +227,7 @@ impl<D: AudioDecoder, O: PcmOutput> AudioSink for PlaybackSink<D, O> {
     }
 
     fn cleanup(&mut self) {
-        self.reader = None;
+        self.fifo = None;
         self.output.stop();
         self.decoder.cleanup();
     }
@@ -203,6 +243,21 @@ impl<D: AudioDecoder, O: PcmOutput> Drop for PlaybackSink<D, O> {
 mod tests {
     use super::*;
     use crate::audio_fifo::TARGET_LATENCY_MS;
+
+    #[test]
+    fn local_sounds_start_immediately_and_overlap_without_queuing_silence() {
+        let sounds = SoundBuffer::default();
+        let reader = sounds.reader();
+        sounds.play(&[0.25, 0.5, -0.5]);
+        let mut frame = [0.0; 2];
+        reader.read(&mut frame, 2, |s| s, 0.0);
+        assert_eq!(frame, [0.25, 0.25]);
+        sounds.play(&[0.25, -0.75]);
+        let mut out = [1.0; 9];
+        reader.read(&mut out, 3, |s| s, 0.0);
+        assert_eq!(out, [0.75, 0.75, 0.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(reader.stats().underruns.load(Ordering::Relaxed), 0);
+    }
 
     #[derive(Default)]
     struct Decoder {
@@ -311,7 +366,7 @@ mod tests {
             (get(&stats.decoded), get(&stats.concealed), get(&stats.decode_errors)),
             (3, 1, 1)
         );
-        let fifo = lock(&sink.reader.as_ref().unwrap().fifo);
+        let fifo = lock(sink.fifo.as_ref().unwrap());
         assert_eq!(fifo.queued_frames(), 720, "packet, gap, packet");
     }
 

@@ -481,7 +481,7 @@ fn appearance_previews_and_only_persists_on_save() {
 
     let saved = Rc::new(Cell::new(None));
     let saved_from_ui = saved.clone();
-    ui.on_save_theme(move |index, _| {
+    ui.on_save_theme(move |index, _, _| {
         saved_from_ui.set(Some(index));
         index
     });
@@ -562,7 +562,7 @@ fn theme_picker_imports_and_loading_screen_is_previewed_before_saving() {
     let import = Rc::new(Cell::new(None));
     let called = import.clone();
     ui.on_import_theme(move |session| called.set(Some(session)));
-    ui.on_save_theme(|index, _| index);
+    ui.on_save_theme(|index, _, _| index);
     let settle = || {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
         slint::platform::update_timers_and_animations();
@@ -692,8 +692,19 @@ fn controller_shortcuts_work_without_a_keyboard_and_follow_pointer_support() {
     assert_eq!(recording.get(), -1);
     tap("Toggle statistics");
     assert_eq!(recording.get(), 1);
+    tap("Cancel");
+    tap("Toggle controller mouse");
+    assert_eq!(recording.get(), 2);
     ui.set_gamepad_recording(-1);
-    ui.set_cfg_gamepad_shortcuts(Rc::new(slint::VecModel::from(vec!["".into(), "Back+X".into(), "".into()])).into());
+    ui.set_cfg_gamepad_shortcuts(
+        Rc::new(slint::VecModel::from(vec![
+            "".into(),
+            "Back+X".into(),
+            "".into(),
+            "".into(),
+        ]))
+        .into(),
+    );
     settle();
     tap("Toggle statistics");
     tap("Disable shortcut");
@@ -702,7 +713,7 @@ fn controller_shortcuts_work_without_a_keyboard_and_follow_pointer_support() {
     ui.set_stream_pointer_capture_available(true);
     settle();
     tap("Toggle mouse capture");
-    assert_eq!(recording.get(), 2);
+    assert_eq!(recording.get(), 3);
     ui.set_screen(0);
     settle();
     assert_eq!(recording.get(), -1);
@@ -744,6 +755,11 @@ fn controller_tester_is_available_only_on_supported_platforms_and_independent_of
     settle();
     row(&ui, "Controller tester", false);
     row(&ui, "Controller deadzones", false);
+    row(&ui, "Controller source", false);
+    ui.set_is_android(true);
+    settle();
+    row(&ui, "Controller source", false);
+    ui.set_is_android(false);
     ui.set_desktop_gamepads(true);
     for debug in [false, true, false] {
         ui.set_debug_options(debug);
@@ -757,4 +773,71 @@ fn controller_tester_is_available_only_on_supported_platforms_and_independent_of
             1
         );
     }
+}
+
+#[test]
+fn linux_controller_source_can_be_changed_with_a_gamepad_and_saved() {
+    use hestia_core::settings::GamepadSource;
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_starting(false);
+    ui.set_desktop_gamepads(true);
+    ui.set_cfg_physical_keyboard(true);
+    ui.set_stream_pointer_capture_available(true);
+    ui.set_screen(3);
+    ui.show().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let settle = || {
+        for ms in [32, 400] {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let press = |key: Key| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        settle();
+    };
+    let saved = Rc::new(Cell::new(None));
+    let result = saved.clone();
+    let weak = ui.as_weak();
+    ui.on_save_settings(move || {
+        result.set(Some(weak.unwrap().get_cfg_gamepad_source()));
+        "".into()
+    });
+    settle();
+    assert_eq!(ui.get_cfg_gamepad_source(), GamepadSource::Direct.index());
+    press(Key::DownArrow);
+    // Jump to Controllers, then move past the tester and deadzones.
+    for _ in 0..9 {
+        press(Key::PageDown);
+    }
+    press(Key::DownArrow);
+    press(Key::DownArrow);
+    row(&ui, "Controller source", true);
+    press(Key::Return);
+    for name in ["Direct", "Auto", "Steam Input", "All"] {
+        row(&ui, name, true);
+    }
+    press(Key::DownArrow);
+    press(Key::Return);
+    assert_eq!(ui.get_cfg_gamepad_source(), GamepadSource::Auto.index());
+    press(Key::RightArrow);
+    assert_eq!(ui.get_cfg_gamepad_source(), GamepadSource::Steam.index());
+    press(Key::DownArrow);
+    press(Key::UpArrow);
+    press(Key::RightArrow);
+    assert_eq!(ui.get_cfg_gamepad_source(), GamepadSource::All.index());
+    assert_eq!(saved.get(), None);
+    ElementHandle::find_by_accessible_label(&ui, "Save")
+        .next()
+        .unwrap()
+        .mock_single_click(PointerEventButton::Left);
+    settle();
+    assert_eq!(saved.get(), Some(GamepadSource::All.index()));
 }

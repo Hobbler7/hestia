@@ -118,8 +118,6 @@ let gpu_window = Arc::new(GpuWindow::default());
 install_gpu_renderer(&window, gpu_window.clone());   // optional, see Video
 let controller = Controller::new(Arc::new(MyUi::new(&window)), gpu_window);
 wire_callbacks(&window, &controller);                 // callbacks → intents
-#[cfg(target_os = "linux")]
-desktop_input::start_gamepads(&window);               // evdev controllers
 controller.start(data_dir);                           // opens the core, fills the screens
 run_event_loop();
 ```
@@ -127,7 +125,11 @@ run_event_loop();
 Logging goes through `hestia_core::logcapture::install` before anything
 else, so stream reports carry every line (see `main.rs`).
 
-On Linux, `desktop_pads::start_with_navigation` delivers menu actions on
+On Linux, start the evdev reader when `View::set_starting(false)` signals
+that the saved controller source is ready. This avoids briefly grabbing a
+physical pad before loading a preference for Steam Input.
+
+`desktop_pads::start_with_navigation` delivers menu actions on
 the evdev thread outside a stream. Queue them on the UI thread and check
 window focus before dispatching. Only directions repeat. The Slint shell
 keeps shortcuts and the live tester isolated from menu presses and handles

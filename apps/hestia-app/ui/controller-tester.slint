@@ -1,4 +1,4 @@
-import { Theme, Icon, IconButton, ActionButton } from "theme.slint";
+import { Theme, Nav, Icon, IconButton, ActionButton } from "theme.slint";
 
 export struct ControllerDeadzones {
     left-stick: int,
@@ -424,14 +424,15 @@ component DeadzoneSlider inherits Rectangle {
     keys := FocusScope {
         focus-gained => {
             root.entered();
-            root.ensure-visible(ScrollBehavior.smooth);
+            root.ensure-visible(ScrollBehavior.instant);
         }
         key-pressed(event) => {
             if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                Nav.moved();
                 root.change(root.value + (event.text == Key.RightArrow ? 1 : -1));
                 return accept;
             }
-            if (root.nav(event.text)) { return accept; }
+            if (root.nav(event.text)) { Nav.handled(event.text); return accept; }
             return reject;
         }
     }

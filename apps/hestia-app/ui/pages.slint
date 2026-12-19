@@ -308,6 +308,7 @@ export component HostsPage inherits Page {
             if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow
                 || event.text == Key.RightArrow || event.text == Key.Return || event.text == Key.PageDown || event.text == Key.PageUp) {
                 root.nav = root.first-item();
+                Nav.moved();
                 return accept;
             }
             return reject;
@@ -491,6 +492,7 @@ export component HostsPage inherits Page {
                 width: root.tile-w;
                 height: root.tile-h;
                 host: host;
+                reveal-below: Theme.compact ? root.bottom-space : self.reveal;
                 want-focus: !root.dialog-open && root.nav == i && !root.actions-open && !root.delete-open;
                 nav(key) => {
                     return root.move(i, key);
@@ -557,6 +559,7 @@ export component HostsPage inherits Page {
         height: 100%;
         title: "Delete " + root.action-host.name + "?";
         description: "This removes the saved host from this device. You can add and pair it again.";
+        cancel-index: 0;
         options: ["Cancel", "Delete"];
         current: -1;
         picked(index) => {
@@ -872,9 +875,16 @@ export component AppsPage inherits Page {
     callback edit-host;
 
     // Focus: an app (0…); the header's Back (-2), Host tools (-3) and
-    // Forget (-5); the stream profile (-7); Resume (-6) and Quit (-4) on
-    // the running app.
+    // Forget (-5), Settings (-8) and Edit (-9); Active profile (-7),
+    // Manage profiles (-10); Resume (-6) and Quit (-4) on the running app.
     property <int> nav: -1;
+    // The toolbar is outside the scroll area. When returning from the
+    // grid, show the top of the page including the profile group heading.
+    changed nav => {
+        if (root.nav < -1 && root.nav != -6 && root.nav != -4) {
+            app-list.content-y = 0px;
+        }
+    }
     changed app-running => {
         if (!root.app-running && (root.nav == -6 || root.nav == -4)) {
             root.nav = -1;
@@ -1015,6 +1025,7 @@ export component AppsPage inherits Page {
             if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow
                 || event.text == Key.RightArrow || event.text == Key.Return || event.text == Key.PageDown || event.text == Key.PageUp) {
                 root.focus-first();
+                Nav.moved();
                 return accept;
             }
             return reject;
@@ -1130,7 +1141,7 @@ export component AppsPage inherits Page {
             }
         }
 
-        Flickable {
+        app-list := Flickable {
             vertical-stretch: 1;
             content-width: self.width;
             content-height: column.preferred-height;
@@ -1294,6 +1305,7 @@ export component AppsPage inherits Page {
             alignment: end;
             ActionButton {
                 text: "Cancel";
+                back-action: true;
                 want-focus: root.confirm-choice == 0;
                 nav(k) => {
                     if (k == Key.RightArrow) {
@@ -1384,6 +1396,7 @@ export component SessionPage inherits Page {
         key-pressed(event) => {
             if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
                 root.nav = 0;
+                Nav.moved();
                 return accept;
             }
             return reject;
@@ -1458,6 +1471,7 @@ export component SessionPage inherits Page {
             padding-top: 10px;
             ActionButton {
                 text: root.busy ? "Cancel" : "Back to apps";
+                back-action: true;
                 icon: root.busy ? "close" : "back";
                 want-focus: root.nav == 0;
                 nav(k) => {
@@ -1538,6 +1552,7 @@ export component SettingsPage inherits Page {
     callback remove-theme-packs(int) -> int;
     callback restore-builtin-themes(int) -> int;
     in-out property <int> launch-style;
+    in-out property <bool> navigation-sounds;
     in property <bool> theme-save-failed;
     in-out property <bool> allow-tearing;
     in-out property <int> frame-pacing;
@@ -1553,12 +1568,22 @@ export component SettingsPage inherits Page {
     in-out property <string> shortcut-capture;
     callback update-shortcut(int, string);
     in property <[string]> gamepad-shortcuts;
+    in property <bool> desktop-gamepads;
+    in-out property <int> gamepad-source;
+    in property <int> gamepad-source-override: -1;
+    private property <[string]> gamepad-sources: ["Direct", "Auto", "Steam Input", "All"];
+    private property <string> source-hint: root.gamepad-source-override >= 0
+        ? "HESTIA_GAMEPAD_SOURCE overrides this choice for this session (" + root.gamepad-sources[root.gamepad-source-override] + ")"
+        : root.gamepad-source == 0 ? "Ignore Steam Input and request exclusive access while Hestia has focus"
+        : root.gamepad-source == 1 ? "Use Steam Input only when no direct controller is available"
+        : root.gamepad-source == 2 ? "Only use virtual controllers provided by Steam Input"
+        : "Use both direct and Steam Input controllers. This can duplicate input";
     in-out property <int> gamepad-recording: -1;
     in property <bool> mouse-capture-available;
     callback clear-gamepad(int);
     private property <[string]> gamepad-actions: root.mouse-capture-available
-        ? ["Disconnect", "Toggle statistics", "Toggle mouse capture"]
-        : ["Disconnect", "Toggle statistics"];
+        ? ["Disconnect", "Toggle statistics", "Toggle controller mouse", "Toggle mouse capture"]
+        : ["Disconnect", "Toggle statistics", "Toggle controller mouse"];
     private property <int> gamepad-row: 50;
     in property <bool> touch-controls;
     // The PyroWave decoder renders planar frames, including on Android.
@@ -1594,6 +1619,7 @@ export component SettingsPage inherits Page {
     callback open-deadzones;
     private property <int> controller-tester-row: root.gamepad-row + root.gamepad-actions.length;
     private property <int> deadzones-row: root.controller-tester-row + 1;
+    private property <int> source-row: root.deadzones-row + 1;
     private property <int> tester-return;
     in-out property <bool> testing-controller;
 
@@ -1605,6 +1631,7 @@ export component SettingsPage inherits Page {
     property <[string]> speaker-names: ["Stereo", "5.1 surround", "7.1 surround"];
     property <[string]> launch-styles: ["Flame", "Pulse", "Orbit", "Still"];
     property <int> theme-row: 36;
+    property <int> sounds-row: 39;
     property <int> launch-row: 37;
     property <int> preview-row: 38;
     property <int> statistics-row: 40;
@@ -1633,7 +1660,7 @@ export component SettingsPage inherits Page {
     // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28),
     // Strict GPU-only (48), Vulkan Video decoding (49, desktop), 9…14,
     // Vulkan Video (47), Host audio (16), Media encryption (44), Optimize (17), 18,
-    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts, tester and deadzones (50…54), Report (20),
+    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts, tester, deadzones and source (50…56), Report (20),
     // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33) once unlocked.
     property <int> nav: -1;
     focus-first => {
@@ -1661,7 +1688,8 @@ export component SettingsPage inherits Page {
         }
     }
     property <int> keyboard-count: root.physical-keyboard ? 3 : 0;
-    property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length + (root.tester-available ? 2 : 0);
+    property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length
+        + (root.tester-available ? 2 : 0) + (root.desktop-gamepads ? 1 : 0);
     property <int> debug-count: root.debug-options ? 3 : 0;
     changed debug-options => {
         if (!root.debug-options && root.nav >= 31 && root.nav <= 33) {
@@ -1725,10 +1753,11 @@ export component SettingsPage inherits Page {
             return from + 1 < 100 + root.profile-count ? from + 1 : root.theme-row;
         }
         if (from == root.theme-row) {
-            if (dir > 0) { return root.launch-row; }
+            if (dir > 0) { return root.sounds-row; }
             return root.host-name == "" ? root.theme-row : root.profile-count > 0 ? 100 + root.profile-count - 1 : 18;
         }
-        if (from == root.launch-row) { return dir > 0 ? root.preview-row : root.theme-row; }
+        if (from == root.sounds-row) { return dir > 0 ? root.launch-row : root.theme-row; }
+        if (from == root.launch-row) { return dir > 0 ? root.preview-row : root.sounds-row; }
         if (from == root.preview-row) { return dir > 0 ? 0 : root.launch-row; }
         if (from == 0 && dir < 0) { return root.preview-row; }
         if (from == 35) { return dir > 0 ? 4 : 3; }
@@ -1776,7 +1805,7 @@ export component SettingsPage inherits Page {
         let shortcuts = root.physical-keyboard ? 25 : root.gamepad-row;
         if (from < 0) { return forward ? first : -3; }
         if (from == 18 || from >= 100) { return forward ? root.theme-row : -3; }
-        if (from == root.theme-row) { return forward ? root.launch-row : first == 18 ? 18 : -3; }
+        if (from == root.theme-row || from == root.sounds-row) { return forward ? root.launch-row : first == 18 ? 18 : -3; }
         if (from == root.launch-row || from == root.preview-row) { return forward ? 0 : root.theme-row; }
         if (from >= root.controller-tester-row) { return forward ? 20 : root.gamepad-row; }
         if (from >= root.gamepad-row) { return forward ? (root.tester-available ? root.controller-tester-row : 20) : root.physical-keyboard ? 25 : 16; }
@@ -1877,6 +1906,7 @@ export component SettingsPage inherits Page {
             if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow
                 || event.text == Key.RightArrow || event.text == Key.Return || event.text == Key.PageDown || event.text == Key.PageUp) {
                 root.nav = root.host-name == "" ? root.theme-row : 18;
+                Nav.moved();
                 return accept;
             }
             return reject;
@@ -2000,6 +2030,14 @@ export component SettingsPage inherits Page {
                                 font-size: Theme.caption-size;
                                 wrap: word-wrap;
                             }
+                        }
+                        SwitchRow {
+                            label: "Navigation sounds";
+                            hint: "Play sounds when using a keyboard, remote or controller";
+                            checked <=> root.navigation-sounds;
+                            want-focus: root.at(root.sounds-row);
+                            nav(k) => { return root.move(root.sounds-row, k); }
+                            entered => { root.nav = root.sounds-row; }
                         }
                     }
 
@@ -2550,6 +2588,16 @@ export component SettingsPage inherits Page {
                                 root.open-deadzones();
                             }
                         }
+                        if root.desktop-gamepads: ChoiceRow {
+                            label: "Controller source";
+                            hint: root.source-hint;
+                            options: root.gamepad-sources;
+                            index <=> root.gamepad-source;
+                            want-focus: root.at(root.source-row);
+                            nav(k) => { return root.move(root.source-row, k); }
+                            entered => { root.nav = root.source-row; }
+                            open => { root.sheet = root.source-row; }
+                        }
                     }
 
                     Group {
@@ -2751,13 +2799,28 @@ export component SettingsPage inherits Page {
         width: 100%;
         height: 100%;
         title: root.gamepad-actions[root.gamepad-recording];
-        description: "Hold two or more controller buttons together, then release to save. Press B alone to cancel.";
+        description: (root.gamepad-recording == 2 ? "Left stick moves the cursor, right stick scrolls, A/B click left/right. " : "")
+            + "Hold two or more controller buttons together, then release to save. Press B alone to cancel.";
+        cancel-index: 0;
         options: ["Cancel"];
         current: -1;
         picked(i) => { root.gamepad-recording = -1; }
         dismissed => { root.gamepad-recording = -1; }
     }
-    if root.sheet >= root.gamepad-row: OptionSheet {
+    if root.desktop-gamepads && root.sheet == root.source-row: OptionSheet {
+        width: 100%;
+        height: 100%;
+        title: "Controller source";
+        description: "Applies to all hosts on this device when you save settings.";
+        options: root.gamepad-sources;
+        current: root.gamepad-source;
+        picked(i) => {
+            root.gamepad-source = i;
+            root.sheet = -1;
+        }
+        dismissed => { root.sheet = -1; }
+    }
+    if root.sheet >= root.gamepad-row && root.sheet < root.controller-tester-row: OptionSheet {
         width: 100%;
         height: 100%;
         title: root.gamepad-actions[root.sheet - root.gamepad-row];
@@ -2949,6 +3012,7 @@ export component ToolsPage inherits Page {
         key-pressed(event) => {
             if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
                 root.nav = 9;
+                Nav.moved();
                 return accept;
             }
             return reject;
@@ -3403,6 +3467,7 @@ export component ReportPage inherits Page {
         key-pressed(event) => {
             if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
                 root.nav = 1;
+                Nav.moved();
                 return accept;
             }
             return reject;

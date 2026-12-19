@@ -33,6 +33,8 @@ export component RowText inherits VerticalLayout {
 // the focused row's shadow texture is drawn from it and would be rendered
 // again on every frame of a fade (see `ActionButton` for the other rules).
 export component RowBase inherits Focusable {
+    // Leave space for the section title when navigating up to its first row.
+    reveal-above: Theme.control-height;
     border-radius: Theme.radius - 5px;
     background: root.pressed && !Theme.electric-effects && !Theme.frost-effects ? Theme.border
         : root.pressed || root.focused || root.hovered ? Theme.card-hover : transparent;
@@ -359,6 +361,7 @@ export component BitrateEditor inherits Modal {
                 if (event.text == Key.Back) {
                     Nav.back-taken = true;
                 }
+                Nav.activated(true);
                 root.dismissed();
                 return accept;
             }
@@ -539,6 +542,9 @@ export component FieldRow inherits Rectangle {
                     return root.nav(k);
                 }
                 entered => {
+                    if (Nav.keyboard) {
+                        root.ensure-visible(ScrollBehavior.instant);
+                    }
                     root.entered();
                 }
                 accepted(t) => {
@@ -696,6 +702,7 @@ component OptionItem inherits Focusable {
 // Pick one value out of a list, in a dialog (a sheet on phones). Opens on
 // the current value; up / down and Return, or a tap.
 export component OptionSheet inherits Rectangle {
+    in property <int> cancel-index: -1;
     in property <string> title;
     in property <string> description;
     in property <[string]> options;
@@ -736,6 +743,7 @@ export component OptionSheet inherits Rectangle {
                 spacing: 2px;
                 for option[i] in root.options: OptionItem {
                     text: option;
+                    back-action: i == root.cancel-index;
                     selected: i == root.current;
                     want-focus: i == root.hi;
                     nav(k) => {
@@ -891,6 +899,7 @@ export component ThemePackManager inherits Rectangle {
             spacing: 8px;
             ActionButton {
                 text: "Cancel";
+                back-action: true;
                 want-focus: root.focus-row == root.cancel-row;
                 nav(key) => { return root.move(root.cancel-row, key); }
                 entered => { root.focus-row = root.cancel-row; }

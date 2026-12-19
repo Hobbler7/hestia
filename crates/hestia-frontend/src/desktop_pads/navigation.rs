@@ -6,6 +6,9 @@ use hestia_core::stream::input::buttons::*;
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 const INITIAL_DELAY: Duration = Duration::from_millis(360);
 const REPEAT: Duration = Duration::from_millis(100);
+// Some controllers briefly release and reassert a face button within
+// a few reports. Filter contact bounce per device, only in the menus.
+const BOUNCE: Duration = Duration::from_millis(25);
 const HOLD_BACK: Duration = Duration::from_millis(750);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +21,7 @@ pub enum Navigation {
 #[derive(Default)]
 pub(super) struct MenuInput {
     direction: u32,
+    last_action: Option<(u32, Instant)>,
     repeat: Option<Instant>,
     exit: Option<Instant>,
 }
@@ -74,6 +78,13 @@ impl MenuInput {
         }
         if let Some(action) = [B, A, X, LB, RB].into_iter().find(|key| pressed & key != 0) {
             self.repeat = None;
+            if self
+                .last_action
+                .is_some_and(|(last, at)| last == action && now.saturating_duration_since(at) < BOUNCE)
+            {
+                return None;
+            }
+            self.last_action = Some((action, now));
             return Some(Navigation::Press(action));
         }
         if changed {
@@ -135,6 +146,23 @@ mod tests {
             Some(Navigation::Press(A))
         );
         assert_eq!(nav.tick(later + INITIAL_DELAY), None);
+    }
+
+    #[test]
+    fn a_brief_release_does_not_confirm_or_go_back_twice() {
+        for button in [A, B] {
+            let mut nav = MenuInput::default();
+            let now = Instant::now();
+            let mut report = |down, ms| {
+                let key = if down { button } else { 0 };
+                nav.update(key, key, (0, 0), false, now + Duration::from_millis(ms))
+            };
+            assert_eq!(report(true, 0), Some(Navigation::Press(button)));
+            assert_eq!(report(false, 8), None);
+            assert_eq!(report(true, 12), None);
+            assert_eq!(report(false, 50), None);
+            assert_eq!(report(true, 90), Some(Navigation::Press(button)));
+        }
     }
 
     #[test]

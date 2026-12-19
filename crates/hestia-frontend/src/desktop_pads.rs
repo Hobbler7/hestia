@@ -14,10 +14,11 @@ use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use hestia_core::settings::GamepadSource as Source;
 use log::{debug, info};
 
 use crate::padmap::{self, Layout, PadState, Range};
@@ -61,6 +62,7 @@ struct Pad {
     file: File,
     path: PathBuf,
     name: String,
+    identity: Option<libc::input_id>,
     /// Slot key in the shared controller table.
     id: i32,
     layout: Layout,
@@ -71,11 +73,20 @@ struct Pad {
     rumble: Option<i16>,
     can_rumble: bool,
     menu: navigation::MenuInput,
+    grabbed: bool,
+    grab_error: Option<io::ErrorKind>,
 }
 
 /// Rumble requests from the stream, applied by the controller thread.
 static RUMBLE: Mutex<Vec<(i32, u16, u16)>> = Mutex::new(Vec::new());
 static STREAM_SERIAL: AtomicUsize = AtomicUsize::new(0);
+static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(false);
+
+/// Only direct mode requests exclusive evdev access, and only
+/// while this window is in front. The reader owns all device descriptors.
+pub fn set_window_focused(focused: bool) {
+    WINDOW_FOCUSED.store(focused, Ordering::Release);
+}
 
 pub fn stream_started() {
     tester::controller_tester_active(false);
@@ -131,9 +142,89 @@ impl From<io::Error> for Skip {
     }
 }
 
+/// Steam Input may name its evdev output "Microsoft X-Box 360 pad 0".
+/// Match Valve's virtual product, never a generic Xbox name, the entire
+/// Valve vendor, or the sysfs virtual tree (which includes Bluetooth HID).
+fn steam_virtual(identity: Option<&libc::input_id>, name: &str) -> bool {
+    identity.is_some_and(|id| (id.vendor, id.product) == (0x28de, 0x11ff))
+        || name.to_ascii_lowercase().starts_with("steam virtual gamepad")
+}
+
+static SAVED_SOURCE: Mutex<Source> = Mutex::new(Source::Direct);
+
+/// Applied by the reader thread at its next poll, after a successful save.
+pub(crate) fn set_source(source: Source) {
+    *SAVED_SOURCE.lock().unwrap_or_else(|p| p.into_inner()) = source;
+}
+
+/// An explicit process override never changes the saved preference.
+pub fn source_override() -> Option<Source> {
+    static OVERRIDE: OnceLock<Option<Source>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| match std::env::var("HESTIA_GAMEPAD_SOURCE").as_deref() {
+        Ok("direct") => Some(Source::Direct),
+        Ok("steam") => Some(Source::Steam),
+        Ok("all") => Some(Source::All),
+        Ok("auto") => Some(Source::Auto),
+        Err(_) => None,
+        Ok(other) => {
+            log::warn!("unknown HESTIA_GAMEPAD_SOURCE={other:?}, using device settings");
+            None
+        }
+    })
+}
+
+/// Choose from the complete set of readable gamepads, before assigning
+/// any host slots. Remove old slots first when switching sources.
+fn select_source(source: Source, pads: &mut Vec<Pad>, mut release: impl FnMut(&mut Pad)) -> usize {
+    let direct = pads.iter().any(|pad| !pad.is_steam());
+    let found = pads.len();
+    pads.retain_mut(|pad| {
+        let keep = match source {
+            Source::Auto => !direct || !pad.is_steam(),
+            Source::Direct => !pad.is_steam(),
+            Source::Steam => pad.is_steam(),
+            Source::All => true,
+        };
+        if !keep && pad.sent.is_some() {
+            release(pad);
+        }
+        keep
+    });
+    found - pads.len()
+}
+
 impl Pad {
+    fn is_steam(&self) -> bool {
+        steam_virtual(self.identity.as_ref(), &self.name)
+    }
+
+    fn set_grab(&mut self, exclusive: bool) -> io::Result<()> {
+        if exclusive == self.grabbed {
+            return Ok(());
+        }
+        let request = ioc(IOC_WRITE, 0x90, std::mem::size_of::<libc::c_int>());
+        // SAFETY: EVIOCGRAB takes a scalar flag, not an address.
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), request as _, libc::c_int::from(exclusive)) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.grabbed = exclusive;
+        self.grab_error = None;
+        info!(
+            "controller exclusive access: {} ({})",
+            if exclusive { "acquired" } else { "released" },
+            self.path.display()
+        );
+        Ok(())
+    }
+
+    fn disconnect(&mut self) {
+        self.set_rumble(0, 0);
+        tester::record(self, tester::Event::Disconnected);
+        platform::gamepad_gone(self.id);
+    }
+
     /// Opens `path` if it is a game controller.
-    fn open(path: PathBuf, id: i32) -> Result<Self, Skip> {
+    fn open(path: PathBuf) -> Result<Self, Skip> {
         let open = |write| {
             OpenOptions::new()
                 .read(true)
@@ -181,6 +272,16 @@ impl Pad {
             }
             return Err(Skip::Incompatible);
         }
+        let mut identity = libc::input_id {
+            bustype: 0,
+            vendor: 0,
+            product: 0,
+            version: 0,
+        };
+        let request = ioc(IOC_READ, 0x02, std::mem::size_of_val(&identity));
+        // SAFETY: EVIOCGID writes one input_id into the provided buffer.
+        let identity = (unsafe { libc::ioctl(fd, request as _, &mut identity) } >= 0).then_some(identity);
+
         let mut ranges = [None; 0x20];
         for axis in padmap::AXES {
             if !has_bit(&abs, usize::from(axis)) {
@@ -206,7 +307,8 @@ impl Pad {
             file,
             path,
             name,
-            id,
+            identity,
+            id: 0, // Assigned after source selection.
             layout,
             ranges,
             state: PadState::default(),
@@ -215,14 +317,10 @@ impl Pad {
             rumble: None,
             can_rumble,
             menu: Default::default(),
+            grabbed: false,
+            grab_error: None,
         };
         pad.sync_state()?;
-        info!(
-            "controller connected: {} ({}){}",
-            pad.name,
-            pad.path.display(),
-            if can_rumble { ", rumble" } else { "" }
-        );
         Ok(pad)
     }
 
@@ -312,11 +410,13 @@ impl Pad {
                         tester::record(self, tester::Event::Report);
                         let pressed = self.report();
                         if !platform::streaming()
+                            && WINDOW_FOCUSED.load(Ordering::Acquire)
                             && let Some((buttons, stick, ..)) = self.sent
                             && let Some(action) =
                                 self.menu
                                     .update(buttons, pressed, stick, tester::enabled(), Instant::now())
                         {
+                            debug!("controller {} menu {action:?}", self.id);
                             navigate(action);
                         }
                     }
@@ -409,7 +509,7 @@ pub fn start_with_navigation(navigate: impl Fn(Navigation) + Send + 'static) {
     }
 }
 
-fn scan(pads: &mut Vec<Pad>, next_id: &mut i32) -> String {
+fn scan(pads: &mut Vec<Pad>, next_id: &mut i32, source: Source) -> String {
     let dir = match std::fs::read_dir("/dev/input") {
         Ok(dir) => dir,
         Err(e) => return format!("cannot scan /dev/input ({e})"),
@@ -433,21 +533,35 @@ fn scan(pads: &mut Vec<Pad>, next_id: &mut i32) -> String {
         if !is_event || pads.iter().any(|p| p.path == path) {
             continue;
         }
-        match Pad::open(path, *next_id) {
-            Ok(mut pad) => {
-                *next_id += 1;
-                pad.report();
-                pads.push(pad);
-            }
+        match Pad::open(path) {
+            Ok(pad) => pads.push(pad),
             Err(Skip::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied => denied += 1,
             Err(Skip::Io(_)) => failed += 1,
             Err(Skip::NoSouthButton) => other += 1,
             Err(Skip::Incompatible) => filtered += 1,
         }
     }
+    let ignored = select_source(source, pads, Pad::disconnect);
+    let steam = pads.iter().filter(|p| p.is_steam()).count();
+    let skipped = if source == Source::Steam {
+        "direct"
+    } else {
+        "Steam Input"
+    };
+    for pad in pads.iter_mut().filter(|p| p.sent.is_none()) {
+        pad.id = *next_id;
+        *next_id += 1;
+        info!(
+            "controller connected: {} ({}){}{}",
+            pad.name,
+            pad.path.display(),
+            if pad.is_steam() { ", Steam Input" } else { "" },
+            if pad.can_rumble { ", rumble" } else { "" },
+        );
+    }
     format!(
-        "/dev/input scan found {} gamepads, {denied} nodes denied, {failed} I/O errors, \
-         {other} without BTN_SOUTH, {filtered} rejected by capability checks",
+        "/dev/input scan found {} gamepads ({steam} Steam Input), source {source:?}, {ignored} {skipped} ignored, \
+         {denied} nodes denied, {failed} I/O errors, {other} without BTN_SOUTH, {filtered} rejected by capability checks",
         pads.len()
     )
 }
@@ -457,30 +571,71 @@ fn run(navigate: impl Fn(Navigation)) {
         "hestia-gamepads",
         hestia_core::stream::thread_priority::Role::Interactive,
     );
+    let mut source = Source::default();
     let mut pads: Vec<Pad> = Vec::new();
     let mut next_id = 1;
     let mut scanned: Option<Instant> = None;
     let mut summary = String::new();
     let mut stream_serial = STREAM_SERIAL.load(Ordering::Acquire);
+    let mut focused = false;
     loop {
         let current_serial = STREAM_SERIAL.load(Ordering::Acquire);
         let started = current_serial != stream_serial;
-        if started {
-            stream_serial = current_serial;
+        stream_serial = current_serial;
+        let requested = source_override().unwrap_or_else(|| *SAVED_SOURCE.lock().unwrap_or_else(|p| p.into_inner()));
+        let changed = requested != source;
+        source = requested;
+        let rescan = changed || started || scanned.is_none_or(|at| at.elapsed() >= RESCAN);
+        if rescan {
+            let latest = scan(&mut pads, &mut next_id, source);
             for pad in &mut pads {
-                pad.menu = Default::default();
-                pad.sent = None;
-                pad.report();
+                if started || changed {
+                    pad.menu = Default::default();
+                }
+                if started {
+                    pad.sent = None;
+                }
+                if pad.sent.is_none() {
+                    pad.report();
+                }
             }
-        }
-        if started || scanned.is_none_or(|at| at.elapsed() >= RESCAN) {
-            let latest = scan(&mut pads, &mut next_id);
             if latest != summary || started {
                 info!("controller detection: {latest}");
                 summary = latest;
             }
             scanned = Some(Instant::now());
         }
+        let has_focus = WINDOW_FOCUSED.load(Ordering::Acquire);
+        if has_focus != focused {
+            // A held menu direction must not repeat across a window switch.
+            for pad in &mut pads {
+                pad.menu = Default::default();
+            }
+        }
+        if rescan || has_focus != focused {
+            // A direct device may survive the rescan into Auto or All.
+            // Release its existing grab even when focus hasn't changed.
+            let exclusive = source == Source::Direct && has_focus;
+            pads.retain_mut(|pad| {
+                if let Err(e) = pad.set_grab(exclusive) {
+                    if !exclusive {
+                        // Closing the fd also releases a kernel grab.
+                        log::warn!("cannot release controller {}: {e}, closing it", pad.path.display());
+                        pad.disconnect();
+                        return false;
+                    }
+                    if !focused || pad.grab_error != Some(e.kind()) {
+                        log::warn!(
+                            "cannot acquire exclusive access to {}: {e}, continuing shared",
+                            pad.path.display()
+                        );
+                    }
+                    pad.grab_error = Some(e.kind());
+                }
+                true
+            });
+        }
+        focused = has_focus;
         tester::inventory(&pads, &summary);
         let requests = std::mem::take(&mut *RUMBLE.lock().unwrap_or_else(|p| p.into_inner()));
         for (device, low, high) in requests {
@@ -513,15 +668,18 @@ fn run(navigate: impl Fn(Navigation)) {
             }
         }
         for i in gone.into_iter().rev() {
-            let pad = pads.remove(i);
+            let mut pad = pads.remove(i);
             info!("controller disconnected: {}", pad.name);
-            tester::record(&pad, tester::Event::Disconnected);
-            platform::gamepad_gone(pad.id);
+            pad.disconnect();
+            // Reconsider a Steam-only fallback as soon as the last direct
+            // pad goes away, without waiting for the periodic scan.
+            scanned = None;
         }
-        if !platform::streaming() {
+        if focused && !platform::streaming() {
             let now = Instant::now();
             for pad in &mut pads {
                 if let Some(action) = pad.menu.tick(now) {
+                    debug!("controller {} menu {action:?}", pad.id);
                     navigate(action);
                 }
             }
@@ -530,26 +688,151 @@ fn run(navigate: impl Fn(Navigation)) {
 }
 
 #[cfg(test)]
-#[test]
-fn evdev_query_errors_are_distinct_from_incompatible_capabilities() {
-    assert!(matches!(Pad::open("/dev/null".into(), 1), Err(Skip::Io(_))));
-}
+mod tests {
+    use super::*;
+    use crate::gamepad::Controllers;
+    use crate::padmap::{ABS_RX, ABS_RY, ABS_RZ, ABS_X, ABS_Y, ABS_Z};
 
-#[cfg(test)]
-#[test]
-fn distinguishes_gamepads_from_virtual_keyboards() {
-    let mut keys = [0; 96];
-    let set = |bits: &mut [u8], code: u16| bits[code as usize / 8] |= 1 << (code % 8);
-    set(&mut keys, padmap::BTN_SOUTH);
-    assert!(!gamepad_capabilities(&keys, &[]));
-    assert!(gamepad_capabilities(&keys, &[3]));
-    assert!(gamepad_capabilities(&keys, &[0, 0, 3]));
-    for button in padmap::BTN_DPAD_UP..=padmap::BTN_DPAD_RIGHT {
-        set(&mut keys, button);
+    pub(super) fn pad(id: i32, name: &str) -> Pad {
+        let mut ranges = [None; 0x20];
+        for axis in [ABS_X, ABS_Y, ABS_RX, ABS_RY] {
+            ranges[axis as usize] = Some((-32768, 32767));
+        }
+        for axis in [ABS_Z, ABS_RZ] {
+            ranges[axis as usize] = Some((0, 1023));
+        }
+        Pad {
+            file: std::fs::File::open("/dev/null").unwrap(),
+            path: format!("/dev/input/event{id}").into(),
+            name: name.into(),
+            identity: None,
+            id,
+            layout: Layout::detect(|axis| ranges[axis as usize].is_some()),
+            ranges,
+            state: Default::default(),
+            sync_lost: false,
+            sent: None,
+            rumble: None,
+            can_rumble: false,
+            menu: Default::default(),
+            grabbed: false,
+            grab_error: None,
+        }
     }
-    assert!(gamepad_capabilities(&keys, &[]));
-    // Every key code, with or without absolute pointer axes.
-    assert!(!gamepad_capabilities(&[255; 96], &[]));
-    assert!(!gamepad_capabilities(&[255; 96], &[3]));
-    assert!(!gamepad_capabilities(&[255; 96], &[3, 0, 0, 0, 0, 0, 0, 0]));
+
+    fn steam(id: i32) -> Pad {
+        let mut pad = pad(id, "Microsoft X-Box 360 pad 0");
+        pad.identity = Some(libc::input_id {
+            bustype: 3,
+            vendor: 0x28de,
+            product: 0x11ff,
+            version: 1,
+        });
+        pad
+    }
+
+    #[test]
+    fn steam_virtual_product_does_not_hide_real_xbox_or_valve_hardware() {
+        let mut p = steam(1);
+        assert!(p.is_steam());
+        let id = p.identity.as_mut().unwrap();
+        id.vendor = 0x045e;
+        id.product = 0x028e;
+        assert!(!p.is_steam());
+        let id = p.identity.as_mut().unwrap();
+        id.vendor = 0x28de;
+        id.product = 0x1205;
+        p.name = "Steam Deck".into();
+        assert!(!p.is_steam());
+        assert!(pad(1, "Steam Virtual Gamepad (2)").is_steam());
+        assert!(!pad(2, "Wireless Controller").is_steam());
+    }
+
+    #[test]
+    fn auto_selects_all_direct_pads_before_any_reports_in_either_scan_order() {
+        for reversed in [false, true] {
+            let mut pads = vec![
+                steam(1),
+                pad(2, "Wireless Controller"),
+                pad(3, "Wireless Controller"),
+                steam(4),
+            ];
+            if reversed {
+                pads.reverse();
+            }
+            assert_eq!(select_source(Source::Auto, &mut pads, |_| panic!("unused slot")), 2);
+            assert_eq!(pads.len(), 2);
+            assert!(pads.iter().all(|p| p.id == 2 || p.id == 3));
+        }
+    }
+
+    #[test]
+    fn hotplug_releases_the_steam_slot_before_assigning_the_direct_pad() {
+        let mut slots = Controllers::new();
+        let mut pads = vec![steam(1)];
+        assert_eq!(select_source(Source::Auto, &mut pads, |_| panic!()), 0);
+        pads[0].sent = Some(pads[0].state.snapshot());
+        slots.set(1, 1, (0, 0), (0, 0), (0, 0)).unwrap();
+        pads.push(pad(2, "Wireless Controller"));
+        let mut released = Vec::new();
+        select_source(Source::Auto, &mut pads, |old| {
+            released.push(slots.remove(old.id).unwrap())
+        });
+        assert_eq!(released.len(), 1);
+        assert_eq!((released[0].buttons, released[0].active_mask), (0, 0));
+        let state = slots.set(pads[0].id, 0, (0, 0), (0, 0), (0, 0)).unwrap();
+        assert_eq!((state.index, state.active_mask), (0, 1));
+        assert_eq!(slots.device_of(0), Some(2));
+        pads[0].sent = Some(pads[0].state.snapshot());
+        pads.push(steam(3));
+        assert_eq!(
+            select_source(Source::Auto, &mut pads, |_| panic!("direct pad must stay connected")),
+            1
+        );
+        assert_eq!(pads[0].id, 2);
+    }
+
+    #[test]
+    fn steam_only_and_mixed_setups_can_keep_their_selected_inputs() {
+        let mut virtual_only = vec![steam(1), steam(2)];
+        assert_eq!(select_source(Source::Auto, &mut virtual_only, |_| panic!()), 0);
+        assert_eq!(select_source(Source::Direct, &mut virtual_only, |_| panic!()), 2);
+        let mut mixed = vec![pad(1, "Xbox"), steam(2)];
+        assert_eq!(select_source(Source::All, &mut mixed, |_| panic!()), 0);
+        assert_eq!(select_source(Source::Steam, &mut mixed, |_| panic!()), 1);
+        assert_eq!(mixed[0].id, 2);
+    }
+
+    #[test]
+    fn failure_to_grab_does_not_mark_the_pad_exclusive() {
+        let mut p = pad(1, "Test controller");
+        // The fixture uses /dev/null, so an ioctl must fail. A release
+        // without a successful grab should never issue an ioctl.
+        assert!(p.set_grab(true).is_err());
+        assert!(!p.grabbed);
+        assert!(p.set_grab(false).is_ok());
+    }
+
+    #[test]
+    fn evdev_query_errors_are_distinct_from_incompatible_capabilities() {
+        assert!(matches!(Pad::open("/dev/null".into()), Err(Skip::Io(_))));
+    }
+
+    #[test]
+    fn distinguishes_gamepads_from_virtual_keyboards() {
+        let mut keys = [0; 96];
+        let set = |bits: &mut [u8], code: u16| bits[code as usize / 8] |= 1 << (code % 8);
+        set(&mut keys, padmap::BTN_SOUTH);
+        assert!(!gamepad_capabilities(&keys, &[]));
+        assert!(gamepad_capabilities(&keys, &[3]));
+        assert!(gamepad_capabilities(&keys, &[0, 0, 3]));
+        for button in padmap::BTN_DPAD_UP..=padmap::BTN_DPAD_RIGHT {
+            set(&mut keys, button);
+        }
+        assert!(gamepad_capabilities(&keys, &[]));
+        // Every key code, with or without absolute pointer axes.
+        assert!(!gamepad_capabilities(&[255; 96], &[]));
+        assert!(!gamepad_capabilities(&[255; 96], &[3]));
+        assert!(!gamepad_capabilities(&[255; 96], &[3, 0, 0, 0, 0, 0, 0, 0]));
+    }
 }

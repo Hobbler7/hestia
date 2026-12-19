@@ -6,8 +6,11 @@
 //! motion; the controller's intents take what it can't carry.
 //!
 //! Slint's winit backend runs [`Handler`] before it handles each event, so
-//! keys the stream takes never reach the UI, and touches still do (the UI
-//! decides what they hit, see `hestia_frontend::input`).
+//! keys the stream takes never reach the UI. The UI hit-tests touches in
+//! the stream, while Linux menus use one pointer per tap or drag.
+
+#[cfg(target_os = "linux")]
+mod menu_keys;
 
 use std::sync::{Arc, OnceLock};
 
@@ -29,7 +32,7 @@ static CONTROLLER: OnceLock<Arc<Controller>> = OnceLock::new();
 /// they type and the mouse can't be captured.
 pub(crate) fn install() {
     if let Err(e) = slint::BackendSelector::new()
-        .with_winit_custom_application_handler(Handler)
+        .with_winit_custom_application_handler(Handler::default())
         .select()
     {
         warn!("winit input handler unavailable ({e}): keys go by character, no mouse capture");
@@ -45,6 +48,9 @@ pub(crate) fn connect(controller: &Arc<Controller>) {
 pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
     use hestia_frontend::desktop_pads::Navigation;
     use slint::ComponentHandle;
+    hestia_frontend::desktop_pads::set_window_focused(
+        ui.window().with_winit_window(Window::has_focus).unwrap_or(false),
+    );
     let weak = ui.as_weak();
     hestia_frontend::desktop_pads::start_with_navigation(move |action| {
         let queued = std::time::Instant::now();
@@ -53,11 +59,13 @@ pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
             let focused = ui.window().with_winit_window(Window::has_focus).unwrap_or(false);
             match action {
                 Navigation::ExitTester if focused && ui.get_controller_tester() => {
-                    ui.invoke_go_back();
+                    if ui.invoke_go_back() {
+                        ui.global::<crate::Nav>().invoke_activated(true);
+                    }
                 }
-                Navigation::Press(button) => navigate(&ui, focused, button),
+                Navigation::Press(button) => navigate(&ui, focused, button, false),
                 Navigation::Repeat(button) if queued.elapsed() < std::time::Duration::from_millis(100) => {
-                    navigate(&ui, focused, button);
+                    navigate(&ui, focused, button, true);
                 }
                 _ => {}
             }
@@ -66,7 +74,7 @@ pub(crate) fn start_gamepads(ui: &crate::AppWindow) {
 }
 
 #[cfg(target_os = "linux")]
-fn navigate(ui: &crate::AppWindow, focused: bool, pressed: u32) {
+fn navigate(ui: &crate::AppWindow, focused: bool, pressed: u32, repeat: bool) {
     use hestia_core::stream::input::buttons;
     use hestia_frontend::ui::Screen;
     use slint::ComponentHandle;
@@ -93,6 +101,9 @@ fn navigate(ui: &crate::AppWindow, focused: bool, pressed: u32) {
         buttons::RB => Key::PageDown,
         _ => return,
     };
+    if !repeat && menu_keys::duplicate_pad(pressed) {
+        return;
+    }
     ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
@@ -124,9 +135,79 @@ fn finger_id(id: u64) -> i32 {
     (id % i32::MAX as u64) as i32
 }
 
-pub(crate) struct Handler;
+#[derive(Default)]
+pub(crate) struct Handler {
+    #[cfg(target_os = "linux")]
+    menu: MenuTouch,
+}
+
+// On X11 winit sends CursorMoved alongside the first touch. Drive menus
+// from one contact in logical coordinates so small finger movements don't
+// turn taps into flicks. Leave the stream's multi-touch router untouched.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct MenuTouch {
+    contact: Option<(u64, slint::LogicalPosition)>,
+    dragging: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl MenuTouch {
+    fn cancel(&mut self, window: &slint::Window) {
+        if self.contact.take().is_some() {
+            window.dispatch_event(slint::platform::WindowEvent::PointerExited);
+        }
+    }
+
+    fn dispatch(&mut self, window: &slint::Window, touch: &slint::winit_030::winit::event::Touch) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let point = touch.location.to_logical::<f32>(f64::from(window.scale_factor()));
+        let position = slint::LogicalPosition::new(point.x, point.y);
+        let button = PointerEventButton::Left;
+        if touch.phase == TouchPhase::Started {
+            if self.contact.is_some() {
+                // A second finger cancels a pending tap, it never clicks it.
+                self.cancel(window);
+                return;
+            }
+            self.contact = Some((touch.id, position));
+            self.dragging = false;
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            return;
+        }
+        let Some((id, origin)) = self.contact else { return };
+        if id != touch.id {
+            return;
+        }
+        let moved = (position.x - origin.x).hypot(position.y - origin.y) > 12.0;
+        if moved && !self.dragging && touch.phase == TouchPhase::Ended {
+            // A fast swipe may arrive as down/up with no intermediate sample.
+            self.cancel(window);
+            return;
+        }
+        self.dragging |= moved;
+        match touch.phase {
+            TouchPhase::Moved if self.dragging => window.dispatch_event(WindowEvent::PointerMoved { position }),
+            TouchPhase::Ended => {
+                self.contact = None;
+                let position = if self.dragging { position } else { origin };
+                window.dispatch_event(WindowEvent::PointerReleased { position, button });
+                window.dispatch_event(WindowEvent::PointerExited);
+            }
+            TouchPhase::Cancelled => self.cancel(window),
+            _ => {}
+        }
+    }
+}
 
 impl CustomApplicationHandler for Handler {
+    #[cfg(target_os = "linux")]
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) -> EventResult {
+        menu_keys::finish_batch();
+        EventResult::Propagate
+    }
+
     fn window_event(
         &mut self,
         _event_loop: &ActiveEventLoop,
@@ -151,6 +232,12 @@ impl CustomApplicationHandler for Handler {
                         EventResult::Propagate
                     };
                 }
+                #[cfg(target_os = "linux")]
+                if !controller.stream_active()
+                    && menu_keys::duplicate_key(&event.logical_key, event.state == ElementState::Pressed, event.repeat)
+                {
+                    return EventResult::PreventDefault;
+                }
                 let Some(code) = event.physical_key.to_scancode() else {
                     return EventResult::Propagate;
                 };
@@ -161,7 +248,33 @@ impl CustomApplicationHandler for Handler {
                     EventResult::Propagate
                 }
             }
+            #[cfg(target_os = "linux")]
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } => {
+                // Distinguish mouse emulation from native touch in handheld logs.
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| log::info!("winit received a mouse button press"));
+                EventResult::Propagate
+            }
+            #[cfg(target_os = "linux")]
+            WindowEvent::CursorMoved { .. } if self.menu.contact.is_some() => EventResult::PreventDefault,
+            #[cfg(target_os = "linux")]
+            WindowEvent::Focused(focused) => {
+                hestia_frontend::desktop_pads::set_window_focused(*focused);
+                menu_keys::reset();
+                if !focused && let Some(window) = _slint_window {
+                    self.menu.cancel(window);
+                }
+                EventResult::Propagate
+            }
             WindowEvent::Touch(touch) => {
+                #[cfg(target_os = "linux")]
+                if touch.phase == TouchPhase::Started {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| log::info!("winit received native touchscreen input"));
+                }
                 let phase = match touch.phase {
                     TouchPhase::Started => PointerPhase::Down,
                     TouchPhase::Moved => PointerPhase::Move,
@@ -176,10 +289,16 @@ impl CustomApplicationHandler for Handler {
                 );
                 pointer.pressure = touch.force.map(|f| f.normalized() as f32);
                 if controller.stream_raw_pointer(pointer) {
-                    EventResult::PreventDefault
-                } else {
-                    EventResult::Propagate
+                    return EventResult::PreventDefault;
                 }
+                #[cfg(target_os = "linux")]
+                if let Some(window) = _slint_window
+                    && (self.menu.contact.is_some() || !controller.stream_active())
+                {
+                    self.menu.dispatch(window, touch);
+                    return EventResult::PreventDefault;
+                }
+                EventResult::Propagate
             }
             _ => EventResult::Propagate,
         }
@@ -201,11 +320,93 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[test]
-    fn gamepad_can_launch_an_app_and_go_back_only_in_focused_menus() {
+    fn menu_touch_launches_once_at_scaled_coordinates_and_ignores_cancel_and_drag() {
         use crate::{AppCard, AppWindow};
+        use hestia_frontend::ui::Screen;
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::WindowEvent;
+        use slint::winit_030::winit::event::{DeviceId, Touch, TouchPhase::*};
+        use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        ui.set_starting(false);
+        ui.set_apps(ModelRc::new(VecModel::from(
+            (1..=24)
+                .map(|id| AppCard {
+                    id,
+                    title: format!("App {id}").into(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+        )));
+        ui.show().unwrap();
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        window.set_size(LogicalSize::new(1280.0, 720.0));
+        window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.set_screen(Screen::Apps.index());
+        let launched = Rc::new(RefCell::new(Vec::new()));
+        let calls = launched.clone();
+        ui.on_launch_app(move |id| calls.borrow_mut().push(id));
+        let advance = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        };
+        advance(20);
+        advance(400);
+        let tile = ElementHandle::find_by_accessible_label(&ui, "App 2").next().unwrap();
+        let center = tile.absolute_position();
+        let x = center.x + tile.size().width / 2.0;
+        let y = center.y + tile.size().height / 2.0;
+        let mut menu = super::MenuTouch::default();
+        let mut touch = |id, phase, dy: f32| {
+            menu.dispatch(
+                window,
+                &Touch {
+                    device_id: DeviceId::dummy(),
+                    phase,
+                    id,
+                    force: None,
+                    location: (2.0 * x, 2.0 * (y + dy)).into(),
+                },
+            );
+            advance(16);
+        };
+        touch(1, Started, 0.0);
+        touch(1, Moved, 10.0);
+        touch(1, Ended, 10.0);
+        assert_eq!(*launched.borrow(), [2]);
+        touch(2, Started, 0.0);
+        touch(2, Cancelled, 0.0);
+        touch(3, Started, 0.0);
+        touch(4, Started, 0.0);
+        touch(4, Ended, 0.0);
+        touch(3, Ended, 0.0);
+        touch(6, Started, 0.0);
+        touch(6, Ended, -50.0);
+        assert_eq!(*launched.borrow(), [2]);
+        touch(7, Started, 0.0);
+        touch(7, Ended, 0.0);
+        assert_eq!(*launched.borrow(), [2, 2]);
+        touch(5, Started, 0.0);
+        touch(5, Moved, -70.0);
+        touch(5, Ended, -70.0);
+        advance(500);
+        assert_eq!(*launched.borrow(), [2, 2]);
+        assert!(tile.absolute_position().y < center.y);
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[test]
+    fn gamepad_can_launch_an_app_and_go_back_only_in_focused_menus() {
+        use crate::{AppCard, AppWindow, MenuSound, Nav};
         use hestia_core::stream::input::buttons;
         use hestia_frontend::ui::Screen;
         use slint::platform::WindowEvent;
+        use slint::winit_030::winit::keyboard::{Key, NamedKey};
         use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
         use std::cell::Cell;
         use std::rc::Rc;
@@ -226,13 +427,24 @@ mod tests {
                 title: "Second".into(),
                 ..Default::default()
             },
+            AppCard {
+                id: 3,
+                title: "Third".into(),
+                ..Default::default()
+            },
         ])));
         ui.show().unwrap();
         ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
         ui.set_screen(Screen::Apps.index());
+        let sounds = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = sounds.clone();
+        ui.global::<Nav>()
+            .on_play_sound(move |sound| recorded.borrow_mut().push(sound));
         let launched = Rc::new(Cell::new(0));
         let last = launched.clone();
-        ui.on_launch_app(move |id| last.set(id));
+        ui.on_launch_app(move |id| {
+            assert_eq!(last.replace(id), 0, "one activation per press");
+        });
         let back = Rc::new(Cell::new(false));
         let called = back.clone();
         ui.on_back_to_hosts(move || called.set(true));
@@ -241,19 +453,40 @@ mod tests {
             slint::platform::update_timers_and_animations();
         };
         settle();
-        super::navigate(&ui, true, buttons::DOWN);
+        super::navigate(&ui, true, buttons::DOWN, false);
         settle();
-        super::navigate(&ui, true, buttons::RIGHT);
+        // Some desktop layouts deliver the keyboard arrow first.
+        let right = Key::Named(NamedKey::ArrowRight);
+        assert!(!super::menu_keys::duplicate_key(&right, true, false));
+        let text = slint::platform::Key::RightArrow.into();
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text });
+        super::navigate(&ui, true, buttons::RIGHT, false);
+        assert!(!super::menu_keys::duplicate_key(&right, false, false));
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: slint::platform::Key::RightArrow.into(),
+        });
         settle();
-        super::navigate(&ui, false, buttons::A);
+        super::navigate(&ui, false, buttons::A, false);
         ui.set_gamepad_recording(0);
-        super::navigate(&ui, true, buttons::A);
+        super::navigate(&ui, true, buttons::A, false);
         ui.set_gamepad_recording(-1);
         assert_eq!(launched.get(), 0);
-        super::navigate(&ui, true, buttons::A);
+        super::navigate(&ui, true, buttons::A, false);
+        let enter = Key::Named(NamedKey::Enter);
+        assert!(super::menu_keys::duplicate_key(&enter, true, false));
+        assert!(super::menu_keys::duplicate_key(&enter, false, false));
         assert_eq!(launched.get(), 2);
-        super::navigate(&ui, true, buttons::B);
+        super::navigate(&ui, true, buttons::B, false);
         assert!(back.get());
+        assert_eq!(
+            *sounds.borrow(),
+            [
+                MenuSound::Navigate,
+                MenuSound::Navigate,
+                MenuSound::Confirm,
+                MenuSound::Back
+            ]
+        );
     }
 
     #[test]

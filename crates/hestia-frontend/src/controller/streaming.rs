@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use hestia_core::diagnosis::{self, Bottleneck, SpikeHistory};
 use hestia_core::report::StatsSample;
-use hestia_core::shortcuts::{ShortcutAction, Shortcuts};
+use hestia_core::shortcuts::{GamepadAction, ShortcutAction, Shortcuts};
 use hestia_core::stream::input::{GamepadState, Modifiers};
 use hestia_core::stream::{InputEvent, SessionListener, StreamEvent, StreamStats};
 use hestia_core::{HostSnapshot, LaunchedSession, ManagedStream, StreamHost};
@@ -19,6 +19,7 @@ use log::{info, warn};
 use super::launch::{Launch, LaunchAudio, LaunchStatus};
 use super::report::{self, SharedReport};
 use super::{Controller, Shared, spawn};
+use crate::controller_mouse::{self, ControllerMouse};
 use crate::gamepad::{MAX_CONTROLLERS, ShortcutState};
 use crate::input::{PointerPhase, RawPointer};
 use crate::presentation::{Presentation, UiPresenter};
@@ -63,6 +64,7 @@ pub(super) struct ActiveStream {
     /// Type printable ASCII from the on-screen keyboard as key taps.
     ascii_as_keys: bool,
     input: StreamInput,
+    controller_mouse: ControllerMouse,
     pad_shortcuts: [ShortcutState; MAX_CONTROLLERS],
     report: SharedReport,
     decode: Arc<DecodeStats>,
@@ -920,6 +922,7 @@ impl Controller {
             host_id,
             ascii_as_keys: listener.ascii_as_keys,
             input,
+            controller_mouse: ControllerMouse::default(),
             pad_shortcuts: Default::default(),
             report: session_report,
             decode,
@@ -1069,7 +1072,8 @@ impl Controller {
             let stale = matches!((guard.as_ref(), generation), (Some(a), Some(g)) if a.generation != g);
             if stale { None } else { guard.take() }
         };
-        let Some(active) = active else { return };
+        let Some(mut active) = active else { return };
+        active.controller_mouse.pause(|event| active.out.send(&event));
         active.present.close();
         let c = self.clone();
         spawn("hestia-stream-stop", move || {
@@ -1398,6 +1402,12 @@ impl Controller {
         true
     }
 
+    /// Keep platform touch handling on the native multi-finger path for
+    /// the entire session, including when the stream menu has focus.
+    pub fn stream_active(&self) -> bool {
+        self.active_stream().is_some()
+    }
+
     /// Whether the stream has the keyboard now, for platform key hooks: keys
     /// it should keep from the toolkit even when they aren't for the host
     /// (the presses a window is sent for keys already held when it gets the
@@ -1421,7 +1431,13 @@ impl Controller {
     pub fn stream_input_focus(self: &Shared, focused: bool) {
         let capture = {
             let mut guard = self.active_stream();
-            let Some(ActiveStream { input, out, .. }) = guard.as_mut() else {
+            let Some(ActiveStream {
+                input,
+                out,
+                controller_mouse,
+                ..
+            }) = guard.as_mut()
+            else {
                 return;
             };
             if input.focused == focused {
@@ -1430,6 +1446,7 @@ impl Controller {
             let was = input.captured();
             input.focused = focused;
             if !focused {
+                controller_mouse.pause(|event| out.send(&event));
                 input.reset_touch(|event| out.send(&event));
                 out.release_all();
             }
@@ -1801,17 +1818,52 @@ impl Controller {
 
     /// Take local commands out of the controller state before forwarding it.
     pub(super) fn stream_gamepad(self: &Shared, mut state: GamepadState) {
-        let action = {
+        let (action, toggled, timer) = {
             let mut guard = self.active_stream();
             let Some(active) = guard.as_mut() else { return };
             let pad = &mut active.pad_shortcuts[usize::from(state.index)];
-            let action = pad.route(&mut state, active.out.shortcuts.gamepad, active.input.focused);
-            active.out.send(&InputEvent::Gamepad(state));
-            action
+            let focused = active.input.focused;
+            let action = pad.route(&mut state, active.out.shortcuts.gamepad, focused);
+            let mouse = &mut active.controller_mouse;
+            let send = |event| active.out.send(&event);
+            let toggled = (action == Some(GamepadAction::ControllerMouse)).then(|| mouse.toggle(state, send));
+            let timer = mouse
+                .route(state, focused, Instant::now(), send)
+                .then_some(active.generation);
+            (action, toggled, timer)
         };
-        if let Some(action) = action {
+        if let Some(generation) = timer {
+            self.schedule_controller_mouse(generation);
+        }
+        if let Some(enabled) = toggled {
+            info!("controller mouse enabled={enabled} slot={}", state.index);
+            self.toast(if enabled {
+                "Controller mouse on. Left stick moves, right stick scrolls, A/B click left/right."
+            } else {
+                "Controller mouse off"
+            });
+        }
+        if let Some(GamepadAction::Shortcut(action)) = action {
             self.run_shortcut(action);
         }
+    }
+
+    fn schedule_controller_mouse(self: &Shared, generation: u64) {
+        let c = self.clone();
+        self.ui_after(controller_mouse::INTERVAL, move |_| {
+            let again = {
+                let mut guard = c.active_stream();
+                let Some(active) = guard.as_mut().filter(|a| a.generation == generation) else {
+                    return;
+                };
+                active
+                    .controller_mouse
+                    .tick(Instant::now(), |event| active.out.send(&event))
+            };
+            if again {
+                c.schedule_controller_mouse(generation);
+            }
+        });
     }
 
     /// Text and deletions from the on-screen keyboard, typed on the host.

@@ -150,6 +150,8 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   motion. If the compositor refuses, the mouse stays absolute. Buttons and
   scroll. `Ctrl+Alt+Shift+Q` disconnects, `Ctrl+Alt+Shift+S` toggles
   statistics; Settings changes the shortcuts.
+- On **Linux touchscreens**, tap a host or app to open it. Drag to browse
+  the grid or hold a host to open its options.
 - **Touch modes** (stream menu, remembered): *trackpad* (default; tap
   clicks, hold right-clicks, tap then drag drags), *mouse* (the cursor goes
   where you touch) and *touchscreen* (every finger reaches the host as a real
@@ -168,11 +170,39 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   Linux also supports the left stick. Hold a direction to repeat, press
   LB/RB to page through hosts or apps and jump between settings groups,
   or press X on a host to open its options.
+- **Navigation sounds** play when you move, confirm or go back with a
+  keyboard, controller or TV remote. To mute them on this device, turn off
+  **Settings → Appearance → Navigation sounds** and select **Save**.
+- **Controller source on Linux** defaults to **Direct**. Choose a source
+  in **Settings → Controllers → Controller source** and select **Save**.
+  The change takes effect immediately for menus, the tester and streaming
+  on this device, across all hosts.
+  - **Direct** ignores Steam Input virtual controllers.
+  - **Auto** prefers direct controllers and falls back to Steam Input.
+  - **Steam Input** uses only Steam's virtual controllers.
+  - **All** keeps both sources for mixed setups and can duplicate input.
+
+  For a temporary override, set `HESTIA_GAMEPAD_SOURCE` to `direct`,
+  `auto`, `steam` or `all`. The override lasts for that run only.
+  In `direct` mode Hestia skips Steam virtual gamepads and asks Linux
+  for exclusive access to the selected gamepads while the window has
+  focus. Switching windows releases them. If access fails, Hestia logs
+  a warning and keeps reading in shared mode. In the menus, matching
+  controller and keyboard actions within 80 ms count as a single press.
+  For confirmation, Hestia also filters a matching Enter or Space during
+  the first frame of the new page and for 160 ms afterward. A second
+  press on the same controller still works immediately.
 - **Controller shortcuts** are off by default. In **Settings → Controller
-  shortcuts**, select Disconnect, Toggle statistics or (on desktop) Toggle
-  mouse capture. Hold two or more buttons on one controller, then release
-  to save. Press B alone to cancel. Choose Edit to change or disable a
-  combination. Keyboard shortcuts keep working alongside them.
+  shortcuts**, select Disconnect, Toggle statistics, Toggle controller
+  mouse or (on desktop) Toggle mouse capture. Hold two or more buttons
+  on one controller, then release to save. Press B alone to cancel. Choose
+  Edit to change or disable a combination. Keyboard shortcuts keep working
+  alongside them.
+- To use a controller as a **mouse during a stream**, assign a combination
+  such as Back + R3 to **Toggle controller mouse**. Press it to switch that
+  pad between gameplay and mouse control. The left stick moves the cursor,
+  the right stick scrolls, and A and B act as the left and right mouse
+  buttons. Hold A while moving to drag. Other pads keep working as usual.
 - **Keyboard bar** in the stream menu: a text field (opens the on-screen
   keyboard) typed on the host, plus Esc, Tab, Enter, Backspace, Win,
   Alt+Tab and Alt+F4.
