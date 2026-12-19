@@ -202,6 +202,12 @@ impl MenuTouch {
 }
 
 impl CustomApplicationHandler for Handler {
+    #[cfg(target_os = "linux")]
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) -> EventResult {
+        menu_keys::finish_batch();
+        EventResult::Propagate
+    }
+
     fn window_event(
         &mut self,
         _event_loop: &ActiveEventLoop,
