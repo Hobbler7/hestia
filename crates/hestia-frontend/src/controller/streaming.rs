@@ -2,7 +2,7 @@
 //! frames and forwards keyboard, mouse and touch input to the host.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -383,6 +383,13 @@ struct CursorShared {
     /// The overlay's on-screen visibility. When it flips, the platform's own
     /// pointer hides or returns so only one cursor is ever visible.
     shown: AtomicBool,
+    /// How many host cursor states arrived this stream. The report counts
+    /// them: zero means the cursor channel never reached the client, the
+    /// first thing to check when the overlay does not draw.
+    received: AtomicU64,
+    /// True once the overlay was actually shown at least once — proof the
+    /// whole chain (receive, parse, UI callback, slint) worked end to end.
+    ever_shown: AtomicBool,
 }
 
 impl CursorShared {
@@ -422,6 +429,12 @@ impl CursorShared {
         position_valid: bool,
     ) {
         self.mode.store(true, Ordering::Relaxed);
+        let n = self.received.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 {
+            info!(
+                "cursor: host state #1 (x {x}, y {y} of {width}x{height}, visible {visible}, position valid {position_valid})"
+            );
+        }
         let driven_locally =
             self.local_at.lock().unwrap_or_else(|p| p.into_inner()).is_some();
         // A degenerate dimension means nothing sane to normalize against;
@@ -453,6 +466,9 @@ impl CursorShared {
             let slot = *shared.slot.lock().unwrap_or_else(|p| p.into_inner());
             if shared.shown.swap(slot.visible, Ordering::Relaxed) != slot.visible {
                 platform::set_pointer_hidden(slot.visible);
+                if slot.visible {
+                    shared.ever_shown.store(true, Ordering::Relaxed);
+                }
             }
             ui.set_stream_cursor(slot.visible, slot.nx, slot.ny);
         });
@@ -461,6 +477,7 @@ impl CursorShared {
     /// Hides an overlay the Stats tick found stale: the host stopped
     /// publishing states, so its position is no longer real.
     fn hide_stale(self: &Arc<Self>, controller: &Shared) {
+        info!("cursor: hiding overlay — no host state for 3 s (channel quiet, or the cursor went back into video)");
         *self.at.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.shown.store(false, Ordering::Relaxed);
         platform::set_pointer_hidden(false);
@@ -1322,6 +1339,7 @@ impl Controller {
                 microphone,
                 radio,
                 input,
+                cursor,
                 ..
             } = active;
             drop(microphone);
@@ -1381,6 +1399,33 @@ impl Controller {
                             video.origin.1,
                             input.scale()
                         ),
+                    );
+                }
+                // Cursor mode (phase 3): did the host's cursor states reach
+                // this client at all, and did the overlay ever draw? Zero
+                // received means the channel never arrived; received but
+                // never shown means the client dropped them before the UI.
+                {
+                    let received = cursor.received.load(Ordering::Relaxed);
+                    r.field("Cursor mode", "host states received", received);
+                    r.field(
+                        "Cursor mode",
+                        "overlay ever shown",
+                        if cursor.ever_shown.load(Ordering::Relaxed) {
+                            "yes"
+                        } else {
+                            "no"
+                        },
+                    );
+                    let age = cursor
+                        .at
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .map(|at| at.elapsed().as_millis());
+                    r.field(
+                        "Cursor mode",
+                        "last state age at end",
+                        age.map(|ms| format!("{ms} ms")).unwrap_or_else(|| "never".into()),
                     );
                 }
                 r.decoder_totals(
