@@ -692,8 +692,19 @@ fn controller_shortcuts_work_without_a_keyboard_and_follow_pointer_support() {
     assert_eq!(recording.get(), -1);
     tap("Toggle statistics");
     assert_eq!(recording.get(), 1);
+    tap("Cancel");
+    tap("Toggle controller mouse");
+    assert_eq!(recording.get(), 2);
     ui.set_gamepad_recording(-1);
-    ui.set_cfg_gamepad_shortcuts(Rc::new(slint::VecModel::from(vec!["".into(), "Back+X".into(), "".into()])).into());
+    ui.set_cfg_gamepad_shortcuts(
+        Rc::new(slint::VecModel::from(vec![
+            "".into(),
+            "Back+X".into(),
+            "".into(),
+            "".into(),
+        ]))
+        .into(),
+    );
     settle();
     tap("Toggle statistics");
     tap("Disable shortcut");
@@ -702,7 +713,7 @@ fn controller_shortcuts_work_without_a_keyboard_and_follow_pointer_support() {
     ui.set_stream_pointer_capture_available(true);
     settle();
     tap("Toggle mouse capture");
-    assert_eq!(recording.get(), 2);
+    assert_eq!(recording.get(), 3);
     ui.set_screen(0);
     settle();
     assert_eq!(recording.get(), -1);

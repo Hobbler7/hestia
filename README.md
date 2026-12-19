@@ -171,10 +171,16 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   LB/RB to page through hosts or apps and jump between settings groups,
   or press X on a host to open its options.
 - **Controller shortcuts** are off by default. In **Settings → Controller
-  shortcuts**, select Disconnect, Toggle statistics or (on desktop) Toggle
-  mouse capture. Hold two or more buttons on one controller, then release
-  to save. Press B alone to cancel. Choose Edit to change or disable a
-  combination. Keyboard shortcuts keep working alongside them.
+  shortcuts**, select Disconnect, Toggle statistics, Toggle controller
+  mouse or (on desktop) Toggle mouse capture. Hold two or more buttons
+  on one controller, then release to save. Press B alone to cancel. Choose
+  Edit to change or disable a combination. Keyboard shortcuts keep working
+  alongside them.
+- To use a controller as a **mouse during a stream**, assign a combination
+  such as Back + R3 to **Toggle controller mouse**. Press it to switch that
+  pad between gameplay and mouse control. The left stick moves the cursor,
+  the right stick scrolls, and A and B act as the left and right mouse
+  buttons. Hold A while moving to drag. Other pads keep working as usual.
 - **Keyboard bar** in the stream menu: a text field (opens the on-screen
   keyboard) typed on the host, plus Esc, Tab, Enter, Backspace, Win,
   Alt+Tab and Alt+F4.

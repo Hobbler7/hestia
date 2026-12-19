@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use hestia_core::nvhttp::{AppInfo, PairingOutcome, PairingPin};
 use hestia_core::settings::ControllerDeadzones;
-use hestia_core::shortcuts::{ShortcutAction, ShortcutBinding, Shortcuts};
+use hestia_core::shortcuts::{GamepadAction, ShortcutAction, ShortcutBinding, Shortcuts};
 use hestia_core::{DeviceInfo, HestiaClient, HostSnapshot, Preset, presets};
 use log::{info, warn};
 
@@ -272,7 +272,7 @@ impl Controller {
             ui.set_settings_host_name(host_name);
             ui.set_physical_keyboard(platform::has_physical_keyboard());
             ui.set_shortcut_labels(shortcut_labels(shortcuts));
-            ui.set_gamepad_shortcut_labels(ShortcutAction::ALL.map(|action| shortcuts.gamepad.label(action)));
+            ui.set_gamepad_shortcut_labels(GamepadAction::ALL.map(|action| shortcuts.gamepad.label(action)));
             view::load_settings_into(ui, &settings, platform::native_display());
             self.push_profiles();
         }
@@ -1338,7 +1338,7 @@ impl Controller {
 
     /// Settings opens a recorder for one action, or closes it with -1.
     pub fn record_gamepad_shortcut(self: &Shared, which: i32) {
-        let Some(action) = ShortcutAction::from_index(which) else {
+        let Some(action) = GamepadAction::from_index(which) else {
             platform::record_gamepad(None);
             return;
         };
@@ -1355,12 +1355,12 @@ impl Controller {
     }
 
     pub fn clear_gamepad_shortcut(self: &Shared, which: i32) {
-        if let Some(action) = ShortcutAction::from_index(which) {
+        if let Some(action) = GamepadAction::from_index(which) {
             self.save_gamepad_shortcut(action, 0);
         }
     }
 
-    fn save_gamepad_shortcut(self: &Shared, action: ShortcutAction, mask: u32) {
+    fn save_gamepad_shortcut(self: &Shared, action: GamepadAction, mask: u32) {
         let Some(core) = self.core() else { return };
         let mut settings = core.settings();
         let bindings = &mut settings.shortcuts.gamepad;
@@ -1368,7 +1368,7 @@ impl Controller {
             self.toast(format!("Invalid shortcut: {why}"));
             return;
         }
-        let labels = ShortcutAction::ALL.map(|a| bindings.label(a));
+        let labels = GamepadAction::ALL.map(|a| bindings.label(a));
         match core.set_settings(settings) {
             Ok(()) => {
                 self.ui(move |ui| ui.set_gamepad_shortcut_labels(labels));

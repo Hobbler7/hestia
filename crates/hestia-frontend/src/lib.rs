@@ -17,6 +17,7 @@
 
 mod clipsync;
 pub mod controller;
+mod controller_mouse;
 #[cfg(target_os = "linux")]
 pub mod desktop_pads;
 mod gamepad;

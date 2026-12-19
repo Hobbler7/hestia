@@ -1557,8 +1557,8 @@ export component SettingsPage inherits Page {
     in property <bool> mouse-capture-available;
     callback clear-gamepad(int);
     private property <[string]> gamepad-actions: root.mouse-capture-available
-        ? ["Disconnect", "Toggle statistics", "Toggle mouse capture"]
-        : ["Disconnect", "Toggle statistics"];
+        ? ["Disconnect", "Toggle statistics", "Toggle controller mouse", "Toggle mouse capture"]
+        : ["Disconnect", "Toggle statistics", "Toggle controller mouse"];
     private property <int> gamepad-row: 50;
     in property <bool> touch-controls;
     // The PyroWave decoder renders planar frames, including on Android.
@@ -1633,7 +1633,7 @@ export component SettingsPage inherits Page {
     // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28),
     // Strict GPU-only (48), Vulkan Video decoding (49, desktop), 9…14,
     // Vulkan Video (47), Host audio (16), Media encryption (44), Optimize (17), 18,
-    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts, tester and deadzones (50…54), Report (20),
+    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts, tester and deadzones (50…55), Report (20),
     // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33) once unlocked.
     property <int> nav: -1;
     focus-first => {
@@ -2751,7 +2751,8 @@ export component SettingsPage inherits Page {
         width: 100%;
         height: 100%;
         title: root.gamepad-actions[root.gamepad-recording];
-        description: "Hold two or more controller buttons together, then release to save. Press B alone to cancel.";
+        description: (root.gamepad-recording == 2 ? "Left stick moves the cursor, right stick scrolls, A/B click left/right. " : "")
+            + "Hold two or more controller buttons together, then release to save. Press B alone to cancel.";
         options: ["Cancel"];
         current: -1;
         picked(i) => { root.gamepad-recording = -1; }

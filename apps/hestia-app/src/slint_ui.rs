@@ -543,7 +543,7 @@ impl View for SlintView<'_> {
         self.0.set_cfg_shortcut_stats(stats.into());
         self.0.set_cfg_shortcut_capture(capture.into());
     }
-    fn set_gamepad_shortcut_labels(&self, labels: [String; 3]) {
+    fn set_gamepad_shortcut_labels(&self, labels: [String; 4]) {
         self.0.set_cfg_gamepad_shortcuts(strings(labels.into()));
     }
     fn finish_gamepad_recording(&self, which: i32) -> bool {
