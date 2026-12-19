@@ -1115,6 +1115,16 @@ impl Controller {
             }
             return Err("cancelled".into());
         }
+        // The stream supplies the cursor either way — the host's burned into
+        // the video, or the overlay drawing it from cursor-state messages —
+        // so the Android system pointer would be a second cursor on top of
+        // it. Hide it for the whole stream; end_stream's cursor.finish()
+        // hands it back. Burned-in mode has no overlay whose schedule() would
+        // otherwise hide it, so this is what keeps that mode to one cursor.
+        // (After the guard above: a cancelled launch never reaches
+        // end_stream's cursor.finish(), so hiding here would strand the
+        // pointer hidden.)
+        platform::set_pointer_hidden(true);
         let microphone = session.microphone();
         if ask_microphone && microphone.is_none() {
             microphone_notice = Some(microphone::NOT_TAKEN);
