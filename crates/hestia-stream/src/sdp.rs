@@ -398,9 +398,15 @@ pub fn build_announce(p: &AnnounceParams) -> String {
         }
     }
     a("x-nv-video[0].dynamicRangeMode", u8::from(p.format.ten_bit).to_string());
-    if p.cursor_mode {
-        a("x-hermes-video[0].cursorMode", "1".into());
-    }
+    // Always state the cursor preference: "1" = the client draws the host
+    // cursor from cursor-state messages, "0" = the host burns it into video.
+    // Sending it explicitly makes this session authoritative, so the host's
+    // global default (for clients that express no preference, e.g. Moonlight)
+    // can never override the user's choice here.
+    a(
+        "x-hermes-video[0].cursorMode",
+        if p.cursor_mode { "1" } else { "0" }.into(),
+    );
     if p.format.ten_bit && !p.format.yuv444 {
         match p.format.codec {
             VideoCodec::Hevc if p.hevc_dolby_vision => a("x-hermes-video[0].dolbyVision81", "1".into()),
@@ -638,6 +644,9 @@ a=fmtp:97 surround-params=88001234567\n";
         };
         let sdp = build_announce(&p);
         assert!(!sdp.contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        // The preference is always stated: off is an explicit "host burns it",
+        // not an absence that would let the host default take over.
+        assert!(sdp.contains("a=x-hermes-video[0].cursorMode:0"));
         let mut cursor = p.clone();
         cursor.cursor_mode = true;
         assert!(build_announce(&cursor).contains("a=x-hermes-video[0].cursorMode:1"));
