@@ -14,8 +14,9 @@ over WAN, is a goal for the distant future; until then, GameStream it is.
 
 Sunshine and Apollo speak GameStream too, so Hestia RS may connect to them,
 but only as a side effect: they aren't a target, nothing is tested against
-them, and features are designed around what Hermes offers. Likewise on the
-desktop, the target is **Wayland**; X11 isn't one.
+them, and features are designed around what Hermes offers. On Linux the
+desktop target is **Wayland**. [Windows x64 support](#windows-x64-experimental)
+is experimental.
 
 > **Status: prototype.** It streams from Hermes hosts on Linux and Android
 > (nightly builds below). Noticeable lag remains and is being studied: the
@@ -295,6 +296,8 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 
 - **Desktop Linux on Wayland** and **Android** 8+ (NativeActivity,
   universal APK).
+- **Windows x64** (experimental) has a desktop GUI and CLI with software
+  H.264 decoding, stereo audio, keyboard and mouse input.
 - **Android TV**: launcher banner and entry, nothing touch-only, and the
   whole app works with a remote. The arrows move an ember focus glow over
   every control, left/right change a settings row's value, and the focused
@@ -404,6 +407,29 @@ and build again.
 
 Build with `--release` to measure anything: debug builds compile OpenH264
 and the colour conversion without optimisation.
+
+### Windows x64 (experimental)
+
+Install Rust with the `x86_64-pc-windows-msvc` toolchain, Visual Studio
+Build Tools with **Desktop development with C++** and the Windows SDK,
+and CMake. Put `nasm` on `PATH` for faster OpenH264 decoding.
+
+Run these commands in PowerShell from the repository root. The CMake
+setting lets CMake 4 build the bundled Opus sources.
+
+```powershell
+$env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+cargo build --release -p hestia-app -p hestia-cli
+.\target\release\hestia.exe check-decode --backend software --codec h264 --height 720 --fps 30
+.\target\release\hestia-app.exe
+```
+
+The Windows CI job also uploads both executables as the
+`hestia-rs-windows-x86_64` artifact. The CLI decode check uses a bundled clip
+and works without a host. For a first stream, choose **Auto** or **H.264**
+and stereo audio. Hardware decoding, HDR and physical gamepads are not yet
+supported on Windows. If the OpenGL driver cannot open the window, set
+`$env:SLINT_BACKEND = "winit-software"` before launching the GUI.
 
 ### Android
 

@@ -3,10 +3,10 @@
 pub type Result = std::result::Result<Option<Vec<u8>>, String>;
 pub type Completion = Box<dyn FnOnce(Result) + Send>;
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "android"))]
 pub struct Picker;
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "android"))]
 impl Picker {
     pub fn new() -> Self {
         Self
@@ -35,19 +35,6 @@ impl Picker {
             })();
             done(result);
         });
-    }
-}
-
-#[cfg(not(any(target_os = "android", target_os = "linux")))]
-pub struct Picker;
-
-#[cfg(not(any(target_os = "android", target_os = "linux")))]
-impl Picker {
-    pub fn new() -> Self {
-        Self
-    }
-    pub fn open(&self, done: Completion) {
-        done(Err("Theme pack selection is available on Android and Linux.".into()));
     }
 }
 

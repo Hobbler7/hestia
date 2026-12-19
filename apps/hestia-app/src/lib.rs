@@ -70,6 +70,7 @@ fn run_window(
     appearance::install(&ui, data_dir.clone(), picker);
     menu_sounds::install(&ui);
     ui.set_is_android(cfg!(target_os = "android"));
+    ui.set_software_video_only(hestia_media::video_decoder::SOFTWARE_VIDEO_ONLY);
     #[cfg(target_os = "android")]
     ui.set_has_touch_input(!matches!(
         app.config().touchscreen(),

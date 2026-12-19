@@ -13,3 +13,8 @@ log.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Include interfaces whose only IPv6 address is link-local for mDNS and WoL.
+if-addrs = { version = "0.16", features = ["link-local"] }
+windows-sys = { workspace = true, features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"] }

@@ -135,6 +135,38 @@ fn finger_id(id: u64) -> i32 {
     (id % i32::MAX as u64) as i32
 }
 
+/// The controller expects Linux KEY_* positions. Windows set 1 scan codes
+/// share the base block, but extended keys and F13–F24 have different codes.
+#[cfg(any(windows, test))]
+fn windows_key_code(scan: u32) -> Option<u32> {
+    Some(match scan {
+        0x45 | 0xe046 => 119, // Pause
+        0x01..=0x53 | 0x56..=0x58 => scan,
+        0x64..=0x6e => 183 + (scan - 0x64),       // F13–F23
+        0x76 => 194,                              // F24
+        0x73 => 89,                               // ABNT2 /?
+        0x7e => 121,                              // keypad comma
+        0xe01c => 96,                             // keypad Enter
+        0xe01d => 97,                             // right Ctrl
+        0xe035 => 98,                             // keypad divide
+        0xe037 | 0x54 => 99,                      // Print Screen
+        0xe038 => 100,                            // right Alt
+        0xe045 => 69,                             // Num Lock
+        0xe047 => 102,                            // Home
+        0xe048 => 103,                            // Up
+        0xe049 => 104,                            // Page Up
+        0xe04b => 105,                            // Left
+        0xe04d => 106,                            // Right
+        0xe04f => 107,                            // End
+        0xe050 => 108,                            // Down
+        0xe051 => 109,                            // Page Down
+        0xe052 => 110,                            // Insert
+        0xe053 => 111,                            // Delete
+        0xe05b..=0xe05d => 125 + (scan - 0xe05b), // left/right Windows, Menu
+        _ => return None,
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct Handler {
     #[cfg(target_os = "linux")]
@@ -238,7 +270,10 @@ impl CustomApplicationHandler for Handler {
                 {
                     return EventResult::PreventDefault;
                 }
-                let Some(code) = event.physical_key.to_scancode() else {
+                let code = event.physical_key.to_scancode();
+                #[cfg(windows)]
+                let code = code.and_then(windows_key_code);
+                let Some(code) = code else {
                     return EventResult::Propagate;
                 };
                 let pressed = event.state == ElementState::Pressed;
@@ -317,6 +352,19 @@ impl CustomApplicationHandler for Handler {
 #[cfg(test)]
 mod tests {
     use super::finger_id;
+
+    #[test]
+    fn windows_scan_codes_preserve_distinct_physical_keys() {
+        use super::windows_key_code as key;
+        assert_eq!(key(0x11), Some(17)); // W
+        assert_eq!((key(0x48), key(0xe048)), (Some(72), Some(103))); // keypad 8, Up
+        assert_eq!((key(0x1d), key(0xe01d)), (Some(29), Some(97)));
+        assert_eq!((key(0x45), key(0xe045)), (Some(119), Some(69)));
+        assert_eq!((key(0x64), key(0x76)), (Some(183), Some(194)));
+        assert_eq!(key(0x73), Some(89));
+        assert_eq!(key(0xe020), None); // volume mute stays local
+        assert_eq!(key(0x79), None); // IME Convert is not keypad comma
+    }
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[test]

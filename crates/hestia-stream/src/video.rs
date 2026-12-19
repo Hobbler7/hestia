@@ -988,7 +988,27 @@ pub fn set_recv_buffer(socket: &UdpSocket, bytes: usize) -> io::Result<usize> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(windows)]
+pub fn set_recv_buffer(socket: &UdpSocket, bytes: usize) -> io::Result<usize> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{SO_RCVBUF, SOL_SOCKET, WSAGetLastError, getsockopt, setsockopt};
+
+    let fd = socket.as_raw_socket() as usize;
+    let wanted = i32::try_from(bytes).unwrap_or(i32::MAX);
+    let mut got = 0i32;
+    let mut len = size_of::<i32>() as i32;
+    // SAFETY: SO_RCVBUF takes an int. Both buffers and the socket outlive the calls.
+    unsafe {
+        if setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (&raw const wanted).cast(), len) != 0
+            || getsockopt(fd, SOL_SOCKET, SO_RCVBUF, (&raw mut got).cast(), &mut len) != 0
+        {
+            return Err(io::Error::from_raw_os_error(WSAGetLastError()));
+        }
+    }
+    Ok(got.max(0) as usize)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 pub fn set_recv_buffer(_socket: &UdpSocket, _bytes: usize) -> io::Result<usize> {
     Ok(0)
 }
@@ -2313,7 +2333,7 @@ mod tests {
         assert_eq!(a.stats.lost_frames, 7);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     #[test]
     fn enlarges_the_receive_buffer() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();

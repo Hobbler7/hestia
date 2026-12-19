@@ -4,9 +4,8 @@
 use super::android::with_helper;
 
 /// When the local clipboard last changed, where that can be told without
-/// reading it: Android (reading another app's clip shows a "pasted from
-/// your clipboard" notice there, so the text is read only when this moves).
-/// None: read the text to find out (desktop).
+/// reading it. Android reports a timestamp and Windows a sequence number.
+/// None: read the text to find out.
 pub fn clipboard_stamp() -> Option<i64> {
     #[cfg(target_os = "android")]
     {
@@ -28,7 +27,11 @@ pub fn clipboard_stamp() -> Option<i64> {
         }
         Some(stamp)
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(windows)]
+    {
+        clipboard_win::seq_num().map(|n| i64::from(n.get()))
+    }
+    #[cfg(not(any(target_os = "android", windows)))]
     None
 }
 
@@ -57,7 +60,11 @@ pub fn clipboard_text() -> Option<String> {
         }
         text
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(windows)]
+    {
+        clipboard_win::get_clipboard_string().ok()
+    }
+    #[cfg(not(any(target_os = "android", windows)))]
     {
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
         let output = if wayland {
@@ -96,7 +103,11 @@ pub fn set_clipboard_text(text: &str) -> Result<(), String> {
             Ok(())
         })
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(windows)]
+    {
+        clipboard_win::set_clipboard_string(text).map_err(|e| format!("could not write the clipboard: {e}"))
+    }
+    #[cfg(not(any(target_os = "android", windows)))]
     {
         use std::io::Write;
         use std::process::{Command, Stdio};

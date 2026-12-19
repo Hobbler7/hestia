@@ -107,7 +107,16 @@ impl Store {
         let (tmp, mut file) = create_temp_file(&self.dir, name)?;
         let written = file.write_all(&json).and_then(|()| file.sync_all());
         drop(file);
-        let result = written.and_then(|()| fs::rename(&tmp, &path));
+        let result = written.and_then(|()| {
+            // Simultaneous replacements of the same destination can fail
+            // with ERROR_ACCESS_DENIED on Windows. Serialize only the rename,
+            // keeping the previous file in place until the new one is ready.
+            #[cfg(windows)]
+            static REPLACE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            #[cfg(windows)]
+            let _guard = REPLACE.lock().unwrap_or_else(|e| e.into_inner());
+            fs::rename(&tmp, &path)
+        });
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
         }
@@ -232,6 +241,7 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// `.hosts.json.tmp` (older builds) or `.hosts.json.<unique>.tmp`.
+#[cfg(any(unix, test))]
 fn is_temp_name(name: &str) -> bool {
     name.starts_with('.') && name.ends_with(".tmp")
 }

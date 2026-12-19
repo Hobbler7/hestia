@@ -1560,6 +1560,7 @@ export component SettingsPage inherits Page {
     in-out property <bool> strict-gpu-only;
     in-out property <bool> vulkan-decode;
     in property <bool> android;
+    in property <bool> software-video-only;
     in property <length> keyboard-overlap;
     in property <bool> physical-keyboard;
     in property <string> host-name;
@@ -1743,6 +1744,15 @@ export component SettingsPage inherits Page {
             && i != 15;
     }
     pure function step(from: int, dir: int) -> int {
+        // Software-only desktops go from Codec to Speakers, GPU colour
+        // conversion and loss recovery, then on to Video scale.
+        if (root.software-video-only) {
+            if (from == 5 && dir > 0) { return 15; }
+            if (from == 15) { return dir > 0 ? 8 : 5; }
+            if (from == 8) { return dir > 0 ? 28 : 15; }
+            if (from == 28) { return dir > 0 ? 9 : 8; }
+            if (from == 9 && dir < 0) { return 28; }
+        }
         if (from == root.vulkan-video-row) { return dir > 0 ? 16 : 14; }
         if ((from == 14 && dir > 0) || (from == 16 && dir < 0)) { return root.vulkan-video-row; }
         if (from == root.media-encryption-row) { return dir > 0 ? 17 : 16; }
@@ -1801,6 +1811,7 @@ export component SettingsPage inherits Page {
     // Bumpers and Page Up/Down jump between sections. The first stop
     // above the form is Save, including on hosts with no saved profiles.
     pure function section(from: int, forward: bool) -> int {
+        let decoding = root.software-video-only ? 8 : 7;
         let first = root.host-name == "" ? root.theme-row : 18;
         let shortcuts = root.physical-keyboard ? 25 : root.gamepad-row;
         if (from < 0) { return forward ? first : -3; }
@@ -1812,7 +1823,7 @@ export component SettingsPage inherits Page {
         if (from >= 25 && from <= 27) { return forward ? root.gamepad-row : 16; }
         if (from == 16 || from == 17 || from == root.media-encryption-row) { return forward ? shortcuts : 12; }
         if ((from >= 12 && from <= 14) || from == root.vulkan-video-row) { return forward ? 16 : 9; }
-        if (from >= 9 && from <= 11) { return forward ? 12 : 7; }
+        if (from >= 9 && from <= 11) { return forward ? 12 : decoding; }
         if (from == 7 || from == 8 || from == 19 || from == 28 || from == 34 || from == root.strict-gpu-row || from == root.vulkan-decode-row) {
             return forward ? 9 : 0;
         }
@@ -1820,7 +1831,7 @@ export component SettingsPage inherits Page {
         if ((from >= 20 && from <= 22) || from == root.statistics-row || from == root.stats-layout-row || from == root.stats-position-row) {
             return forward ? 23 : root.tester-available ? root.controller-tester-row : root.gamepad-row;
         }
-        return forward ? 7 : root.launch-row;
+        return forward ? decoding : root.launch-row;
     }
     function move(from: int, key: string) -> bool {
         if (key == Key.PageDown || key == Key.PageUp) {
@@ -2205,7 +2216,7 @@ export component SettingsPage inherits Page {
 
                     Group {
                         title: "High Definition Media";
-                        SwitchRow {
+                        if !root.software-video-only: SwitchRow {
                             label: "HDR";
                             hint: root.android ? "Standard HDR. Turn all video modes off for SDR." : "Standard HDR. Turn off for SDR.";
                             checked: root.video-range == 1 || (!root.android && root.video-range > 1);
@@ -2262,7 +2273,7 @@ export component SettingsPage inherits Page {
 
                     Group {
                         title: "Decoding";
-                        SwitchRow {
+                        if !root.software-video-only: SwitchRow {
                             label: "Hardware decoding";
                             hint: "Applies to all hosts. Turn off to use software H.264 decoding.";
                             checked <=> root.hardware-decoding;
@@ -2306,7 +2317,7 @@ export component SettingsPage inherits Page {
                                 root.nav = 8;
                             }
                         }
-                        if !root.android: SwitchRow {
+                        if !root.android && !root.software-video-only: SwitchRow {
                             label: "Allow tearing";
                             hint: "In full screen, each picture shows as soon as it is drawn instead of at the next refresh: up to a refresh sooner, with tearing. Where the compositor allows it (KDE Plasma: Display settings)";
                             checked <=> root.allow-tearing;
@@ -2322,7 +2333,7 @@ export component SettingsPage inherits Page {
                             nav(k) => { return root.move(28, k); }
                             entered => { root.nav = 28; }
                         }
-                        SwitchRow {
+                        if !root.software-video-only: SwitchRow {
                             label: "Strict GPU-only (beta)";
                             hint: "Only stream when the picture stays on the GPU from host capture to this screen. Needs hardware decoding, GPU video and a Hermes host that confirms it. Otherwise the stream is refused or ended with the reason";
                             checked <=> root.strict-gpu-only;
@@ -2330,7 +2341,7 @@ export component SettingsPage inherits Page {
                             nav(k) => { return root.move(root.strict-gpu-row, k); }
                             entered => { root.nav = root.strict-gpu-row; }
                         }
-                        if !root.android: SwitchRow {
+                        if !root.android && !root.software-video-only: SwitchRow {
                             label: "Vulkan Video decoding (beta)";
                             hint: "Decode with Vulkan on this window's GPU, keeping every picture on the GPU, NVIDIA included. Falls back to the usual decoder, with a notice, when Vulkan Video is unavailable";
                             checked <=> root.vulkan-decode;

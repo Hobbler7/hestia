@@ -334,6 +334,7 @@ export component AppWindow inherits Window {
     in-out property <int> apps-profile-index;
     callback apps-profile-chosen(int);
     in property <bool> is-android: false;
+    in property <bool> software-video-only;
     // Android reports touchscreen support. Desktop input enables this on first touch.
     in property <bool> has-touch-input;
     in-out property <int> cfg-orientation: 0;
@@ -948,6 +949,7 @@ export component AppWindow inherits Window {
             strict-gpu-only <=> root.cfg-strict-gpu-only;
             vulkan-decode <=> root.cfg-vulkan-decode;
             android: root.is-android;
+            software-video-only: root.software-video-only;
             keyboard-overlap: root.keyboard-overlap;
             physical-keyboard: root.cfg-physical-keyboard;
             host-name: root.cfg-host-name;

@@ -7,6 +7,9 @@ use crate::mediacodec::MediaCodecDecoder;
 use crate::native_picture::GpuOutput;
 use crate::{Colorimetry, FrameDecoder, VideoFormat};
 
+/// Platforms without a hardware probe can only offer OpenH264.
+pub const SOFTWARE_VIDEO_ONLY: bool = !cfg!(any(target_os = "linux", target_os = "android"));
+
 /// Whether this build can open the PyroWave runtime. Device and driver support
 /// are checked when the user explicitly selects the codec.
 pub const PYROWAVE_SUPPORTED: bool = cfg!(any(

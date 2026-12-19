@@ -860,7 +860,27 @@ pub fn wait_readable(socket: &UdpSocket, timeout: Duration) -> io::Result<bool> 
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(windows)]
+pub fn wait_readable(socket: &UdpSocket, timeout: Duration) -> io::Result<bool> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, SOCKET_ERROR, WSAGetLastError, WSAPOLLFD, WSAPoll};
+
+    let mut fd = WSAPOLLFD {
+        fd: socket.as_raw_socket() as usize,
+        events: POLLRDNORM,
+        revents: 0,
+    };
+    let timeout_ms = timeout.as_nanos().div_ceil(1_000_000).clamp(1, i32::MAX as u128) as i32;
+    // SAFETY: one writable descriptor backed by the borrowed socket for the entire wait.
+    unsafe {
+        match WSAPoll(&mut fd, 1, timeout_ms) {
+            SOCKET_ERROR => Err(io::Error::from_raw_os_error(WSAGetLastError())),
+            n => Ok(n > 0),
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 pub fn wait_readable(socket: &UdpSocket, timeout: Duration) -> io::Result<bool> {
     let probe = socket.try_clone()?;
     probe.set_nonblocking(false)?;
@@ -897,7 +917,7 @@ pub(crate) fn fill_random(out: &mut [u8]) {
 mod tests {
     use super::*;
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     #[test]
     fn readiness_does_not_consume_udp_or_change_socket_options() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();

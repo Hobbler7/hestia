@@ -305,6 +305,15 @@ fn settings_follow_the_decoder_and_platform() {
     row(&ui, "GPU colour conversion", false);
     ui.set_is_android(false);
     row(&ui, "GPU colour conversion", true); // Also used by Linux software decode.
+
+    ui.set_software_video_only(true);
+    row(&ui, "GPU colour conversion", true);
+    row(&ui, "HDR", false);
+    row(&ui, "Hardware decoding", false);
+    row(&ui, "Allow tearing", false);
+    row(&ui, "Strict GPU-only (beta)", false);
+    row(&ui, "Vulkan Video decoding (beta)", false);
+    row(&ui, "Gamescope session", true); // A host option.
 }
 
 #[test]

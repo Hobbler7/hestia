@@ -62,6 +62,7 @@ repeated failures space the requests out instead of flooding the host.
 | Linux desktop | VA-API (H.264, HEVC, AV1), hardware | NV12 DMA-BUFs drawn by the GPU (zero-copy), or read back as YUV planes for the GPU or RGBA |
 | Linux on ARM boards | GStreamer: V4L2 or Rockchip MPP (H.264), hardware | NV12 or I420 planes converted by the GPU, or RGBA on the CPU |
 | Linux desktop | OpenH264, software (fallback, H.264) | YUV planes converted by the GPU, or RGBA on the CPU |
+| Windows x64 (experimental) | OpenH264, software (H.264 SDR) | YUV planes converted by OpenGL, or RGBA on the CPU |
 
 `video_decoder::select_decoder_for_renderer` picks the decoder before the
 stream starts and tells the host which formats it can take. For SDR,

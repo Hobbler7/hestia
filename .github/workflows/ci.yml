@@ -143,6 +143,32 @@ jobs:
             target/release/lib/
           if-no-files-found: error
 
+  windows:
+    name: Windows (x86_64 MSVC)
+    runs-on: windows-2022
+    env:
+      # audiopus_sys bundles an Opus release with a pre-CMake 4 policy version.
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Library tests
+        run: cargo test --workspace --lib
+      - name: Platform settings
+        run: cargo test -p hestia-app --test platform_options
+      - name: Build GUI and CLI
+        run: cargo build --release -p hestia-app -p hestia-cli
+      - name: Decode the reference clip
+        run: ./target/release/hestia.exe check-decode --backend software --codec h264 --height 720 --fps 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hestia-rs-windows-x86_64
+          path: |
+            target/release/hestia-app.exe
+            target/release/hestia.exe
+          if-no-files-found: error
+
   pyrowave:
     name: PyroWave Vulkan decode
     runs-on: ubuntu-latest

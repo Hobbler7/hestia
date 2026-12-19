@@ -187,11 +187,13 @@ pub fn decode_art(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     Some((rgba.into_raw(), w, h))
 }
 
-// The Android package ships the Vulkan codec on its two 64-bit ABIs only.
 fn client_codecs() -> impl Iterator<Item = CodecPreference> {
-    CodecPreference::ALL
-        .into_iter()
-        .filter(|&codec| codec != CodecPreference::PyroWave || hestia_media::video_decoder::PYROWAVE_SUPPORTED)
+    use hestia_media::video_decoder::{PYROWAVE_SUPPORTED, SOFTWARE_VIDEO_ONLY};
+    CodecPreference::ALL.into_iter().filter(|codec| match codec {
+        CodecPreference::Auto | CodecPreference::H264 => true,
+        CodecPreference::Hevc | CodecPreference::Av1 => !SOFTWARE_VIDEO_ONLY,
+        CodecPreference::PyroWave => PYROWAVE_SUPPORTED,
+    })
 }
 
 pub(crate) fn client_codec(codec: CodecPreference) -> CodecPreference {
@@ -397,6 +399,17 @@ mod mode_tests {
         assert_eq!(parse_resolution("1920"), None);
         assert_eq!(parse_resolution("1920x1080x3"), None);
         assert_eq!(parse_resolution("wide"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_offers_only_software_codecs_and_falls_back_for_saved_profiles() {
+        assert_eq!(
+            client_codecs().collect::<Vec<_>>(),
+            [CodecPreference::Auto, CodecPreference::H264]
+        );
+        assert_eq!(client_codec(CodecPreference::Hevc), CodecPreference::Auto);
+        assert_eq!(client_codec(CodecPreference::H264), CodecPreference::H264);
     }
 
     #[test]

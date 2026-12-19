@@ -34,7 +34,7 @@ fn native_display_hint() -> Option<DisplayHint> {
 
 /// Largest connected screen, from the kernel's DRM connectors: the EDID's
 /// preferred mode, or the first listed mode at 60 Hz without one.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 fn detect_display() -> Option<DisplayHint> {
     let mut best: Option<DisplayHint> = None;
     for entry in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
@@ -66,6 +66,32 @@ fn detect_display() -> Option<DisplayHint> {
         }
     }
     best
+}
+
+#[cfg(windows)]
+fn detect_display() -> Option<DisplayHint> {
+    use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: a null name selects the primary display. No driver-specific data is requested.
+    if unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut mode) } == 0
+        || mode.dmPelsWidth == 0
+        || mode.dmPelsHeight == 0
+    {
+        return None;
+    }
+    // 0 and 1 mean the display's default refresh rate.
+    let (hz, source) = match mode.dmDisplayFrequency {
+        0 | 1 => (60, "Windows primary display, assumed 60 Hz"),
+        hz => (hz, "Windows primary display current mode"),
+    };
+    Some(DisplayHint {
+        mode: (mode.dmPelsWidth, mode.dmPelsHeight, hz),
+        source,
+    })
 }
 
 /// `Display.getMode()`: the physical panel size, with the highest refresh

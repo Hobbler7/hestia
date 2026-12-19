@@ -1,6 +1,6 @@
 [package]
 name = "hestia-app"
-description = "Hestia RS graphical client: the Slint shell over hestia-frontend, for Linux and Android"
+description = "Hestia RS graphical client: the Slint shell over hestia-frontend, for Linux, Windows and Android"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -38,6 +38,7 @@ log.workspace = true
 [target.'cfg(not(target_os = "android"))'.dependencies]
 env_logger.workspace = true
 directories.workspace = true
+rfd = "0.18"
 # winit underneath Slint: keys by position, touch screens' fingers, relative
 # mouse motion and pointer lock (src/desktop_input.rs).
 slint = { workspace = true, features = ["unstable-winit-030"] }
@@ -46,7 +47,6 @@ slint = { workspace = true, features = ["unstable-winit-030"] }
 # (src/wl_surface.rs): the Wayland crates winit already uses.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-rfd = "0.18"
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

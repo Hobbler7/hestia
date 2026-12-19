@@ -157,7 +157,63 @@ mod sys {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+mod sys {
+    use super::LocalAddr;
+    use if_addrs::IfAddr;
+
+    // GetAdaptersAddresses can leave Ipv6IfIndex at zero (e.g. on Wine).
+    // Resolve the adapter by its friendly name for scoped multicast.
+    fn index_by_alias(name: &str) -> Option<u32> {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToIndex,
+        };
+        use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+
+        let alias: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let mut luid = NET_LUID_LH::default();
+        let mut index = 0;
+        // SAFETY: alias is NUL-terminated and both outputs are writable.
+        // Only use the LUID after a successful lookup.
+        unsafe {
+            if ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut luid) != 0
+                || ConvertInterfaceLuidToIndex(&luid, &mut index) != 0
+            {
+                return None;
+            }
+        }
+        Some(index)
+    }
+
+    pub fn local_addresses() -> Vec<LocalAddr> {
+        let interfaces = if_addrs::get_if_addrs().unwrap_or_else(|error| {
+            log::debug!("could not list network adapters: {error}");
+            Vec::new()
+        });
+        interfaces
+            .into_iter()
+            .filter(|adapter| adapter.is_oper_up() && !adapter.is_loopback())
+            .map(|adapter| {
+                let ip = adapter.ip();
+                let (prefix, max) = match adapter.addr {
+                    IfAddr::V4(addr) => (addr.prefixlen, 32),
+                    IfAddr::V6(addr) => (addr.prefixlen, 128),
+                };
+                LocalAddr {
+                    ip,
+                    // An unknown prefix still leaves an interface for multicast.
+                    prefix: if prefix <= max { prefix } else { 0 },
+                    interface: adapter
+                        .index
+                        .or_else(|| index_by_alias(&adapter.name))
+                        .unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 mod sys {
     pub fn local_addresses() -> Vec<super::LocalAddr> {
         Vec::new()
