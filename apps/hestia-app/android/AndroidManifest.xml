@@ -16,7 +16,7 @@
     <!-- Whether Bluetooth is on, for the session report (Android 12+ needs
          no permission for that; nothing asks for nearby devices). -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <!-- Controller rumble on the phone when the controller has no motor. -->
+    <!-- Rumble on connected game controllers. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Nothing here is required, so TVs, boxes and Chromebooks qualify. -->
