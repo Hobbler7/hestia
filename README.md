@@ -170,6 +170,14 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   Linux also supports the left stick. Hold a direction to repeat, press
   LB/RB to page through hosts or apps and jump between settings groups,
   or press X on a host to open its options.
+- **Steam Input on Linux**. When both direct gamepads and Steam Input
+  controllers are available, Hestia uses the direct gamepads to prevent
+  duplicate presses and player slots. If only Steam Input is available,
+  Hestia uses it. This applies to menus, the tester and streaming. To
+  override detection, set `HESTIA_GAMEPAD_SOURCE=steam` for Steam layouts,
+  `direct` to always ignore Steam Input, or `all` for mixed setups where
+  Steam Input controls a separate player. The default is `auto`. This
+  setting only changes what Hestia reads.
 - **Controller shortcuts** are off by default. In **Settings → Controller
   shortcuts**, select Disconnect, Toggle statistics, Toggle controller
   mouse or (on desktop) Toggle mouse capture. Hold two or more buttons

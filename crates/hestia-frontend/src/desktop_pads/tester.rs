@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use hestia_core::settings::ControllerDeadzones;
 use hestia_core::stream::input::GamepadState;
 
-use super::{IOC_READ, Pad, abs_info, ioc};
+use super::{Pad, abs_info};
 use crate::padmap;
 use crate::platform::controller_diagnostics::{ControllerPreview, MAX_DEVICES, MAX_HISTORY, Window, button_names};
 
@@ -142,17 +142,9 @@ fn is_dualshock4(vendor: u16, product: u16, name: &str) -> bool {
 
 impl Device {
     fn new(pad: &Pad) -> Self {
-        let mut id = libc::input_id {
-            bustype: 0,
-            vendor: 0,
-            product: 0,
-            version: 0,
-        };
-        let request = ioc(IOC_READ, 0x02, std::mem::size_of_val(&id));
-        // SAFETY: EVIOCGID writes a single input_id to the provided buffer.
-        let identified = unsafe { libc::ioctl(pad.file.as_raw_fd(), request as _, &mut id) } >= 0;
+        let (vendor, product) = pad.identity.map_or((0, 0), |id| (id.vendor, id.product));
         let mut details = format!("  {} | rumble: {}\n", pad.path.display(), pad.can_rumble);
-        if identified {
+        if let Some(id) = pad.identity {
             let _ = writeln!(
                 details,
                 "  VID:PID {:04x}:{:04x} | bus 0x{:04x}",
@@ -168,8 +160,8 @@ impl Device {
         let mut device = Self {
             connected: true,
             name: pad.name.clone(),
-            dualshock4: is_dualshock4(id.vendor, id.product, &name),
-            playstation: id.vendor == 0x054c
+            dualshock4: is_dualshock4(vendor, product, &name),
+            playstation: vendor == 0x054c
                 || ["dualshock", "dualsense", "playstation"]
                     .iter()
                     .any(|s| name.contains(s)),
@@ -365,32 +357,9 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::pad;
     use super::*;
-    use crate::padmap::{ABS_RX, ABS_RY, ABS_RZ, ABS_X, ABS_Y, ABS_Z, BTN_SOUTH, BTN_TR2, Layout};
-
-    fn pad(id: i32, name: &str) -> Pad {
-        let mut ranges = [None; 0x20];
-        for axis in [ABS_X, ABS_Y, ABS_RX, ABS_RY] {
-            ranges[axis as usize] = Some((-32768, 32767));
-        }
-        for axis in [ABS_Z, ABS_RZ] {
-            ranges[axis as usize] = Some((0, 1023));
-        }
-        Pad {
-            file: std::fs::File::open("/dev/null").unwrap(),
-            path: format!("/dev/input/event{id}").into(),
-            name: name.into(),
-            id,
-            layout: Layout::detect(|axis| ranges[axis as usize].is_some()),
-            ranges,
-            state: Default::default(),
-            sync_lost: false,
-            sent: None,
-            rumble: None,
-            can_rumble: false,
-            menu: Default::default(),
-        }
-    }
+    use crate::padmap::{ABS_X, ABS_Z, BTN_SOUTH, BTN_TR2};
 
     #[test]
     fn distinguishes_dualshock4_from_dualsense_and_generic_pads() {
