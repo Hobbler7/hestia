@@ -366,6 +366,8 @@ export component AppWindow inherits Window {
     callback debug-copy-info();
     // The offline tester opens from Home or Settings → Controllers.
     in property <bool> desktop-gamepads;
+    in-out property <int> cfg-gamepad-source: 0;
+    in property <int> gamepad-source-override: -1;
     private property <bool> tester-available: root.is-android || root.desktop-gamepads;
     in-out property <bool> controller-tester;
     callback controller-tester-toggle(bool);
@@ -954,6 +956,9 @@ export component AppWindow inherits Window {
             shortcut-capture <=> root.cfg-shortcut-capture;
             update-shortcut(which, value) => { root.settings-update-shortcut(which, value); }
             gamepad-shortcuts: root.cfg-gamepad-shortcuts;
+            desktop-gamepads: root.desktop-gamepads && !root.is-android;
+            gamepad-source <=> root.cfg-gamepad-source;
+            gamepad-source-override: root.gamepad-source-override;
             gamepad-recording <=> root.gamepad-recording;
             mouse-capture-available: root.stream-pointer-capture-available;
             clear-gamepad(which) => { root.settings-clear-gamepad(which); }

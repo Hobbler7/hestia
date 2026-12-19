@@ -186,6 +186,11 @@ impl View for SlintView<'_> {
     }
 
     fn set_starting(&self, on: bool) {
+        // Wait for the saved source before opening or grabbing any evdev nodes.
+        #[cfg(target_os = "linux")]
+        if !on && self.0.get_starting() {
+            crate::desktop_input::start_gamepads(self.0);
+        }
         self.0.set_starting(on);
     }
     fn set_starting_text(&self, text: String) {
@@ -579,6 +584,7 @@ impl View for SlintView<'_> {
         w.set_cfg_show_stats_overlay(form.show_stats_overlay);
         w.set_cfg_stats_layout(form.stats_layout);
         w.set_cfg_stats_position(form.stats_position);
+        w.set_cfg_gamepad_source(form.gamepad_source);
         w.set_cfg_show_report(form.show_report);
         w.set_cfg_show_menu_button(form.show_menu_button);
         w.set_cfg_hardware_decoding(form.hardware_decoding);
@@ -619,6 +625,7 @@ impl View for SlintView<'_> {
             show_stats_overlay: w.get_cfg_show_stats_overlay(),
             stats_layout: w.get_cfg_stats_layout(),
             stats_position: w.get_cfg_stats_position(),
+            gamepad_source: w.get_cfg_gamepad_source(),
             show_report: w.get_cfg_show_report(),
             show_menu_button: w.get_cfg_show_menu_button(),
             hardware_decoding: w.get_cfg_hardware_decoding(),
@@ -699,6 +706,10 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     {
         use hestia_frontend::platform;
         ui.set_desktop_gamepads(cfg!(target_os = "linux"));
+        #[cfg(target_os = "linux")]
+        if let Some(source) = hestia_frontend::desktop_pads::source_override() {
+            ui.set_gamepad_source_override(source.index());
+        }
         ui.on_controller_tester_toggle(platform::controller_tester_active);
         ui.on_controller_deadzones(|defaults| {
             if defaults {

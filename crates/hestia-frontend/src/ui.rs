@@ -182,6 +182,7 @@ pub struct SettingsForm {
     pub show_stats_overlay: bool,
     pub stats_layout: i32,
     pub stats_position: i32,
+    pub gamepad_source: i32,
     pub show_report: bool,
     pub show_menu_button: bool,
     pub hardware_decoding: bool,

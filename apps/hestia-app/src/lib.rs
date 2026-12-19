@@ -87,9 +87,6 @@ fn run_window(
     let _pip = android_pip::install(app, &ui, &controller);
     #[cfg(not(target_os = "android"))]
     desktop_input::connect(&controller);
-    // Desktop: game controllers straight from evdev.
-    #[cfg(target_os = "linux")]
-    desktop_input::start_gamepads(&ui);
     controller.start(data_dir);
     let result = ui.run();
     #[cfg(target_os = "linux")]

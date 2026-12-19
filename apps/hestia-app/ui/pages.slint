@@ -1568,6 +1568,16 @@ export component SettingsPage inherits Page {
     in-out property <string> shortcut-capture;
     callback update-shortcut(int, string);
     in property <[string]> gamepad-shortcuts;
+    in property <bool> desktop-gamepads;
+    in-out property <int> gamepad-source;
+    in property <int> gamepad-source-override: -1;
+    private property <[string]> gamepad-sources: ["Direct", "Auto", "Steam Input", "All"];
+    private property <string> source-hint: root.gamepad-source-override >= 0
+        ? "HESTIA_GAMEPAD_SOURCE overrides this choice for this session (" + root.gamepad-sources[root.gamepad-source-override] + ")"
+        : root.gamepad-source == 0 ? "Ignore Steam Input and request exclusive access while Hestia has focus"
+        : root.gamepad-source == 1 ? "Use Steam Input only when no direct controller is available"
+        : root.gamepad-source == 2 ? "Only use virtual controllers provided by Steam Input"
+        : "Use both direct and Steam Input controllers. This can duplicate input";
     in-out property <int> gamepad-recording: -1;
     in property <bool> mouse-capture-available;
     callback clear-gamepad(int);
@@ -1609,6 +1619,7 @@ export component SettingsPage inherits Page {
     callback open-deadzones;
     private property <int> controller-tester-row: root.gamepad-row + root.gamepad-actions.length;
     private property <int> deadzones-row: root.controller-tester-row + 1;
+    private property <int> source-row: root.deadzones-row + 1;
     private property <int> tester-return;
     in-out property <bool> testing-controller;
 
@@ -1649,7 +1660,7 @@ export component SettingsPage inherits Page {
     // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28),
     // Strict GPU-only (48), Vulkan Video decoding (49, desktop), 9…14,
     // Vulkan Video (47), Host audio (16), Media encryption (44), Optimize (17), 18,
-    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts, tester and deadzones (50…55), Report (20),
+    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts, tester, deadzones and source (50…56), Report (20),
     // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33) once unlocked.
     property <int> nav: -1;
     focus-first => {
@@ -1677,7 +1688,8 @@ export component SettingsPage inherits Page {
         }
     }
     property <int> keyboard-count: root.physical-keyboard ? 3 : 0;
-    property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length + (root.tester-available ? 2 : 0);
+    property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length
+        + (root.tester-available ? 2 : 0) + (root.desktop-gamepads ? 1 : 0);
     property <int> debug-count: root.debug-options ? 3 : 0;
     changed debug-options => {
         if (!root.debug-options && root.nav >= 31 && root.nav <= 33) {
@@ -2576,6 +2588,16 @@ export component SettingsPage inherits Page {
                                 root.open-deadzones();
                             }
                         }
+                        if root.desktop-gamepads: ChoiceRow {
+                            label: "Controller source";
+                            hint: root.source-hint;
+                            options: root.gamepad-sources;
+                            index <=> root.gamepad-source;
+                            want-focus: root.at(root.source-row);
+                            nav(k) => { return root.move(root.source-row, k); }
+                            entered => { root.nav = root.source-row; }
+                            open => { root.sheet = root.source-row; }
+                        }
                     }
 
                     Group {
@@ -2785,7 +2807,20 @@ export component SettingsPage inherits Page {
         picked(i) => { root.gamepad-recording = -1; }
         dismissed => { root.gamepad-recording = -1; }
     }
-    if root.sheet >= root.gamepad-row: OptionSheet {
+    if root.desktop-gamepads && root.sheet == root.source-row: OptionSheet {
+        width: 100%;
+        height: 100%;
+        title: "Controller source";
+        description: "Applies to all hosts on this device when you save settings.";
+        options: root.gamepad-sources;
+        current: root.gamepad-source;
+        picked(i) => {
+            root.gamepad-source = i;
+            root.sheet = -1;
+        }
+        dismissed => { root.sheet = -1; }
+    }
+    if root.sheet >= root.gamepad-row && root.sheet < root.controller-tester-row: OptionSheet {
         width: 100%;
         height: 100%;
         title: root.gamepad-actions[root.sheet - root.gamepad-row];

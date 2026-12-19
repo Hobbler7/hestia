@@ -88,13 +88,13 @@ fn dpad_can_open_an_app_after_quitting_the_running_app() {
 }
 
 fn focus_deadzones(ui: &AppWindow) {
-    // From About, pass the statistics, report and other settings rows.
+    // Jump from About to Diagnostics and Controllers, then down from the tester.
     for _ in 0..60 {
         press(ui, Key::DownArrow);
     }
-    for _ in 0..7 {
-        press(ui, Key::UpArrow);
-    }
+    press(ui, Key::PageUp);
+    press(ui, Key::PageUp);
+    press(ui, Key::DownArrow);
 }
 
 #[test]

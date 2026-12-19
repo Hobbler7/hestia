@@ -238,6 +238,7 @@ pub fn settings_form(s: &StreamSettings, native: Option<(u32, u32, u32)>) -> Set
         show_stats_overlay: s.show_stats_overlay,
         stats_layout: s.stats_layout as i32,
         stats_position: s.stats_position as i32,
+        gamepad_source: s.gamepad_source.index(),
         show_report: s.show_stream_report,
         show_menu_button: s.show_menu_button,
         hardware_decoding: s.hardware_decoding,
@@ -315,6 +316,10 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
             .get(form.stats_position as usize)
             .copied()
             .unwrap_or(base.stats_position),
+        gamepad_source: hestia_core::settings::GamepadSource::ALL
+            .get(form.gamepad_source as usize)
+            .copied()
+            .unwrap_or(base.gamepad_source),
         show_stream_report: form.show_report,
         show_menu_button: form.show_menu_button,
         hardware_decoding: form.hardware_decoding,
@@ -414,6 +419,7 @@ mod mode_tests {
         s.stats_position = hestia_core::StatsPosition::BottomCenter;
         s.orientation = hestia_core::StreamOrientation::Portrait;
         s.launch_mode = LaunchMode::Gamescope;
+        s.gamepad_source = hestia_core::settings::GamepadSource::All;
         s.media_encryption = MediaEncryptionPolicy::Require;
         let form = settings_form(&s, native);
         assert_eq!(
@@ -427,12 +433,14 @@ mod mode_tests {
             resolution: 99,
             fps: -1,
             media_encryption: -1,
+            gamepad_source: -1,
             ..form
         };
         let back = settings_from_form(&broken, &s);
         assert_eq!((back.width, back.height), (s.width, s.height));
         assert_eq!(back.fps, 30, "a negative index picks the first rate");
         assert_eq!(back.media_encryption, MediaEncryptionPolicy::Require);
+        assert_eq!(back.gamepad_source, s.gamepad_source);
     }
 
     #[test]

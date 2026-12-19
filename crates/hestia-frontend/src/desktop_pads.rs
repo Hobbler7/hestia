@@ -14,10 +14,11 @@ use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use hestia_core::settings::GamepadSource as Source;
 use log::{debug, info};
 
 use crate::padmap::{self, Layout, PadState, Range};
@@ -81,7 +82,7 @@ static RUMBLE: Mutex<Vec<(i32, u16, u16)>> = Mutex::new(Vec::new());
 static STREAM_SERIAL: AtomicUsize = AtomicUsize::new(0);
 static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(false);
 
-/// Only the explicit direct mode requests exclusive evdev access, and only
+/// Only direct mode requests exclusive evdev access, and only
 /// while this window is in front. The reader owns all device descriptors.
 pub fn set_window_focused(focused: bool) {
     WINDOW_FOCUSED.store(focused, Ordering::Release);
@@ -149,47 +150,47 @@ fn steam_virtual(identity: Option<&libc::input_id>, name: &str) -> bool {
         || name.to_ascii_lowercase().starts_with("steam virtual gamepad")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Source {
-    Auto,
-    Direct,
-    Steam,
-    All,
+static SAVED_SOURCE: Mutex<Source> = Mutex::new(Source::Direct);
+
+/// Applied by the reader thread at its next poll, after a successful save.
+pub(crate) fn set_source(source: Source) {
+    *SAVED_SOURCE.lock().unwrap_or_else(|p| p.into_inner()) = source;
 }
 
-impl Source {
-    fn configured() -> Self {
-        match std::env::var("HESTIA_GAMEPAD_SOURCE").as_deref() {
-            Ok("direct") => Self::Direct,
-            Ok("steam") => Self::Steam,
-            Ok("all") => Self::All,
-            Ok("auto") | Err(_) => Self::Auto,
-            Ok(other) => {
-                log::warn!("unknown HESTIA_GAMEPAD_SOURCE={other:?}, using auto");
-                Self::Auto
-            }
+/// An explicit process override never changes the saved preference.
+pub fn source_override() -> Option<Source> {
+    static OVERRIDE: OnceLock<Option<Source>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| match std::env::var("HESTIA_GAMEPAD_SOURCE").as_deref() {
+        Ok("direct") => Some(Source::Direct),
+        Ok("steam") => Some(Source::Steam),
+        Ok("all") => Some(Source::All),
+        Ok("auto") => Some(Source::Auto),
+        Err(_) => None,
+        Ok(other) => {
+            log::warn!("unknown HESTIA_GAMEPAD_SOURCE={other:?}, using device settings");
+            None
         }
-    }
+    })
+}
 
-    /// Choose from the complete set of readable gamepads, before assigning
-    /// any host slots. Remove old slots first when switching sources.
-    fn select(self, pads: &mut Vec<Pad>, mut release: impl FnMut(&mut Pad)) -> usize {
-        let direct = pads.iter().any(|pad| !pad.is_steam());
-        let found = pads.len();
-        pads.retain_mut(|pad| {
-            let keep = match self {
-                Self::Auto => !direct || !pad.is_steam(),
-                Self::Direct => !pad.is_steam(),
-                Self::Steam => pad.is_steam(),
-                Self::All => true,
-            };
-            if !keep && pad.sent.is_some() {
-                release(pad);
-            }
-            keep
-        });
-        found - pads.len()
-    }
+/// Choose from the complete set of readable gamepads, before assigning
+/// any host slots. Remove old slots first when switching sources.
+fn select_source(source: Source, pads: &mut Vec<Pad>, mut release: impl FnMut(&mut Pad)) -> usize {
+    let direct = pads.iter().any(|pad| !pad.is_steam());
+    let found = pads.len();
+    pads.retain_mut(|pad| {
+        let keep = match source {
+            Source::Auto => !direct || !pad.is_steam(),
+            Source::Direct => !pad.is_steam(),
+            Source::Steam => pad.is_steam(),
+            Source::All => true,
+        };
+        if !keep && pad.sent.is_some() {
+            release(pad);
+        }
+        keep
+    });
+    found - pads.len()
 }
 
 impl Pad {
@@ -540,7 +541,7 @@ fn scan(pads: &mut Vec<Pad>, next_id: &mut i32, source: Source) -> String {
             Err(Skip::Incompatible) => filtered += 1,
         }
     }
-    let ignored = source.select(pads, Pad::disconnect);
+    let ignored = select_source(source, pads, Pad::disconnect);
     let steam = pads.iter().filter(|p| p.is_steam()).count();
     let skipped = if source == Source::Steam {
         "direct"
@@ -570,7 +571,7 @@ fn run(navigate: impl Fn(Navigation)) {
         "hestia-gamepads",
         hestia_core::stream::thread_priority::Role::Interactive,
     );
-    let source = Source::configured();
+    let mut source = Source::default();
     let mut pads: Vec<Pad> = Vec::new();
     let mut next_id = 1;
     let mut scanned: Option<Instant> = None;
@@ -581,12 +582,17 @@ fn run(navigate: impl Fn(Navigation)) {
         let current_serial = STREAM_SERIAL.load(Ordering::Acquire);
         let started = current_serial != stream_serial;
         stream_serial = current_serial;
-        let rescan = started || scanned.is_none_or(|at| at.elapsed() >= RESCAN);
+        let requested = source_override().unwrap_or_else(|| *SAVED_SOURCE.lock().unwrap_or_else(|p| p.into_inner()));
+        let changed = requested != source;
+        source = requested;
+        let rescan = changed || started || scanned.is_none_or(|at| at.elapsed() >= RESCAN);
         if rescan {
             let latest = scan(&mut pads, &mut next_id, source);
             for pad in &mut pads {
-                if started {
+                if started || changed {
                     pad.menu = Default::default();
+                }
+                if started {
                     pad.sent = None;
                 }
                 if pad.sent.is_none() {
@@ -606,10 +612,13 @@ fn run(navigate: impl Fn(Navigation)) {
                 pad.menu = Default::default();
             }
         }
-        if source == Source::Direct && (rescan || has_focus != focused) {
+        if rescan || has_focus != focused {
+            // A direct device may survive the rescan into Auto or All.
+            // Release its existing grab even when focus hasn't changed.
+            let exclusive = source == Source::Direct && has_focus;
             pads.retain_mut(|pad| {
-                if let Err(e) = pad.set_grab(has_focus) {
-                    if !has_focus {
+                if let Err(e) = pad.set_grab(exclusive) {
+                    if !exclusive {
                         // Closing the fd also releases a kernel grab.
                         log::warn!("cannot release controller {}: {e}, closing it", pad.path.display());
                         pad.disconnect();
@@ -751,7 +760,7 @@ mod tests {
             if reversed {
                 pads.reverse();
             }
-            assert_eq!(Source::Auto.select(&mut pads, |_| panic!("unused slot")), 2);
+            assert_eq!(select_source(Source::Auto, &mut pads, |_| panic!("unused slot")), 2);
             assert_eq!(pads.len(), 2);
             assert!(pads.iter().all(|p| p.id == 2 || p.id == 3));
         }
@@ -761,12 +770,14 @@ mod tests {
     fn hotplug_releases_the_steam_slot_before_assigning_the_direct_pad() {
         let mut slots = Controllers::new();
         let mut pads = vec![steam(1)];
-        assert_eq!(Source::Auto.select(&mut pads, |_| panic!()), 0);
+        assert_eq!(select_source(Source::Auto, &mut pads, |_| panic!()), 0);
         pads[0].sent = Some(pads[0].state.snapshot());
         slots.set(1, 1, (0, 0), (0, 0), (0, 0)).unwrap();
         pads.push(pad(2, "Wireless Controller"));
         let mut released = Vec::new();
-        Source::Auto.select(&mut pads, |old| released.push(slots.remove(old.id).unwrap()));
+        select_source(Source::Auto, &mut pads, |old| {
+            released.push(slots.remove(old.id).unwrap())
+        });
         assert_eq!(released.len(), 1);
         assert_eq!((released[0].buttons, released[0].active_mask), (0, 0));
         let state = slots.set(pads[0].id, 0, (0, 0), (0, 0), (0, 0)).unwrap();
@@ -775,7 +786,7 @@ mod tests {
         pads[0].sent = Some(pads[0].state.snapshot());
         pads.push(steam(3));
         assert_eq!(
-            Source::Auto.select(&mut pads, |_| panic!("direct pad must stay connected")),
+            select_source(Source::Auto, &mut pads, |_| panic!("direct pad must stay connected")),
             1
         );
         assert_eq!(pads[0].id, 2);
@@ -784,11 +795,11 @@ mod tests {
     #[test]
     fn steam_only_and_mixed_setups_can_keep_their_selected_inputs() {
         let mut virtual_only = vec![steam(1), steam(2)];
-        assert_eq!(Source::Auto.select(&mut virtual_only, |_| panic!()), 0);
-        assert_eq!(Source::Direct.select(&mut virtual_only, |_| panic!()), 2);
+        assert_eq!(select_source(Source::Auto, &mut virtual_only, |_| panic!()), 0);
+        assert_eq!(select_source(Source::Direct, &mut virtual_only, |_| panic!()), 2);
         let mut mixed = vec![pad(1, "Xbox"), steam(2)];
-        assert_eq!(Source::All.select(&mut mixed, |_| panic!()), 0);
-        assert_eq!(Source::Steam.select(&mut mixed, |_| panic!()), 1);
+        assert_eq!(select_source(Source::All, &mut mixed, |_| panic!()), 0);
+        assert_eq!(select_source(Source::Steam, &mut mixed, |_| panic!()), 1);
         assert_eq!(mixed[0].id, 2);
     }
 

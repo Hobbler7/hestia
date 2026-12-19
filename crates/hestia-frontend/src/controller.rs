@@ -335,6 +335,8 @@ impl Controller {
             }
             let settings = core.settings();
             platform::set_controller_deadzones(settings.controller_deadzones);
+            #[cfg(target_os = "linux")]
+            crate::desktop_pads::set_source(settings.gamepad_source);
             let debug = core.debug_options();
             c.touch_mode.store(settings.touch().index() as u8, Ordering::Relaxed);
             let client_id = core.identity().unique_id().to_owned();
@@ -1283,6 +1285,10 @@ impl Controller {
         };
 
         let device_result = core.set_settings(device);
+        #[cfg(target_os = "linux")]
+        if device_result.is_ok() {
+            crate::desktop_pads::set_source(edited.gamepad_source);
+        }
         let host_result = selected.as_deref().map(|id| core.set_host_settings(id, &edited));
         match (device_result, host_result) {
             (Ok(()), None | Some(Ok(()))) => Ok(()),

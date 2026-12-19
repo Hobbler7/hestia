@@ -173,13 +173,17 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 - **Navigation sounds** play when you move, confirm or go back with a
   keyboard, controller or TV remote. To mute them on this device, turn off
   **Settings → Appearance → Navigation sounds** and select **Save**.
-- **Steam Input on Linux**. When both direct gamepads and Steam Input
-  controllers are available, Hestia uses the direct gamepads to prevent
-  duplicate presses and player slots. If only Steam Input is available,
-  Hestia uses it. This applies to menus, the tester and streaming. To
-  override detection, set `HESTIA_GAMEPAD_SOURCE=steam` for Steam layouts,
-  `direct` for exclusive evdev input, or `all` for mixed setups where
-  Steam Input controls a separate player. The default is `auto`.
+- **Controller source on Linux** defaults to **Direct**. Choose a source
+  in **Settings → Controllers → Controller source** and select **Save**.
+  The change takes effect immediately for menus, the tester and streaming
+  on this device, across all hosts.
+  - **Direct** ignores Steam Input virtual controllers.
+  - **Auto** prefers direct controllers and falls back to Steam Input.
+  - **Steam Input** uses only Steam's virtual controllers.
+  - **All** keeps both sources for mixed setups and can duplicate input.
+
+  For a temporary override, set `HESTIA_GAMEPAD_SOURCE` to `direct`,
+  `auto`, `steam` or `all`. The override lasts for that run only.
   In `direct` mode Hestia skips Steam virtual gamepads and asks Linux
   for exclusive access to the selected gamepads while the window has
   focus. Switching windows releases them. If access fails, Hestia logs

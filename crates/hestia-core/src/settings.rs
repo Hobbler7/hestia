@@ -268,6 +268,26 @@ impl StatsPosition {
     ];
 }
 
+/// Which Linux gamepads this device uses, independent of host profiles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GamepadSource {
+    Auto,
+    Steam,
+    All,
+    #[default]
+    #[serde(other)]
+    Direct,
+}
+
+impl GamepadSource {
+    pub const ALL: [Self; 4] = [Self::Direct, Self::Auto, Self::Steam, Self::All];
+
+    pub fn index(self) -> i32 {
+        Self::ALL.iter().position(|&source| source == self).unwrap() as i32
+    }
+}
+
 /// Inner deadzones for physical controllers on this client, in percent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -396,6 +416,7 @@ pub struct StreamSettings {
     /// Local keyboard and controller commands. Never sent to a host profile.
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub controller_deadzones: ControllerDeadzones,
+    pub gamepad_source: GamepadSource,
 }
 
 impl StreamSettings {
@@ -445,6 +466,7 @@ impl Default for StreamSettings {
             orientation: StreamOrientation::Landscape,
             shortcuts: crate::shortcuts::Shortcuts::default(),
             controller_deadzones: ControllerDeadzones::default(),
+            gamepad_source: GamepadSource::default(),
         }
     }
 }
@@ -553,6 +575,8 @@ mod tests {
     fn physical_controller_settings_are_backward_compatible() {
         let mut settings: StreamSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.controller_deadzones, ControllerDeadzones::default());
+        assert_eq!(settings.gamepad_source, GamepadSource::Direct);
+        settings.gamepad_source = GamepadSource::Steam;
         settings.controller_deadzones = ControllerDeadzones {
             left_stick: 15,
             right_stick: 9,
@@ -562,6 +586,7 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap();
         let restored: StreamSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.controller_deadzones, settings.controller_deadzones);
+        assert_eq!(restored.gamepad_source, GamepadSource::Steam);
         let legacy: ControllerDeadzones = serde_json::from_str(r#"{"left_stick":255}"#).unwrap();
         assert_eq!(legacy.bounded().left_stick, ControllerDeadzones::MAX);
     }
