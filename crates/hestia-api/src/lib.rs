@@ -90,7 +90,11 @@ impl<'a> HestiaApi<'a> {
 
     fn get<T: DeserializeOwned>(&self, path: &str, timeout: Duration) -> Result<T> {
         let target = format!("{BASE}{path}");
-        self.call(Request::get(&target), timeout)
+        let request = Request::get(&target);
+        if matches!(path, "/capabilities" | "/diagnostics") {
+            return decode_response(self.client.https_api_probe(&request, timeout)?);
+        }
+        self.call(request, timeout)
     }
 
     fn post<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: &B, timeout: Duration) -> Result<T> {

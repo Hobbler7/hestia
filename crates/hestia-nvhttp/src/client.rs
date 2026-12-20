@@ -1,7 +1,9 @@
 //! Per-host GameStream HTTP client.
 
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::io::{self, BufReader};
+use std::net::TcpStream;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use hestia_crypto::{ClientIdentity, hex, pairing::random_bytes};
 use log::{debug, warn};
@@ -23,6 +25,15 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(30);
 
+// The Hermes listener waits five seconds for the next request.
+const API_IDLE_LIMIT: Duration = Duration::from_secs(2);
+type HttpsStream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
+
+struct IdleApiConnection {
+    stream: BufReader<HttpsStream>,
+    idle_since: Instant,
+}
+
 pub struct NvHttpClient {
     host: String,
     http_port: u16,
@@ -30,6 +41,7 @@ pub struct NvHttpClient {
     identity: Arc<ClientIdentity>,
     server_cert: Option<Vec<u8>>,
     tls: OnceLock<Arc<ClientConfig>>,
+    idle_api: Mutex<Option<IdleApiConnection>>,
     timeout: Duration,
 }
 
@@ -53,6 +65,7 @@ impl NvHttpClient {
             identity,
             server_cert: None,
             tls: OnceLock::new(),
+            idle_api: Mutex::new(None),
             timeout: REQUEST_TIMEOUT,
         }
     }
@@ -71,6 +84,7 @@ impl NvHttpClient {
     pub fn set_server_cert(&mut self, der: Option<Vec<u8>>) {
         self.server_cert = der;
         self.tls = OnceLock::new();
+        self.idle_api = Mutex::new(None);
     }
 
     pub fn set_timeout(&mut self, timeout: Duration) {
@@ -159,6 +173,71 @@ impl NvHttpClient {
         timing.measure("total", || self.https_exchange(port, request, timeout, &timing))
     }
 
+    /// Fetch one of the two readiness probes on the paired API port.
+    ///
+    /// The single idle socket belongs to this client's host, port and pin.
+    /// Hosts which close the connection still work through a fresh dial.
+    pub fn https_api_probe(&self, request: &Request<'_>, timeout: Duration) -> Result<Response> {
+        if http::has_route_hook()
+            || request.method != "GET"
+            || request.body.is_some()
+            || !matches!(
+                request.target,
+                "/api/hestia/v1/capabilities" | "/api/hestia/v1/diagnostics"
+            )
+        {
+            return self.https_request(self.api_port(), request, timeout);
+        }
+
+        let timing = Timing::new(request.target, "https");
+        timing.measure("total", || {
+            let started = Instant::now();
+            let idle = self.idle_api.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(idle) = idle.filter(|idle| idle.idle_since.elapsed() < API_IDLE_LIMIT) {
+                match timing.measure("http_exchange_reused", || {
+                    self.exchange_api_probe(idle.stream, request, timeout)
+                }) {
+                    Ok(response) => return Ok(response),
+                    Err(error) if stale_connection(&error) => {
+                        let remaining = timeout.saturating_sub(started.elapsed());
+                        if remaining.is_zero() {
+                            return Err(https_io_error(error));
+                        }
+                        return timing.measure("stale_reconnect", || self.fresh_api_probe(request, remaining, &timing));
+                    }
+                    Err(error) => return Err(https_io_error(error)),
+                }
+            }
+            self.fresh_api_probe(request, timeout, &timing)
+        })
+    }
+
+    fn fresh_api_probe(&self, request: &Request<'_>, timeout: Duration, timing: &Timing) -> Result<Response> {
+        let stream = BufReader::new(self.open_https(self.api_port(), timeout, timing)?);
+        timing
+            .measure("http_exchange", || self.exchange_api_probe(stream, request, timeout))
+            .map_err(https_io_error)
+    }
+
+    fn exchange_api_probe(
+        &self,
+        mut stream: BufReader<HttpsStream>,
+        request: &Request<'_>,
+        timeout: Duration,
+    ) -> io::Result<Response> {
+        stream.get_ref().sock.set_read_timeout(Some(timeout))?;
+        stream.get_ref().sock.set_write_timeout(Some(self.timeout))?;
+        let (response, reusable) =
+            http::exchange_keep_alive(&mut stream, &http::authority(&self.host, self.api_port()), request)?;
+        if reusable && response.is_success() {
+            *self.idle_api.lock().unwrap_or_else(|p| p.into_inner()) = Some(IdleApiConnection {
+                stream,
+                idle_since: Instant::now(),
+            });
+        }
+        Ok(response)
+    }
+
     fn https_exchange(
         &self,
         port: u16,
@@ -166,6 +245,17 @@ impl NvHttpClient {
         timeout: Duration,
         timing: &Timing,
     ) -> Result<(Response, Option<std::net::SocketAddr>)> {
+        let mut stream = self.open_https(port, timeout, timing)?;
+        let peer = stream.sock.peer_addr().ok();
+        timing
+            .measure("http_exchange", || {
+                http::exchange(&mut stream, &http::authority(&self.host, port), request)
+            })
+            .map(|response| (response, peer))
+            .map_err(https_io_error)
+    }
+
+    fn open_https(&self, port: u16, timeout: Duration, timing: &Timing) -> Result<HttpsStream> {
         let config = self.tls_config()?;
         let bare_host = self.host.trim_start_matches('[').trim_end_matches(']');
         let server_name = ServerName::try_from(bare_host.to_owned())
@@ -176,27 +266,14 @@ impl NvHttpClient {
         })?;
         tcp.set_read_timeout(Some(timeout))?;
         tcp.set_write_timeout(Some(self.timeout))?;
-        let peer = tcp.peer_addr().ok();
         let mut stream = rustls::StreamOwned::new(conn, tcp);
-        (|| {
-            // Rustls normally completes the handshake before the first write.
-            if timing.enabled() {
-                timing.measure("tls_handshake", || stream.conn.complete_io(&mut stream.sock))?;
-            }
-            timing.measure("http_exchange", || {
-                http::exchange(&mut stream, &http::authority(&self.host, port), request)
-            })
-        })()
-        .map(|response| (response, peer))
-        .map_err(|e| {
-            if tls::is_certificate_rejection(&e) {
-                NvHttpError::CertificateMismatch
-            } else if let Some(tls_err) = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
-                NvHttpError::TlsHandshake(tls_err.to_string())
-            } else {
-                NvHttpError::Io(e)
-            }
-        })
+        // Rustls normally completes the handshake before the first write.
+        if timing.enabled() {
+            timing
+                .measure("tls_handshake", || stream.conn.complete_io(&mut stream.sock))
+                .map_err(https_io_error)?;
+        }
+        Ok(stream)
     }
 
     fn xml_from(response: Response) -> Result<Element> {
@@ -354,9 +431,116 @@ pub fn verify_status(root: &Element) -> Result<()> {
     }
 }
 
+fn stale_connection(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::NotConnected
+    )
+}
+
+fn https_io_error(error: io::Error) -> NvHttpError {
+    if tls::is_certificate_rejection(&error) {
+        NvHttpError::CertificateMismatch
+    } else if let Some(tls_error) = error.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+        NvHttpError::TlsHandshake(tls_error.to_string())
+    } else {
+        NvHttpError::Io(error)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readiness_probes_reuse_a_socket_and_redial_after_the_peer_closes() {
+        use std::io::{BufRead, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let identity = Arc::new(ClientIdentity::generate().unwrap());
+        let provider = tls::client_config(&identity, identity.cert_der())
+            .unwrap()
+            .crypto_provider()
+            .clone();
+        let server_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls::pki_types::CertificateDer::from(identity.cert_der().to_vec())],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(identity.key_der().to_vec()).into(),
+            )
+            .unwrap();
+        let server_config = Arc::new(server_config);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let accept = || {
+                let (tcp, _) = listener.accept().unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                BufReader::new(rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(server_config.clone()).unwrap(),
+                    tcp,
+                ))
+            };
+            let respond = |socket: &mut BufReader<rustls::StreamOwned<rustls::ServerConnection, TcpStream>>,
+                           path: &str,
+                           connection: &str,
+                           body: &str,
+                           keep: bool| {
+                let mut line = String::new();
+                socket.read_line(&mut line).unwrap();
+                assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+                let mut seen_connection = false;
+                loop {
+                    line.clear();
+                    assert_ne!(socket.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    seen_connection |= line == format!("Connection: {connection}\r\n");
+                }
+                assert!(seen_connection);
+                let policy = if keep { "keep-alive" } else { "close" };
+                let stream = socket.get_mut();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: {policy}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                stream.flush().unwrap();
+            };
+            let mut first = accept();
+            respond(&mut first, "/api/hestia/v1/capabilities", "keep-alive", "first", true);
+            respond(&mut first, "/api/hestia/v1/diagnostics", "keep-alive", "reused", true);
+            drop(first);
+
+            let mut second = accept();
+            respond(&mut second, "/api/hestia/v1/diagnostics", "keep-alive", "fresh", true);
+            let mut mutation = accept();
+            respond(&mut mutation, "/launch", "close", "single", false);
+        });
+
+        let client = NvHttpClient::new("127.0.0.1", port - 1, identity.clone())
+            .with_server_cert(Some(identity.cert_der().to_vec()));
+        let timeout = Duration::from_secs(3);
+        let capabilities = Request::get("/api/hestia/v1/capabilities");
+        let diagnostics = Request::get("/api/hestia/v1/diagnostics");
+        assert_eq!(client.https_api_probe(&capabilities, timeout).unwrap().body, b"first");
+        assert_eq!(client.https_api_probe(&diagnostics, timeout).unwrap().body, b"reused");
+        assert_eq!(client.https_api_probe(&diagnostics, timeout).unwrap().body, b"fresh");
+        assert_eq!(
+            client.https_api_probe(&Request::get("/launch"), timeout).unwrap().body,
+            b"single"
+        );
+        server.join().unwrap();
+    }
 
     #[test]
     fn status_codes() {

@@ -1,9 +1,8 @@
 //! Minimal blocking HTTP/1.1 client.
 //!
-//! GameStream hosts speak plain, short-lived HTTP/1.1 (one request per
-//! connection, `Connection: close`), so a few hundred lines over `std::net`
-//! (plus rustls for HTTPS) cover everything and keep the dependency tree small
-//! for Android. HTTP/2, keep-alive and redirects are deliberately absent.
+//! GameStream requests default to one HTTP/1.1 request per connection.
+//! Selected paired API reads can keep a connection in use for later reads.
+//! This uses std::net and rustls without HTTP/2 or redirect support.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -89,6 +88,11 @@ static ROUTE_HOOK: std::sync::OnceLock<fn(&SocketAddr)> = std::sync::OnceLock::n
 /// mobile data is the default network.
 pub fn set_route_hook(hook: fn(&SocketAddr)) {
     let _ = ROUTE_HOOK.set(hook);
+}
+
+/// An application route hook may choose a different network on the next dial.
+pub(crate) fn has_route_hook() -> bool {
+    ROUTE_HOOK.get().is_some()
 }
 
 /// Runs the route hook for `addr` (for traffic that doesn't go through
@@ -218,8 +222,30 @@ fn race(addrs: Vec<SocketAddr>, timeout: Duration) -> io::Result<TcpStream> {
 
 /// Writes the request and reads the full response from `stream`.
 pub fn exchange<S: Read + Write>(stream: &mut S, host_header: &str, request: &Request<'_>) -> io::Result<Response> {
+    write_request(stream, host_header, request, "close")?;
+    read_response(&mut BufReader::new(stream), request.method.eq_ignore_ascii_case("HEAD"))
+}
+
+/// The same reader is kept for the lifetime of a reusable connection.
+pub(crate) fn exchange_keep_alive<S: Read + Write>(
+    reader: &mut BufReader<S>,
+    host_header: &str,
+    request: &Request<'_>,
+) -> io::Result<(Response, bool)> {
+    write_request(reader.get_mut(), host_header, request, "keep-alive")?;
+    let (response, framed) = read_framed_response(reader, false)?;
+    // This client never pipelines. Extra bytes do not belong to a known request.
+    Ok((response, framed && reader.buffer().is_empty()))
+}
+
+fn write_request<S: Write>(
+    stream: &mut S,
+    host_header: &str,
+    request: &Request<'_>,
+    connection: &'static str,
+) -> io::Result<()> {
     let mut head = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hestia-rs/{}\r\nAccept: */*\r\nConnection: close\r\n",
+        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hestia-rs/{}\r\nAccept: */*\r\nConnection: {connection}\r\n",
         request.method,
         request.target,
         host_header,
@@ -241,21 +267,30 @@ pub fn exchange<S: Read + Write>(stream: &mut S, host_header: &str, request: &Re
         out.extend_from_slice(body.data);
     }
     stream.write_all(&out)?;
-    stream.flush()?;
-    read_response(&mut BufReader::new(stream), request.method.eq_ignore_ascii_case("HEAD"))
+    stream.flush()
 }
 
 /// Reads one final response. Keep the same buffered reader for subsequent
 /// responses, since it can already hold bytes belonging to the next one.
 fn read_response<R: BufRead>(reader: &mut R, head_only: bool) -> io::Result<Response> {
+    read_framed_response(reader, head_only).map(|(response, _)| response)
+}
+
+/// Reports whether the response is self-delimited and HTTP/1.1 permits reuse.
+fn read_framed_response<R: BufRead>(reader: &mut R, head_only: bool) -> io::Result<(Response, bool)> {
     const MAX_INTERIM_RESPONSES: usize = 8;
     for _ in 0..=MAX_INTERIM_RESPONSES {
-        let mut response = read_head(reader)?;
+        let (mut response, http11) = read_head(reader)?;
+        let mut reusable = http11
+            && !response.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("connection")
+                    && value.split(',').any(|token| token.trim().eq_ignore_ascii_case("close"))
+            });
         match response.status {
             101 => return Err(invalid("HTTP protocol switch is unsupported")),
             100..=199 => continue,
-            204 | 304 => return Ok(response),
-            _ if head_only => return Ok(response),
+            204 | 304 => return Ok((response, reusable)),
+            _ if head_only => return Ok((response, reusable)),
             _ => {}
         }
 
@@ -282,23 +317,26 @@ fn read_response<R: BufRead>(reader: &mut R, head_only: bool) -> io::Result<Resp
             }
             body
         } else {
+            reusable = false;
             read_close_delimited(reader)?
         };
-        return Ok(response);
+        return Ok((response, reusable));
     }
     Err(invalid("too many interim responses"))
 }
 
-fn read_head<R: BufRead>(reader: &mut R) -> io::Result<Response> {
+fn read_head<R: BufRead>(reader: &mut R) -> io::Result<(Response, bool)> {
     // The limit includes the blank line and the CRLF ending the last field.
     let mut reader = reader.take((MAX_HEADER_BYTES + 4) as u64);
     let mut line = Vec::new();
     let status_line = read_crlf_line(&mut reader, &mut line)?;
     let status_line = std::str::from_utf8(status_line).map_err(|_| invalid("non UTF-8 status line"))?;
     let mut parts = status_line.splitn(3, ' ');
-    if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
-        return Err(invalid("not an HTTP/1 response"));
-    }
+    let http11 = match parts.next() {
+        Some("HTTP/1.1") => true,
+        Some("HTTP/1.0") => false,
+        _ => return Err(invalid("not an HTTP/1 response")),
+    };
     let status = parts
         .next()
         .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
@@ -322,11 +360,14 @@ fn read_head<R: BufRead>(reader: &mut R) -> io::Result<Response> {
         }
         headers.push((name.to_owned(), value.trim().to_owned()));
     }
-    Ok(Response {
-        status,
-        headers,
-        body: Vec::new(),
-    })
+    Ok((
+        Response {
+            status,
+            headers,
+            body: Vec::new(),
+        },
+        http11,
+    ))
 }
 
 fn content_length(response: &Response) -> io::Result<Option<usize>> {
@@ -466,6 +507,29 @@ mod tests {
         Fake {
             input: io::Cursor::new(response.as_bytes().to_vec()),
             written: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_self_delimited_http11_replies_can_be_reused() {
+        for (raw, expected) in [
+            ("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx", true),
+            (
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n",
+                true,
+            ),
+            ("HTTP/1.0 200 OK\r\nContent-Length: 1\r\n\r\nx", false),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: Keep-Alive, CLOSE\r\n\r\nx",
+                false,
+            ),
+            ("HTTP/1.1 200 OK\r\n\r\nx", false),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nxextra", false),
+        ] {
+            let mut stream = BufReader::new(fake(raw));
+            let (response, keep) = exchange_keep_alive(&mut stream, "host", &Request::get("/probe")).unwrap();
+            assert_eq!(response.body, b"x");
+            assert_eq!(keep, expected, "{raw:?}");
         }
     }
 
