@@ -829,6 +829,7 @@ mod tests {
             hat_y: false,
             analog_triggers: false,
             rumble: false,
+            motion: 0,
             label: name.into(),
             details: String::new(),
             sources,

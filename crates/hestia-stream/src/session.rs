@@ -171,7 +171,7 @@ impl StreamSession {
         // Wiggle the mouse to wake the host display, like Moonlight does.
         for (dx, dy) in [(1, 1), (-1, -1)] {
             for p in input::encode(&InputEvent::MouseMove { dx, dy }) {
-                let _ = control.send_input(&p.bytes, p.channel);
+                let _ = control.send_input(&p);
             }
         }
 
@@ -259,6 +259,14 @@ impl StreamSession {
                                 });
                                 (None, false)
                             }
+                            Ok(SessionFeedback::Control(ControlEvent::MotionRate { controller, sensor, hz })) => {
+                                listener.on_event(StreamEvent::MotionRate {
+                                    gamepad: controller as u8,
+                                    sensor,
+                                    hz,
+                                });
+                                (None, false)
+                            }
                             Ok(SessionFeedback::Control(ControlEvent::HdrMode { enabled, .. })) => {
                                 listener.on_event(StreamEvent::HdrMode(enabled));
                                 (None, false)
@@ -323,7 +331,7 @@ impl StreamSession {
 
     pub fn send_input(&self, event: &InputEvent) {
         for p in input::encode_for_host(event, self.negotiated.controller_protocol) {
-            if let Err(e) = self.control.send_input(&p.bytes, p.channel) {
+            if let Err(e) = self.control.send_input(&p) {
                 warn!("input send failed: {e}");
                 break;
             }

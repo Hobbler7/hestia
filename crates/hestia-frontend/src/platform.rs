@@ -35,17 +35,17 @@ pub(crate) use android::hdr_display_peak_nits;
 pub use display::{device_summary, hold_bandwidth_test_wifi, native_display, set_direct_video, set_stream_mode};
 pub(crate) use display::{display_hint_source, set_direct_video_scale};
 pub use gamepads::controller_deadzones;
-#[cfg(target_os = "linux")]
-pub(crate) use gamepads::gamepad_state_with_info;
 #[cfg(target_os = "android")]
 pub(crate) use gamepads::release_android_gamepads;
 #[cfg(target_os = "linux")]
 pub(crate) use gamepads::streaming;
 pub use gamepads::{
     gamepad_gone, gamepad_state, onscreen_gamepad, onscreen_gamepad_off, rumble, set_gamepad_sink,
-    set_gamepads_streaming,
+    set_gamepads_streaming, set_motion_rate, set_motion_sink,
 };
-pub(crate) use gamepads::{record_gamepad, set_controller_deadzones};
+#[cfg(target_os = "linux")]
+pub(crate) use gamepads::{gamepad_motion, gamepad_state_with_info, motion_rates};
+pub(crate) use gamepads::{record_gamepad, set_controller_deadzones, set_device_motion};
 #[cfg(target_os = "android")]
 pub use input::{android_input_hook, android_physical_key};
 pub use input::{has_pointer_capture, set_key_sink, set_pointer_sink};

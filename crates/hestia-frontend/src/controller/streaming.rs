@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use hestia_core::diagnosis::{self, Bottleneck, SpikeHistory};
 use hestia_core::report::StatsSample;
 use hestia_core::shortcuts::{GamepadAction, ShortcutAction, Shortcuts};
-use hestia_core::stream::input::{GamepadInfo, GamepadState, Modifiers};
+use hestia_core::stream::input::{GamepadInfo, GamepadState, Modifiers, MotionSensor};
 use hestia_core::stream::{InputEvent, SessionListener, StreamEvent, StreamStats};
 use hestia_core::{HostSnapshot, LaunchedSession, ManagedStream, StreamHost};
 use hestia_core::{StatsLayout, TouchMode, VideoRange};
@@ -647,6 +647,7 @@ impl SessionListener for Listener {
             }
             StreamEvent::Connected => report::lock(&self.report).event("connected"),
             StreamEvent::Rumble { gamepad, low, high } => platform::rumble(gamepad, low, high),
+            StreamEvent::MotionRate { gamepad, sensor, hz } => platform::set_motion_rate(gamepad, sensor, hz),
             StreamEvent::Terminated { reason, graceful } => {
                 info!("stream ended (graceful: {graceful}): {reason}");
                 *self.terminated.lock().unwrap_or_else(|p| p.into_inner()) = Some(reason.clone());
@@ -951,6 +952,7 @@ impl Controller {
             return Ok(());
         }
         let pad = launched.settings.onscreen_controller;
+        platform::set_device_motion(launched.settings.device_motion);
         if clipboard && launched.settings.clipboard_sync {
             self.start_clipboard_sync(generation, clipboard_host);
         }
@@ -1815,6 +1817,13 @@ impl Controller {
         };
         if visible {
             self.push_pad_view();
+        }
+    }
+
+    /// A controller's motion, unless the menu or another window has the input.
+    pub(super) fn stream_motion(&self, index: u8, sensor: MotionSensor, value: [f32; 3]) {
+        if let Some(active) = self.active_stream().as_ref().filter(|a| a.input.focused) {
+            active.out.send(&InputEvent::GamepadMotion { index, sensor, value });
         }
     }
 

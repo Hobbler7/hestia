@@ -1,6 +1,6 @@
 //! Controller slots, gamepad dispatch and platform rumble.
 
-use hestia_core::stream::input::{GamepadInfo, GamepadState};
+use hestia_core::stream::input::{GamepadInfo, GamepadState, MotionSensor, capabilities};
 
 #[cfg(target_os = "android")]
 use super::android::with_helper;
@@ -8,10 +8,10 @@ use hestia_core::settings::ControllerDeadzones;
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod controllers {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
     use std::sync::{Mutex, RwLock};
 
-    use super::{GamepadInfo, GamepadState};
+    use super::{GamepadInfo, GamepadState, MotionSensor, capabilities};
 
     use crate::gamepad::{Controllers, Recording};
 
@@ -27,6 +27,8 @@ mod controllers {
     pub(super) static STATE: Mutex<Controllers> = Mutex::new(Controllers::new());
     type GamepadSink = Box<dyn Fn(GamepadState, Option<GamepadInfo>) + Send + Sync>;
     pub(super) static SINK: RwLock<Option<GamepadSink>> = RwLock::new(None);
+    type MotionSink = Box<dyn Fn(u8, MotionSensor, [f32; 3]) + Send + Sync>;
+    pub(super) static MOTION_SINK: RwLock<Option<MotionSink>> = RwLock::new(None);
 
     pub(super) fn state() -> std::sync::MutexGuard<'static, Controllers> {
         STATE.lock().unwrap_or_else(|p| p.into_inner())
@@ -45,7 +47,10 @@ mod controllers {
             let before = controllers.mask();
             if let Some(update) = change(&mut controllers) {
                 let joined = update.active_mask & !before != 0;
-                send(Some(update), joined.then_some(info));
+                send(
+                    Some(update),
+                    joined.then(|| borrow_motion(info, DEVICE_MOTION.load(Ordering::Relaxed))),
+                );
             }
             return;
         }
@@ -59,6 +64,17 @@ mod controllers {
             drop(slot);
             done(mask);
         }
+    }
+
+    /// The motion sensors of this device that controllers without their own
+    /// may use, as capability bits.
+    pub(super) static DEVICE_MOTION: AtomicU16 = AtomicU16::new(0);
+
+    pub(super) fn borrow_motion(mut info: GamepadInfo, device: u16) -> GamepadInfo {
+        if info.capabilities & (capabilities::ACCELEROMETER | capabilities::GYROSCOPE) == 0 {
+            info.capabilities |= device;
+        }
+        info
     }
 
     pub(super) fn active() -> bool {
@@ -91,6 +107,80 @@ pub fn set_gamepad_sink(sink: impl Fn(GamepadState, Option<GamepadInfo>) + Send 
     *controllers::SINK.write().unwrap() = Some(Box::new(sink));
 }
 
+/// Where motion sensor readings go: controller index, sensor and value.
+pub fn set_motion_sink(sink: impl Fn(u8, MotionSensor, [f32; 3]) + Send + Sync + 'static) {
+    *controllers::MOTION_SINK.write().unwrap() = Some(Box::new(sink));
+}
+
+/// The host wants a motion sensor of controller `index`, `hz` times a second.
+pub fn set_motion_rate(index: u8, sensor: MotionSensor, hz: u16) {
+    let mut controllers = controllers::state();
+    let Some(device) = controllers.set_motion_rate(index, sensor, hz) else {
+        return;
+    };
+    log::info!("the host wants the {sensor:?} of controller {index} at {hz} Hz");
+    #[cfg(target_os = "android")]
+    {
+        let rates = controllers.motion_rates(device);
+        drop(controllers);
+        android_devices::follow_motion(device, rates);
+    }
+    // Elsewhere the thread that reads the controllers looks the rates up.
+    #[cfg(not(target_os = "android"))]
+    let _ = device;
+}
+
+/// Lets controllers without motion sensors use this device's, for the next
+/// stream. They are on the device or held with it.
+pub(crate) fn set_device_motion(on: bool) {
+    #[cfg(target_os = "android")]
+    {
+        let sensors = if on { android_devices::own_motion_sensors() } else { 0 };
+        controllers::DEVICE_MOTION.store(sensors, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = on;
+}
+
+/// A reading from Android, where `rotation` is the display's, or negative
+/// for a controller's own sensors.
+#[cfg(target_os = "android")]
+pub(super) fn android_motion(device: i32, gyroscope: bool, value: [f32; 3], rotation: i32) {
+    let (sensor, value) = if gyroscope {
+        (MotionSensor::Gyroscope, value.map(f32::to_degrees))
+    } else {
+        (MotionSensor::Accelerometer, value)
+    };
+    let value = if rotation < 0 {
+        value
+    } else {
+        crate::gamepad::held_motion(value, rotation)
+    };
+    gamepad_motion(device, sensor, value);
+}
+
+/// Readings a second the host wants from `device`, in [`MotionSensor::ALL`]
+/// order. Zeros outside a stream.
+#[cfg(target_os = "linux")]
+pub(crate) fn motion_rates(device: i32) -> [u16; 2] {
+    controllers::state().motion_rates(device)
+}
+
+/// A motion sensor reading of `device`, for the host.
+#[cfg_attr(not(any(target_os = "android", target_os = "linux")), allow(dead_code))]
+pub(crate) fn gamepad_motion(device: i32, sensor: MotionSensor, value: [f32; 3]) {
+    // Held while sending: nothing may reach a slot that changed hands.
+    let controllers = controllers::state();
+    let wanted = controllers.motion_rates(device)[sensor as usize - 1] > 0;
+    if let (true, Some(index), Some(sink)) = (
+        wanted,
+        controllers.index_of(device),
+        controllers::MOTION_SINK.read().unwrap().as_ref(),
+    ) {
+        sink(index, sensor, value);
+    }
+}
+
 /// Releases controller buttons and frees their slots when Android enters PiP.
 #[cfg(target_os = "android")]
 pub(crate) fn release_android_gamepads() {
@@ -104,6 +194,7 @@ pub(crate) fn release_android_gamepads() {
     drop(controllers);
     for device in devices {
         rumble_device(device, 0, 0);
+        android_devices::follow_motion(device, [0; 2]);
     }
 }
 
@@ -121,6 +212,8 @@ pub fn set_gamepads_streaming(on: bool) {
         drop(controllers);
         for device in devices {
             rumble_device(device, 0, 0);
+            #[cfg(target_os = "android")]
+            android_devices::follow_motion(device, [0; 2]);
         }
         #[cfg(target_os = "linux")]
         rumble_device(-1, 0, 0);
@@ -165,6 +258,8 @@ pub(crate) fn gamepad_state_with_info(
 /// Controller `device` went away: release everything, free its slot.
 pub fn gamepad_gone(device: i32) {
     controllers::dispatch(GamepadInfo::default(), |controllers| controllers.remove(device));
+    #[cfg(target_os = "android")]
+    android_devices::follow_motion(device, [0; 2]);
 }
 
 /// The on-screen controller's state.
@@ -309,6 +404,50 @@ pub(super) mod android_devices {
         }
     }
 
+    /// This device's own motion sensors, as capability bits.
+    pub(super) fn own_motion_sensors() -> u16 {
+        let mut sensors = 0;
+        let result = with_helper(|env, activity, helper| {
+            use jni::objects::JValue;
+            sensors = env
+                .call_static_method(
+                    helper,
+                    "deviceMotionSensors",
+                    "(Landroid/app/Activity;)I",
+                    &[JValue::Object(activity)],
+                )?
+                .i()?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::warn!("motion sensors unavailable: {error}");
+        }
+        sensors as u16
+    }
+
+    /// `rates` are readings a second, in [`MotionSensor::ALL`] order.
+    pub(super) fn follow_motion(id: i32, [accelerometer, gyroscope]: [u16; 2]) {
+        let borrow = controllers::DEVICE_MOTION.load(std::sync::atomic::Ordering::Relaxed) != 0;
+        if let Err(error) = with_helper(|env, activity, helper| {
+            use jni::objects::JValue;
+            env.call_static_method(
+                helper,
+                "followMotion",
+                "(Landroid/app/Activity;IZII)V",
+                &[
+                    JValue::Object(activity),
+                    JValue::Int(id),
+                    JValue::Bool(borrow.into()),
+                    JValue::Int(i32::from(accelerometer)),
+                    JValue::Int(i32::from(gyroscope)),
+                ],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("cannot follow the motion sensors: {error}");
+        }
+    }
+
     pub(super) fn watch(on: bool) {
         DEVICES.lock().unwrap_or_else(|p| p.into_inner()).clear();
         if let Err(error) = with_helper(|env, activity, helper| {
@@ -366,4 +505,17 @@ fn recording_is_one_shot_and_keeps_the_stream_slots_free() {
     record_gamepad(None);
     assert_eq!(rx.try_iter().collect::<Vec<_>>(), [combo]);
     assert_eq!(controllers::state().device_of(0), None);
+}
+
+#[test]
+fn a_controller_keeps_its_own_motion_sensors() {
+    let device = capabilities::ACCELEROMETER | capabilities::GYROSCOPE;
+    let controller = |capabilities| GamepadInfo {
+        capabilities,
+        ..GamepadInfo::default()
+    };
+    let claims = |capabilities, device| controllers::borrow_motion(controller(capabilities), device).capabilities;
+    assert_eq!(claims(capabilities::RUMBLE, device), capabilities::RUMBLE | device);
+    assert_eq!(claims(capabilities::GYROSCOPE, device), capabilities::GYROSCOPE);
+    assert_eq!(claims(capabilities::RUMBLE, 0), capabilities::RUMBLE);
 }

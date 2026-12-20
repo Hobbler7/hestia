@@ -414,6 +414,8 @@ pub struct StreamSettings {
     pub onscreen_controller: bool,
     /// None reports each physical controller as detected.
     pub controller_model: Option<hestia_stream::input::ControllerModel>,
+    /// Controllers without motion sensors use this device's (Android).
+    pub device_motion: bool,
     pub orientation: StreamOrientation,
     /// Local keyboard and controller commands. Never sent to a host profile.
     pub shortcuts: crate::shortcuts::Shortcuts,
@@ -466,6 +468,7 @@ impl Default for StreamSettings {
             touch_mode: None,
             onscreen_controller: false,
             controller_model: None,
+            device_motion: false,
             orientation: StreamOrientation::Landscape,
             shortcuts: crate::shortcuts::Shortcuts::default(),
             controller_deadzones: ControllerDeadzones::default(),

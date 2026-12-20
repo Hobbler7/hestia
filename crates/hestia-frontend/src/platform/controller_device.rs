@@ -25,6 +25,9 @@ pub(super) struct Device {
     pub(super) hat_y: bool,
     pub(super) analog_triggers: bool,
     pub(super) rumble: bool,
+    /// Motion sensors, as capability bits.
+    #[serde(default)]
+    pub(super) motion: u16,
     pub(super) alphabetic: bool,
 }
 
@@ -43,7 +46,7 @@ impl Device {
             return None;
         }
         let mut info = GamepadInfo::from_usb(self.vendor, self.product);
-        info.capabilities = u16::from(self.analog_triggers) | (u16::from(self.rumble) << 1);
+        info.capabilities = u16::from(self.analog_triggers) | (u16::from(self.rumble) << 1) | self.motion;
         for &key in &self.keys {
             if let Some(gamepad::Control::Button(bit)) = gamepad::control_for_keycode(key) {
                 info.supported_buttons |= bit;

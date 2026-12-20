@@ -3,7 +3,10 @@
 //! with `size: u32 BE` (bytes after this field) and `magic: u32 LE`, and are
 //! sent as control-stream input messages on per-class channels.
 
-use crate::control::{CHANNEL_GAMEPAD_BASE, CHANNEL_KEYBOARD, CHANNEL_MOUSE, CHANNEL_PEN, CHANNEL_TOUCH};
+use crate::control::{
+    CHANNEL_GAMEPAD_BASE, CHANNEL_KEYBOARD, CHANNEL_MOUSE, CHANNEL_PEN, CHANNEL_SENSOR_BASE, CHANNEL_TOUCH,
+};
+use crate::enet::Delivery;
 
 /// Windows virtual-key code, which is what GameStream hosts expect.
 pub type VirtualKey = u16;
@@ -141,6 +144,39 @@ pub enum InputEvent {
         info: GamepadInfo,
     },
     Gamepad(GamepadState),
+    /// One motion sensor reading, see [`MotionSensor`] for units and axes.
+    GamepadMotion {
+        index: u8,
+        sensor: MotionSensor,
+        value: [f32; 3],
+    },
+}
+
+/// A controller's motion sensors (Moonlight LI_MOTION_TYPE). For both, X
+/// points right, Y up out of a controller lying flat, and Z at the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MotionSensor {
+    /// m/s², gravity included.
+    Accelerometer = 1,
+    /// Degrees per second.
+    Gyroscope = 2,
+}
+
+impl MotionSensor {
+    pub const ALL: [Self; 2] = [Self::Accelerometer, Self::Gyroscope];
+
+    pub(crate) fn from_wire(kind: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|&sensor| sensor as u8 == kind)
+    }
+}
+
+/// [`GamepadInfo::capabilities`] bits (Moonlight LI_CCAP).
+pub mod capabilities {
+    pub const ANALOG_TRIGGERS: u16 = 0x01;
+    pub const RUMBLE: u16 = 0x02;
+    pub const ACCELEROMETER: u16 = 0x10;
+    pub const GYROSCOPE: u16 = 0x20;
 }
 
 /// Explicit Hermes controller-model v1 identifiers. Zero is reserved for host auto.
@@ -264,6 +300,17 @@ pub mod buttons {
 pub struct EncodedInput {
     pub channel: u8,
     pub bytes: Vec<u8>,
+    pub delivery: Delivery,
+}
+
+impl EncodedInput {
+    fn reliable(channel: u8, bytes: Vec<u8>) -> Self {
+        Self {
+            channel,
+            bytes,
+            delivery: Delivery::Reliable,
+        }
+    }
 }
 
 fn packet(magic: u32, body: &[u8]) -> Vec<u8> {
@@ -285,6 +332,7 @@ const SCROLL: u32 = 0x0a;
 const SS_HSCROLL: u32 = 0x5500_0001;
 const SS_TOUCH: u32 = 0x5500_0002;
 const SS_PEN: u32 = 0x5500_0003;
+const SS_CONTROLLER_MOTION: u32 = 0x5500_0006;
 const MULTI_CONTROLLER: u32 = 0x0c;
 /// "Rotation unknown" marker.
 const ROTATION_UNKNOWN: u16 = 0xffff;
@@ -297,7 +345,7 @@ pub fn encode(event: &InputEvent) -> Vec<EncodedInput> {
 }
 
 pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) -> Vec<EncodedInput> {
-    let one = |channel: u8, bytes: Vec<u8>| vec![EncodedInput { channel, bytes }];
+    let one = |channel: u8, bytes: Vec<u8>| vec![EncodedInput::reliable(channel, bytes)];
     match event {
         InputEvent::Key {
             key,
@@ -320,19 +368,19 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
             let mut chunk = String::new();
             for c in text.chars() {
                 if chunk.len() + c.len_utf8() > MAX_TEXT_CHUNK {
-                    out.push(EncodedInput {
-                        channel: CHANNEL_KEYBOARD,
-                        bytes: packet(UTF8_TEXT, chunk.as_bytes()),
-                    });
+                    out.push(EncodedInput::reliable(
+                        CHANNEL_KEYBOARD,
+                        packet(UTF8_TEXT, chunk.as_bytes()),
+                    ));
                     chunk.clear();
                 }
                 chunk.push(c);
             }
             if !chunk.is_empty() {
-                out.push(EncodedInput {
-                    channel: CHANNEL_KEYBOARD,
-                    bytes: packet(UTF8_TEXT, chunk.as_bytes()),
-                });
+                out.push(EncodedInput::reliable(
+                    CHANNEL_KEYBOARD,
+                    packet(UTF8_TEXT, chunk.as_bytes()),
+                ));
             }
             out
         }
@@ -368,16 +416,13 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
                 body.extend_from_slice(&vertical.to_be_bytes());
                 body.extend_from_slice(&vertical.to_be_bytes());
                 body.extend_from_slice(&[0, 0]);
-                out.push(EncodedInput {
-                    channel: CHANNEL_MOUSE,
-                    bytes: packet(SCROLL, &body),
-                });
+                out.push(EncodedInput::reliable(CHANNEL_MOUSE, packet(SCROLL, &body)));
             }
             if *horizontal != 0 {
-                out.push(EncodedInput {
-                    channel: CHANNEL_MOUSE,
-                    bytes: packet(SS_HSCROLL, &horizontal.to_be_bytes()),
-                });
+                out.push(EncodedInput::reliable(
+                    CHANNEL_MOUSE,
+                    packet(SS_HSCROLL, &horizontal.to_be_bytes()),
+                ));
             }
             out
         }
@@ -441,6 +486,24 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
                 body.push(model as u8);
             }
             one(CHANNEL_GAMEPAD_BASE + (index & 0x0f), packet(0x5500_0004, &body))
+        }
+        InputEvent::GamepadMotion { index, sensor, value } => {
+            let mut body = vec![*index, *sensor as u8, 0, 0];
+            for axis in value {
+                body.extend_from_slice(&axis.to_le_bytes());
+            }
+            // The next reading replaces a lost one. A gyroscope at exactly
+            // zero means it stopped reporting, and nothing follows.
+            let stopped = *sensor == MotionSensor::Gyroscope && *value == [0.0; 3];
+            vec![EncodedInput {
+                channel: CHANNEL_SENSOR_BASE + (index & 0x0f),
+                bytes: packet(SS_CONTROLLER_MOTION, &body),
+                delivery: if stopped {
+                    Delivery::Reliable
+                } else {
+                    Delivery::Unreliable
+                },
+            }]
         }
         InputEvent::Gamepad(g) => {
             let mut body = Vec::with_capacity(26);
@@ -579,6 +642,35 @@ pub mod vk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_layout() {
+        let motion = |sensor, value| {
+            let event = InputEvent::GamepadMotion {
+                index: 2,
+                sensor,
+                value,
+            };
+            encode(&event).remove(0)
+        };
+        let gravity = motion(MotionSensor::Accelerometer, [0.0, 1.0, -2.0]);
+        assert_eq!(gravity.channel, CHANNEL_SENSOR_BASE + 2);
+        assert_eq!(
+            gravity.bytes,
+            [
+                0, 0, 0, 20, 6, 0, 0, 0x55, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f, 0, 0, 0, 0xc0
+            ]
+        );
+        assert_eq!(gravity.delivery, Delivery::Unreliable);
+        let turning = motion(MotionSensor::Gyroscope, [0.0, 0.5, 0.0]);
+        assert_eq!((turning.bytes[9], turning.delivery), (2, Delivery::Unreliable));
+        // Losing the stop would leave the host turning for good.
+        let stopped = motion(MotionSensor::Gyroscope, [0.0; 3]);
+        assert_eq!(stopped.delivery, Delivery::Reliable);
+        // Free fall isn't a stop.
+        let falling = motion(MotionSensor::Accelerometer, [0.0; 3]);
+        assert_eq!(falling.delivery, Delivery::Unreliable);
+    }
 
     #[test]
     fn controller_arrival_negotiates_the_model_and_preserves_the_legacy_family() {

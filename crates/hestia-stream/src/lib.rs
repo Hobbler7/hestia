@@ -144,6 +144,12 @@ pub enum StreamEvent {
         low: u16,
         high: u16,
     },
+    /// See [`control::ControlEvent::MotionRate`].
+    MotionRate {
+        gamepad: u8,
+        sensor: input::MotionSensor,
+        hz: u16,
+    },
     HdrMode(bool),
     /// A received HEVC picture contains registered HDR10+ dynamic metadata.
     Hdr10PlusMetadata,

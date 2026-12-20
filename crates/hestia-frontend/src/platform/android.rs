@@ -260,6 +260,11 @@ fn load_helper(
             fn_ptr: native_controller_changed as *mut std::ffi::c_void,
         },
         jni::NativeMethod {
+            name: "nativeControllerMotion".into(),
+            sig: "(IZFFFI)V".into(),
+            fn_ptr: native_controller_motion as *mut std::ffi::c_void,
+        },
+        jni::NativeMethod {
             name: "nativeCommitText".into(),
             sig: "(Ljava/lang/String;)V".into(),
             fn_ptr: native_commit_text as *mut std::ffi::c_void,
@@ -287,6 +292,20 @@ extern "system" fn native_controller_changed(
     removed: jni::sys::jboolean,
 ) {
     super::gamepads::android_devices::changed(id, removed != 0);
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_controller_motion(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    id: jni::sys::jint,
+    gyroscope: jni::sys::jboolean,
+    x: jni::sys::jfloat,
+    y: jni::sys::jfloat,
+    z: jni::sys::jfloat,
+    rotation: jni::sys::jint,
+) {
+    super::gamepads::android_motion(id, gyroscope != 0, [x, y, z], rotation);
 }
 
 extern "system" fn native_commit_text(

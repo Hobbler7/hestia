@@ -300,6 +300,12 @@ impl Controller {
                 c.stream_gamepad(state, arrival);
             }
         });
+        let c = Arc::downgrade(self);
+        platform::set_motion_sink(move |index, sensor, value| {
+            if let Some(c) = c.upgrade() {
+                c.stream_motion(index, sensor, value);
+            }
+        });
         // Physical keys by position, and every finger and pen, below the
         // toolkit (Android; the desktop shell calls the intents itself).
         let c = Arc::downgrade(self);
