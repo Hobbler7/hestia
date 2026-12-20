@@ -162,7 +162,10 @@ impl NvHttpClient {
             return Ok(cfg.clone());
         }
         let cert = self.server_cert.as_deref().ok_or(NvHttpError::NotPaired)?;
-        let cfg = tls::client_config(&self.identity, cert)?;
+        let mut cfg = tls::client_config(&self.identity, cert)?;
+        // Some GameStream hosts reject resumed handshakes. Authenticate each new
+        // socket in full and reuse the established HTTP connection when supported.
+        Arc::make_mut(&mut cfg).resumption = rustls::client::Resumption::disabled();
         Ok(self.tls.get_or_init(|| cfg).clone())
     }
 
@@ -594,6 +597,7 @@ mod tests {
                     }
                     assert!(policy_seen);
                     let stream = socket.get_mut();
+                    assert_eq!(stream.conn.handshake_kind(), Some(rustls::HandshakeKind::Full));
                     write!(
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{headers}\r\n{body}",

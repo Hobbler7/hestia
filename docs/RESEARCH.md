@@ -32,6 +32,36 @@ provide measurement and parsing support for the next step.
    changes. Report new connections, reuses, stale retries, and latency from
    the same workloads used for the baseline.
 
+### Packaged Hermes HTTPS comparison
+
+The signed baseline from [#142](https://github.com/Open-Pantheon/hestia/pull/142)
+and the signed reuse client from [#144](https://github.com/Open-Pantheon/hestia/pull/144)
+were tested against Hermes `0.8.1+e36d94d` from the
+[Ubuntu 24.04 package build](https://github.com/Open-Pantheon/Hermes/actions/runs/50608841446).
+Each four-worker batch on the original reuse client received 18 of 20 covers.
+The two failed handshakes attempted TLS session resumption. The corrected
+client performed full TLS authentication on new sockets and kept negotiated
+HTTP/1.1 connections open for eligible reads.
+
+The candidate was rebuilt from `9c8700a` with the same NVHTTP fix as
+`6f3f945`. A TUN relay delayed both directions between separate Linux
+network namespaces. The table uses the mean RTT from ICMP probes and five
+fresh CLI trials per build at each delay. Each workload entry gives median
+and p95 in milliseconds. With five trials, p95 is the largest sample.
+
+| Observed RTT (ms) | Host check baseline | Host check with reuse | Artwork batch baseline | Artwork batch with reuse |
+| ---: | ---: | ---: | ---: | ---: |
+| 5.3 | 136 / 213 | 156 / 189 | 785 / 1,062 | 169 / 242 |
+| 54.6 | 644 / 728 | 526 / 634 | 1,729 / 1,921 | 526 / 661 |
+| 108.5 | 1,161 / 1,475 | 953 / 1,023 | 2,564 / 3,066 | 860 / 1,027 |
+
+Both builds received all 20 covers in all 15 trials. For the app-list and
+artwork workload, median TLS handshakes fell from 21 to 5 and reused reads
+rose from 0 to 16. A host check used two handshakes instead of three. The
+5.3 ms profile had a slower candidate median host check. These measurements
+cover a packaged host on simulated routes. Physical LAN and internet runs,
+launch and resume timing, and sustained media measurements are still pending.
+
 ### Measure the baseline
 
 Use a paired client and the same Hermes build, app, artwork library, codec,
