@@ -176,6 +176,9 @@ impl View for SlintView<'_> {
         (size.width, size.height)
     }
     fn set_window_fullscreen(&self, on: bool) {
+        // Game mode has no smaller window to go back to after a stream.
+        #[cfg(target_os = "linux")]
+        let on = on || crate::desktop_input::game_mode::active();
         self.0.window().set_fullscreen(on);
     }
     fn set_toast(&self, text: String) {

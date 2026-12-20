@@ -152,6 +152,9 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   statistics; Settings changes the shortcuts.
 - On **Linux touchscreens**, tap a host or app to open it. Drag to browse
   the grid or hold a host to open its options.
+- In **Steam's game mode** (gamescope), Hestia fills the screen and sizes
+  its interface for a handheld or a TV. Set `SLINT_SCALE_FACTOR` in the
+  launch options to choose another scale.
 - **Touch modes** (stream menu, remembered): *trackpad* (default; tap
   clicks, hold right-clicks, tap then drag drags), *mouse* (the cursor goes
   where you touch) and *touchscreen* (every finger reaches the host as a real

@@ -63,6 +63,10 @@ fn run_window(
         log::debug!("window app id not set: {e}");
     }
     let ui = AppWindow::new()?;
+    #[cfg(target_os = "linux")]
+    if desktop_input::game_mode::active() {
+        ui.window().set_fullscreen(true);
+    }
     #[cfg(target_os = "android")]
     let picker = theme_file::Picker::new(app);
     #[cfg(not(target_os = "android"))]

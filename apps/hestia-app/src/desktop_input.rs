@@ -10,6 +10,8 @@
 //! the stream, while Linux menus use one pointer per tap or drag.
 
 #[cfg(target_os = "linux")]
+pub(crate) mod game_mode;
+#[cfg(target_os = "linux")]
 mod menu_keys;
 
 use std::sync::{Arc, OnceLock};
@@ -139,6 +141,9 @@ fn finger_id(id: u64) -> i32 {
 pub(crate) struct Handler {
     #[cfg(target_os = "linux")]
     menu: MenuTouch,
+    /// Game mode: the scale matches the window's size.
+    #[cfg(target_os = "linux")]
+    fitted: bool,
 }
 
 // On X11 winit sends CursorMoved alongside the first touch. Drive menus
@@ -216,6 +221,27 @@ impl CustomApplicationHandler for Handler {
         _slint_window: Option<&slint::Window>,
         event: &WindowEvent,
     ) -> EventResult {
+        #[cfg(target_os = "linux")]
+        if game_mode::scales()
+            && let Some(window) = _slint_window
+        {
+            match event {
+                WindowEvent::Resized(size) => {
+                    game_mode::fit(window, *size);
+                    self.fitted = true;
+                }
+                // The first frame may take the window's size without a Resized.
+                WindowEvent::RedrawRequested if !self.fitted => {
+                    if let Some(window_size) = _winit_window.map(Window::inner_size) {
+                        game_mode::fit(window, window_size);
+                        self.fitted = true;
+                    }
+                }
+                // The screen's density would undo it.
+                WindowEvent::ScaleFactorChanged { .. } => return EventResult::PreventDefault,
+                _ => {}
+            }
+        }
         let Some(controller) = CONTROLLER.get() else {
             return EventResult::Propagate;
         };

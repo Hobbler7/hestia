@@ -520,6 +520,8 @@ export component Focusable inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> context-actions: false;
     in property <bool> want-focus;
+    // The control's `transform-scale` while it isn't pressed.
+    in property <float> rest-scale: 1;
     out property <bool> focused: fs.has-focus;
     out property <bool> pressed: touch.pressed;
     out property <bool> hovered: touch.has-hover;
@@ -603,6 +605,13 @@ export component Focusable inherits Rectangle {
     }
 
     touch := TouchArea {
+        // Controls shrink while pressed. The target keeps its size, or a
+        // press near the edge would end outside it and never click.
+        property <float> shrink: root.transform-scale > 0 ? Math.min(1, root.transform-scale / root.rest-scale) : 1;
+        width: parent.width / self.shrink;
+        height: parent.height / self.shrink;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
         enabled: root.enabled;
         mouse-cursor: pointer;
         pointer-event(event) => {
