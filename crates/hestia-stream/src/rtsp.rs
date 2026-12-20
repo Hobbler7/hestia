@@ -372,6 +372,27 @@ struct RtspClient {
     local: Option<SocketAddr>,
 }
 
+// Use the target and fields already consumed by the CLI's --timing collector.
+fn timed<T>(
+    operation: &'static str,
+    phase: &'static str,
+    work: impl FnOnce() -> Result<T, RtspError>,
+) -> Result<T, RtspError> {
+    if !log::log_enabled!(target: "hestia_timing", log::Level::Debug) {
+        return work();
+    }
+
+    let start = Instant::now();
+    let result = work();
+    debug!(
+        target: "hestia_timing",
+        "op={operation} transport=rtsp phase={phase} elapsed_ms={:.3} ok={}",
+        start.elapsed().as_secs_f64() * 1000.0,
+        result.is_ok()
+    );
+    result
+}
+
 impl RtspClient {
     fn transact(
         &mut self,
@@ -400,20 +421,55 @@ impl RtspClient {
             None => plaintext,
         };
 
-        // The host may not be listening yet right after /launch.
+        let operation = match (method, target) {
+            ("OPTIONS", _) => "rtsp_options",
+            ("DESCRIBE", _) => "rtsp_describe",
+            ("SETUP", "streamid=audio/0/0") => "rtsp_setup_audio",
+            ("SETUP", "streamid=video/0/0") => "rtsp_setup_video",
+            ("SETUP", "streamid=control/13/0") => "rtsp_setup_control",
+            ("ANNOUNCE", _) => "rtsp_announce",
+            ("PLAY", _) => "rtsp_play",
+            _ => "rtsp_other",
+        };
+        let mut stream = timed(operation, "connect", || self.connect())?;
+        timed(operation, "exchange", || {
+            self.exchange(method, target, &mut stream, &wire)
+        })
+    }
+
+    fn connect(&self) -> Result<TcpStream, RtspError> {
+        // The host can start listening shortly after /launch returns.
         let started = Instant::now();
-        let mut stream = loop {
-            match TcpStream::connect_timeout(&self.remote, CONNECT_TIMEOUT) {
-                Ok(s) => break s,
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused && started.elapsed() < CONNECT_TIMEOUT => {
-                    std::thread::sleep(Duration::from_millis(500));
+        let mut remaining = CONNECT_TIMEOUT;
+        let mut retry_delay = Duration::from_millis(25);
+        let stream = loop {
+            match TcpStream::connect_timeout(&self.remote, remaining) {
+                Ok(stream) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    let remaining_before_retry = CONNECT_TIMEOUT.saturating_sub(started.elapsed());
+                    std::thread::sleep(retry_delay.min(remaining_before_retry));
+                    remaining = CONNECT_TIMEOUT.saturating_sub(started.elapsed());
+                    if remaining.is_zero() {
+                        return Err(error.into());
+                    }
+                    retry_delay = (retry_delay * 2).min(Duration::from_millis(100));
                 }
-                Err(e) => return Err(e.into()),
+                Err(error) => return Err(error.into()),
             }
         };
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(RECEIVE_TIMEOUT))?;
-        stream.write_all(&wire)?;
+        Ok(stream)
+    }
+
+    fn exchange(
+        &mut self,
+        method: &'static str,
+        target: &str,
+        stream: &mut TcpStream,
+        wire: &[u8],
+    ) -> Result<Message, RtspError> {
+        stream.write_all(wire)?;
 
         let mut buf = Vec::new();
         let mut chunk = [0u8; 16384];
@@ -570,10 +626,12 @@ pub(crate) fn handshake_with_decoder(
     prepare: impl FnMut(VideoFormat, bool) -> Result<(), String>,
 ) -> Result<Negotiated, RtspError> {
     let url = &cfg.session_url;
-    let remote = (url.host.as_str(), url.port)
-        .to_socket_addrs()?
-        .next()
-        .ok_or(RtspError::Malformed("RTSP host did not resolve"))?;
+    let remote = timed("rtsp_handshake", "resolve", || {
+        (url.host.as_str(), url.port)
+            .to_socket_addrs()?
+            .next()
+            .ok_or(RtspError::Malformed("RTSP host did not resolve"))
+    })?;
     let host_for_url = match remote {
         SocketAddr::V6(a) => format!("[{}]", a.ip()),
         SocketAddr::V4(a) => a.ip().to_string(),
@@ -609,7 +667,8 @@ pub(crate) fn handshake_with_decoder(
     )?;
     let host_sdp = HostSdp::new(String::from_utf8_lossy(&describe.body).into_owned());
     let encryption = negotiate_encryption(&host_sdp, cfg.media_encryption, accelerated_video_encryption())?;
-    let (video_format, hdr10plus, hevc_dolby_vision) = select_video(cfg, &host_sdp, prepare)?;
+    let (video_format, hdr10plus, hevc_dolby_vision) =
+        timed("rtsp_decoder", "prepare", || select_video(cfg, &host_sdp, prepare))?;
     let (normal_audio, high_audio) = host_sdp.opus_configs(cfg.audio_channels);
     let high_quality_audio = cfg.bitrate_kbps >= 15_000 && cfg.audio_channels > 2 && high_audio.is_some();
     let audio_format = if high_quality_audio { high_audio } else { normal_audio }
