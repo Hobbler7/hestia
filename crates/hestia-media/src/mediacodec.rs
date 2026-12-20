@@ -1609,6 +1609,13 @@ impl FrameDecoder for MediaCodecDecoder {
         })
     }
 
+    /// Pictures queued to the codec whose output has not been dequeued
+    /// yet — the in-flight count the held-decoder watch in `decode.rs`
+    /// judges (see its IN_FLIGHT_* constants).
+    fn in_flight(&self) -> usize {
+        self.running.as_ref().map_or(0, |running| running.pending.len())
+    }
+
     fn drain_output(&mut self, out: &mut DecodedFrame) -> Result<Option<FrameTiming>, String> {
         self.check_renderer()?;
         let Some(running) = self.running.as_mut() else {

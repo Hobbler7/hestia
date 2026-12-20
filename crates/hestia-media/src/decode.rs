@@ -182,6 +182,14 @@ pub trait FrameDecoder: Send {
         Ok(None)
     }
 
+    /// Pictures handed to the decoder whose output has not arrived yet.
+    /// Asynchronous decoders that can hold pictures inside themselves
+    /// report their real count; synchronous ones hold nothing and leave
+    /// this at zero, which keeps the in-flight cap inert for them.
+    fn in_flight(&self) -> usize {
+        0
+    }
+
     fn attach_stats(&mut self, _stats: Arc<DecodeStats>) {}
 
     /// Strict GPU-only: from now on hand pictures over only in GPU memory,
@@ -441,6 +449,25 @@ const HELD_CEILING: Duration = Duration::from_millis(100);
 /// whose pipeline is simply that deep gains nothing from another
 /// keyframe.
 const HELD_FIRST_JUDGMENT: u64 = 90;
+/// In-flight pictures the decoder may hold before its output is judged
+/// stuck: a hundred ms of video, at least four pictures so low frame
+/// rates do not set the bar below one pipeline's natural depth. The held
+/// streak above can only judge pictures that *come out*; a decoder that
+/// stops emitting entirely produces no samples for it, and its feed loop
+/// would grind through `INPUT_WAIT` before the codec's own exhaustion
+/// surfaces an error. Counting what is in, and not yet out, catches that
+/// stall within a few checks and bounds the backlog: a hold deeper than
+/// this budget can never form. A keyframe's decode is legitimately slow
+/// (measured up to ~120 ms at 1440p60), so the check stands down for a
+/// short grace after feeding one — an IDR-triggered stall is still the
+/// queue-age watchdog's and the input-exhaustion error's to catch.
+const IN_FLIGHT_BUDGET: Duration = Duration::from_millis(100);
+/// Consecutive checks with the budget exceeded before recovery: the
+/// check runs once per loop turn (about one frame period while feeding),
+/// so this is roughly 50 ms of confirmed non-drain at 60 fps.
+const IN_FLIGHT_STUCK: u32 = 3;
+/// Grace after feeding a keyframe before the in-flight check judges.
+const IN_FLIGHT_KEYFRAME_GRACE: Duration = Duration::from_millis(250);
 
 struct QueuedFrame {
     frame: EncodedFrame,
@@ -701,6 +728,15 @@ fn decode_loop(
     let mut frames_since_flush = 0u64;
     let mut proved_fast = false;
     let mut ever_flushed = false;
+    // In-flight cap watch (see IN_FLIGHT_* constants): counts the pictures
+    // handed to the decoder whose output has not arrived. The held streak
+    // can only judge pictures that come out, so a decoder that stops
+    // emitting entirely is invisible to it; this counts what is in.
+    let in_flight_cap = ((IN_FLIGHT_BUDGET.as_micros() as u64 * u64::from(fps.max(1))))
+        .div_ceil(1_000_000)
+        .max(4) as usize;
+    let mut stuck_checks = 0u32;
+    let mut keyframe_fed_at: Option<Instant> = None;
     loop {
         let queue = shared.queue();
         let wait_for_input = |q: &mut Queue| q.frames.is_empty() && !q.closed;
@@ -746,6 +782,11 @@ fn decode_loop(
             drop(queue);
             decoder.set_newer_frame_waiting(newer_waiting);
             let timing = FrameTiming::new(&frame, queued_at, started);
+            if frame.keyframe {
+                // The in-flight check stands down while this picture is
+                // decoding: its decode is legitimately slow.
+                keyframe_fed_at = Some(Instant::now());
+            }
             let result = if decoder_generation != generation {
                 shared.stats.resets.fetch_add(1, Ordering::Relaxed);
                 decoder.reset().and_then(|()| {
@@ -893,10 +934,13 @@ fn decode_loop(
                     proved_fast || frames_since_flush >= HELD_FIRST_JUDGMENT
                 };
                 if std::env::var_os("HESTIA_HELD_DEBUG").is_some() {
+                    let (inflight_dbg, qlen_dbg) = {
+                        let q = shared.queue();
+                        (decoder.in_flight(), q.frames.len())
+                    };
                     eprintln!(
-                        "HELD dbg: frame {} codec_us={codec_us} threshold={threshold_us} streak={over_streak} tail={tail_peak_us} fast={proved_fast} since_flush={frames_since_flush} can_judge={can_judge} qlen={}",
+                        "HELD dbg: frame {} codec_us={codec_us} threshold={threshold_us} streak={over_streak} tail={tail_peak_us} fast={proved_fast} since_flush={frames_since_flush} can_judge={can_judge} inflight={inflight_dbg} qlen={qlen_dbg}",
                         picture.frame_number,
-                        shared.queue().frames.len()
                     );
                 }
                 if can_judge && over_streak >= HELD_STREAK {
@@ -920,7 +964,12 @@ fn decode_loop(
                     ever_flushed = true;
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                // Release the queue lock here as the other arms do: the
+                // in-flight check below re-locks to invalidate on a trip,
+                // and a held guard would deadlock that re-lock.
+                drop(queue);
+            }
             Err(e) => {
                 let independent = queue.independent_frames;
                 let dropped = if independent { 1 } else { queue.invalidate() };
@@ -941,6 +990,36 @@ fn decode_loop(
                     r.request();
                 }
             }
+        }
+        // In-flight cap: pictures in, no pictures out. Any output resets
+        // the count — depth alone is not a stall; a deep-but-flowing
+        // decoder keeps emitting and is left alone. Judgment follows the
+        // held streak's startup and re-arm rules: a decoder that has never
+        // run fast is simply deep and is not punished (a stall before its
+        // first picture stays the input-exhaustion error's to catch).
+        let in_flight = decoder.in_flight();
+        let keyframe_grace = keyframe_fed_at.is_none_or(|at| at.elapsed() >= IN_FLIGHT_KEYFRAME_GRACE);
+        if follow_up || in_flight < in_flight_cap || !keyframe_grace {
+            stuck_checks = 0;
+        } else {
+            stuck_checks += 1;
+        }
+        if stuck_checks >= IN_FLIGHT_STUCK && (proved_fast || frames_since_flush >= HELD_FIRST_JUDGMENT) {
+            let dropped = shared.queue().invalidate();
+            shared.dropped_backlog(dropped);
+            warn!(
+                "decoder holding {} in-flight pictures with no output: dropping {} frames for a keyframe",
+                in_flight, dropped
+            );
+            if let Some(r) = &requester {
+                r.request();
+            }
+            stuck_checks = 0;
+            over_streak = 0;
+            episode_peak_us = 0;
+            frames_since_flush = 0;
+            proved_fast = false;
+            ever_flushed = true;
         }
     }
 }
@@ -1296,6 +1375,174 @@ mod tests {
             }
             Ok(Some(timing))
         }
+    }
+
+    /// Emits fast pictures until `stall_from`, then swallows every
+    /// picture without emitting it: a total stall, which the held streak
+    /// cannot see because it only judges pictures that come out.
+    struct Stalling {
+        stall_from: u32,
+        fed: u64,
+        flushed: bool,
+    }
+
+    impl FrameDecoder for Stalling {
+        fn name(&self) -> &'static str {
+            "stalling"
+        }
+        fn supports(&self, _: VideoFormat) -> bool {
+            true
+        }
+        fn decode(&mut self, _: &EncodedFrame, _: &mut DecodedFrame) -> Result<bool, String> {
+            unreachable!("the worker uses the timed API")
+        }
+        fn decode_timed(
+            &mut self,
+            frame: &EncodedFrame,
+            out: &mut DecodedFrame,
+            timing: FrameTiming,
+        ) -> Result<Option<FrameTiming>, String> {
+            if frame.frame_number >= self.stall_from && !self.flushed {
+                // Swallowed: fed, never emitted. The sleep paces the loop
+                // so the wall-clock keyframe grace elapses while frames
+                // pile up inside.
+                self.fed += 1;
+                std::thread::sleep(Duration::from_millis(10));
+                return Ok(None);
+            }
+            out.reshape(2, 1)[0] = frame.frame_number as u8;
+            Ok(Some(timing))
+        }
+        fn reset(&mut self) -> Result<(), String> {
+            self.fed = 0;
+            self.flushed = true;
+            Ok(())
+        }
+        fn in_flight(&self) -> usize {
+            self.fed as usize
+        }
+    }
+
+    /// Holds `depth` pictures in flight at all times but emits every
+    /// picture it is fed: deep, never stalled.
+    struct DeepFlow {
+        depth: usize,
+    }
+
+    impl FrameDecoder for DeepFlow {
+        fn name(&self) -> &'static str {
+            "deep-flow"
+        }
+        fn supports(&self, _: VideoFormat) -> bool {
+            true
+        }
+        fn decode(&mut self, _: &EncodedFrame, _: &mut DecodedFrame) -> Result<bool, String> {
+            unreachable!("the worker uses the timed API")
+        }
+        fn decode_timed(
+            &mut self,
+            frame: &EncodedFrame,
+            out: &mut DecodedFrame,
+            timing: FrameTiming,
+        ) -> Result<Option<FrameTiming>, String> {
+            out.reshape(2, 1)[0] = frame.frame_number as u8;
+            Ok(Some(timing))
+        }
+        fn in_flight(&self) -> usize {
+            self.depth
+        }
+    }
+
+    /// A decoder that stops emitting entirely is invisible to the held
+    /// streak — there are no pictures to judge — so the in-flight cap
+    /// flushes it on the count alone, and the recovery keyframe decodes
+    /// after a reset.
+    #[test]
+    fn an_unemitting_decoder_is_flushed_by_the_in_flight_cap() {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let (requested, request) = mpsc::channel();
+        let s = shown.clone();
+        let mut sink = DecodingSink::new(
+            Box::new(Stalling {
+                stall_from: 31,
+                fed: 0,
+                flushed: false,
+            }),
+            Box::new(move |f: &DecodedFrame| s.lock().unwrap().push(f.rgba().unwrap()[0] as u32)),
+        );
+        sink.attach_keyframe_requester(KeyframeRequester::new(move || {
+            requested.send(()).unwrap();
+        }));
+        sink.setup(H264, 2, 1, 60).unwrap();
+
+        // 30 fast pictures prove the codec can run fast.
+        sink.submit(frame(1, true));
+        for n in 2..=30 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 30);
+        // Let the keyframe grace elapse so the batch below is judged on
+        // its count alone.
+        std::thread::sleep(Duration::from_millis(300));
+        // From 31 on every picture is swallowed. The cap is 6 pictures
+        // (100 ms of video at 60 fps); three checks with no output flush
+        // it — with no fifth slow picture ever arriving, which is exactly
+        // the case the streak cannot see. The trip lands on picture 38
+        // (six in flight, then three checks); pictures 39..=45 are still
+        // queued and are dropped with it.
+        for n in 31..=45 {
+            sink.submit(frame(n, false));
+        }
+        request.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Deltas shown while waiting for the keyframe are skipped.
+        for n in 46..=60 {
+            sink.submit(frame(n, false));
+        }
+        sink.submit(frame(61, true));
+        wait_for_presented(&shown, 31);
+        sink.cleanup();
+
+        assert_eq!(*shown.lock().unwrap(), (1..=30).chain([61]).collect::<Vec<_>>());
+        assert!(request.try_recv().is_err(), "the flush asked for one keyframe");
+        let stats = sink.stats();
+        assert_eq!(stats.decoded.load(Ordering::Relaxed), 31);
+        // 7 queued pictures dropped by the flush, 15 skipped for the keyframe.
+        assert_eq!(stats.dropped.load(Ordering::Relaxed), 22);
+    }
+
+    /// Depth alone is not a stall: a decoder holding more pictures than
+    /// the cap allows but emitting every one of them is never flushed.
+    #[test]
+    fn a_deep_but_flowing_decoder_is_not_flushed() {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let (requested, request) = mpsc::channel();
+        let s = shown.clone();
+        let mut sink = DecodingSink::new(
+            Box::new(DeepFlow { depth: 12 }),
+            Box::new(move |f: &DecodedFrame| s.lock().unwrap().push(f.rgba().unwrap()[0] as u32)),
+        );
+        sink.attach_keyframe_requester(KeyframeRequester::new(move || {
+            requested.send(()).unwrap();
+        }));
+        sink.setup(H264, 2, 1, 60).unwrap();
+
+        // Fed in batches below QUEUE_DEPTH: one batch longer than the queue
+        // would trip the depth watchdog and drop pictures this test means
+        // to decode (see wait_for_presented).
+        sink.submit(frame(1, true));
+        for n in 2..=21 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 21);
+        for n in 22..=60 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 60);
+        sink.cleanup();
+
+        assert_eq!(*shown.lock().unwrap(), (1..=60).collect::<Vec<_>>());
+        assert!(request.try_recv().is_err(), "a flowing decoder is never flushed");
+        assert_eq!(sink.stats().dropped.load(Ordering::Relaxed), 0);
     }
 
     /// A decoder holding pictures inside itself is flushed for a keyframe
