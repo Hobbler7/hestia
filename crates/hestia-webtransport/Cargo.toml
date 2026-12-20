@@ -1,0 +1,24 @@
+[package]
+name = "hestia-webtransport"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace]
+
+[features]
+hermes-abi = ["tokio/sync"]
+
+[dependencies]
+thiserror = "2"
+web-transport = "=0.14.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+hestia-crypto = { path = "../hestia-crypto" }
+hestia-nvhttp = { path = "../hestia-nvhttp" }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+socket2 = "0.6"
+tokio = { version = "1", features = ["macros", "rt", "time"] }

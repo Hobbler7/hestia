@@ -1,0 +1,21 @@
+[package]
+name = "webtransport-control-spike"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+default-run = "webtransport-control-spike"
+
+[workspace]
+
+[dependencies]
+hestia-webtransport = { path = "../../crates/hestia-webtransport" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+hestia-webtransport = { path = "../../crates/hestia-webtransport", features = ["hermes-abi"] }
+hestia-crypto = { path = "../../crates/hestia-crypto" }
+hestia-core = { path = "../../crates/hestia-core" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+url = "2"
+web-transport = "=0.14.1"
