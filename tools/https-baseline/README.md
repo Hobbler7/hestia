@@ -30,3 +30,33 @@ or unsuccessful timing data, while keeping the collected samples.
 cd tools/https-baseline
 python3 -m unittest -v
 ~~~
+
+## Compare two CLI builds
+
+Supply both CLI paths and their revisions to alternate builds within each
+workload on the same paired host and route.
+
+~~~bash
+python3 tools/https-baseline/capture.py YOUR_HOST_ID \
+  --hestia ./hestia-after --client-revision AFTER_REVISION \
+  --baseline-hestia ./hestia-before --baseline-client-revision BEFORE_REVISION \
+  --data-dir "PROFILE_DIR" --host-revision HOST_REVISION \
+  --route lan --rtt-ms 2 --runs 6 > lan-matched.json
+~~~
+
+Use the paired data directory from the CLI's identity command or set
+`HESTIA_DATA_DIR`. Each build uses its own temporary copy of the pairing
+and stream settings.
+
+The first iteration runs the baseline before the candidate for each
+workload. The second reverses that order. The report includes each
+build's raw samples, workload median and p95, and per-workload median TLS
+handshakes, reused HTTP exchanges, and stale reconnects. Use a fresh app
+launch on every trial with `--quit-after`, or leave the app running for a
+resume comparison.
+
+Both captures remain in the report if a workload fails or the artwork
+coverage or launch/resume cohorts differ. The command exits with a
+comparison error in that case. To compare two separate single-build
+reports from the same route and host revision, run
+`python3 tools/https-baseline/compare.py before.json after.json`.
