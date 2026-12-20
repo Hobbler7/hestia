@@ -877,8 +877,8 @@ impl Controller {
         let c = self.clone();
         spawn("hestia-apps", move || {
             let Some(core) = c.core() else { return };
-            let apps = match core.apps(&id) {
-                Ok(apps) => apps,
+            let (library, apps) = match core.app_library(&id) {
+                Ok(library) => library,
                 Err(e) => {
                     c.ui_for_apps(generation, &id, move |c, ui| {
                         ui.set_apps_loading(false);
@@ -903,7 +903,7 @@ impl Controller {
             let is_current = || c.state().shows_apps(generation, &id);
             c.artwork_workers.for_each(apps.len(), is_current, |index| {
                 let app_id = apps[index].id;
-                let Ok(bytes) = core.box_art(&id, app_id) else { return };
+                let Ok(bytes) = library.box_art(app_id) else { return };
                 if !is_current() {
                     return;
                 }

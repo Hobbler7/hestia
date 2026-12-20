@@ -1414,8 +1414,14 @@ impl HestiaClient {
     // ------------------------------------------------------------------
 
     pub fn apps(&self, id: &str) -> Result<Vec<AppInfo>> {
-        let record = self.host(id)?;
-        Ok(self.nvhttp(&record).app_list()?)
+        self.app_library(id).map(|(_, apps)| apps)
+    }
+
+    /// List apps and return the same paired client for subsequent library artwork reads.
+    pub fn app_library(&self, id: &str) -> Result<(NvHttpClient, Vec<AppInfo>)> {
+        let client = self.nvhttp(&self.host(id)?);
+        let apps = client.app_list()?;
+        Ok((client, apps))
     }
 
     pub fn box_art(&self, id: &str, app_id: u32) -> Result<Vec<u8>> {
