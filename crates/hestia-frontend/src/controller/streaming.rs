@@ -1557,6 +1557,10 @@ impl Controller {
                         ),
                         ("pictures queued for a later refresh", &decode.paced_later),
                         ("pictures dropped to catch up", &decode.paced_catch_up),
+                        (
+                            "codec outputs with no matching fed frame",
+                            &decode.codec_output_unmatched,
+                        ),
                     ] {
                         r.field("MediaCodec", label, counter.load(Ordering::Relaxed));
                     }

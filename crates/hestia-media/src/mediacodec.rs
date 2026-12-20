@@ -213,6 +213,9 @@ struct Running {
     /// Whether the first picture already said where the colour conversion
     /// runs; that is worth one line per decoder run, not one per frame.
     planar_reported: bool,
+    /// Diagnostic logs already emitted for pictures the codec produced
+    /// whose pts matched no fed frame (first few only).
+    unmatched_logged: u32,
 }
 
 // SAFETY: see the type's documentation.
@@ -537,6 +540,7 @@ impl MediaCodecDecoder {
             planes,
             gpu_colour: false,
             planar_reported: false,
+            unmatched_logged: 0,
         })
     }
 
@@ -789,6 +793,33 @@ impl Running {
         pending.remove(index).map(|(_, timing)| timing)
     }
 
+    /// A picture the codec produced whose pts matches no fed frame still
+    /// awaiting output. Counts it and logs the first few with the pending
+    /// queue's pts range, to tell an evicted frame (pts below the front), a
+    /// duplicate (pts inside the range, already matched), or one the codec
+    /// invented (pts above the back) from a fed frame. Takes the fields it
+    /// touches as separate borrows so a dequeued output buffer (which borrows
+    /// the codec) can stay alive across the call.
+    fn note_unmatched_output(
+        pending: &mut VecDeque<(u64, FrameTiming)>,
+        logged: &mut u32,
+        pts: u64,
+        stats: Option<&DecodeStats>,
+    ) {
+        if let Some(stats) = stats {
+            stats.codec_output_unmatched.fetch_add(1, Ordering::Relaxed);
+        }
+        if *logged < 5 {
+            *logged += 1;
+            let front = pending.front().map(|(pending_pts, _)| *pending_pts);
+            let back = pending.back().map(|(pending_pts, _)| *pending_pts);
+            warn!(
+                "MediaCodec output pts {pts} matches no fed frame (pending {} frames, pts {front:?}..{back:?})",
+                pending.len()
+            );
+        }
+    }
+
     /// Buffer output: takes every finished picture, converts the newest
     /// into `out` (older ones go back unread) and returns its timing.
     fn drain_buffers(
@@ -962,10 +993,19 @@ impl Running {
             match self.codec.dequeue_output_buffer(Duration::ZERO) {
                 Ok(DequeuedOutputBufferInfoResult::Buffer(buffer)) => {
                     let pts = buffer.info().presentation_time_us() as u64;
-                    let timing = (buffer.info().flags() & BUFFER_FLAG_CODEC_CONFIG == 0)
+                    let is_config = buffer.info().flags() & BUFFER_FLAG_CODEC_CONFIG != 0;
+                    let timing = (!is_config)
                         .then(|| Self::take_timing(&mut self.pending, pts))
                         .flatten();
                     let Some(mut timing) = timing else {
+                        if !is_config {
+                            Self::note_unmatched_output(
+                                &mut self.pending,
+                                &mut self.unmatched_logged,
+                                pts,
+                                stats,
+                            );
+                        }
                         self.codec
                             .release_output_buffer(buffer, false)
                             .map_err(|e| format!("release output: {e:?}"))?;
@@ -1085,10 +1125,19 @@ impl Running {
             match self.codec.dequeue_output_buffer(Duration::ZERO) {
                 Ok(DequeuedOutputBufferInfoResult::Buffer(buffer)) => {
                     let pts = buffer.info().presentation_time_us() as u64;
-                    let timing = (buffer.info().flags() & BUFFER_FLAG_CODEC_CONFIG == 0)
+                    let is_config = buffer.info().flags() & BUFFER_FLAG_CODEC_CONFIG != 0;
+                    let timing = (!is_config)
                         .then(|| Self::take_timing(&mut self.pending, pts))
                         .flatten();
                     let Some(mut timing) = timing else {
+                        if !is_config {
+                            Self::note_unmatched_output(
+                                &mut self.pending,
+                                &mut self.unmatched_logged,
+                                pts,
+                                stats,
+                            );
+                        }
                         self.codec
                             .release_output_buffer(buffer, false)
                             .map_err(|e| format!("release output: {e:?}"))?;

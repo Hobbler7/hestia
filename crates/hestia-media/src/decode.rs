@@ -332,6 +332,9 @@ pub struct DecodeStats {
     /// Pictures whose pixels were copied to CPU memory: a readback, or a
     /// software decoder.
     pub cpu_pictures: AtomicU64,
+    /// Pictures the codec produced whose pts matched no fed frame still
+    /// awaiting output (evicted, duplicated, or never fed).
+    pub codec_output_unmatched: AtomicU64,
     #[cfg(target_os = "android")]
     pub direct_video: crate::direct_video::DirectVideoStats,
     pub receive_to_queue: LatencyHistogram,
