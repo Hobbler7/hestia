@@ -409,6 +409,28 @@ const MIN_BACKLOG_AGE: Duration = Duration::from_millis(300);
 /// Frames of backlog allowed at low frame rates (more than the age above).
 const MIN_BACKLOG_FRAMES: u64 = 8;
 
+/// Codec latency at which a picture counts as held inside the decoder:
+/// three frame periods, with a floor so high frame rates do not set the
+/// bar absurdly low. Healthy Direct decode is single-digit ms and even a
+/// weak 4K pipeline stays well under this; a held backlog runs 100 ms+.
+/// A decoder holding a backlog this deep never shows it in the queue-age
+/// watchdog — its input buffers stay full, so the backlog only reaches
+/// `MIN_BACKLOG_AGE` after tens of seconds — so flush for a keyframe
+/// while the pictures are still young.
+const HELD_FRAMETIME_BUDGET: u32 = 3;
+const HELD_FLOOR: Duration = Duration::from_millis(30);
+/// Consecutive held pictures that mean the decoder has entered a held
+/// state: a burst of one or two slow pictures (a keyframe's decode, a
+/// catch-up) is decoded through, a streak is not.
+const HELD_STREAK: u32 = 5;
+/// Frames a decoder that has never run fast gets before its first (and
+/// only) held judgment: startup runs slow and must not count against the
+/// codec. After a flush, a picture below the threshold must prove the
+/// decoder can run fast again before it is judged once more: a decoder
+/// whose pipeline is simply that deep gains nothing from another
+/// keyframe.
+const HELD_FIRST_JUDGMENT: u64 = 90;
+
 struct QueuedFrame {
     frame: EncodedFrame,
     queued_at: Instant,
@@ -555,7 +577,7 @@ impl VideoSink for DecodingSink {
         self.thread = Some(
             std::thread::Builder::new()
                 .name("hestia-decode".into())
-                .spawn(move || decode_loop(decoder, presenter, shared, requester, failure_handler))
+                .spawn(move || decode_loop(decoder, presenter, shared, requester, failure_handler, fps))
                 .map_err(|e| e.to_string())?,
         );
         Ok(())
@@ -643,6 +665,7 @@ fn decode_loop(
     shared: Arc<Shared>,
     requester: Option<KeyframeRequester>,
     failure_handler: Option<Box<dyn Fn(String) + Send>>,
+    fps: u32,
 ) {
     hestia_stream::thread_priority::raise_current("hestia-decode", hestia_stream::thread_priority::Role::Video);
     let mut picture = DecodedFrame::default();
@@ -653,6 +676,16 @@ fn decode_loop(
     // picture ready by the time a buffer is released, and the Android 11
     // output timer (2-8 ms) would otherwise quantify every frame's latency.
     let mut follow_up = false;
+    // Codec-internal backlog watch (see HELD_* constants): a decoder holding
+    // pictures inside itself keeps its input buffers full, so the queue-age
+    // watchdog only sees the backlog after tens of seconds. Codec latency
+    // shows it within a few pictures of forming.
+    let held_threshold_us = (HELD_FRAMETIME_BUDGET as u64 * 1_000_000 / u64::from(fps.max(1)))
+        .max(HELD_FLOOR.as_micros() as u64);
+    let mut over_streak = 0u32;
+    let mut frames_since_flush = 0u64;
+    let mut proved_fast = false;
+    let mut ever_flushed = false;
     loop {
         let queue = shared.queue();
         let wait_for_input = |q: &mut Queue| q.frames.is_empty() && !q.closed;
@@ -807,6 +840,53 @@ fn decode_loop(
                 }
                 presenter.present(&mut picture);
                 picture.discard_native();
+                // Held-pipeline watch: a few consecutive pictures held this
+                // long inside the codec mean the decoder has entered a held
+                // state. Flush for a keyframe while the backlog is young
+                // instead of waiting for the queue-age watchdog to feel it
+                // through the codec's full input buffers. A decoder that
+                // never ran fast is simply deep: it is judged once after
+                // HELD_FIRST_JUDGMENT frames, then left alone until a fast
+                // picture proves the codec can run fast again.
+                let codec_us = timing
+                    .codec_output_at
+                    .duration_since(timing.codec_input_at)
+                    .as_micros() as u64;
+                frames_since_flush += 1;
+                if codec_us < held_threshold_us {
+                    proved_fast = true;
+                    over_streak = 0;
+                } else {
+                    over_streak = over_streak.saturating_add(1);
+                }
+                let can_judge = if ever_flushed {
+                    proved_fast
+                } else {
+                    proved_fast || frames_since_flush >= HELD_FIRST_JUDGMENT
+                };
+                if std::env::var_os("HESTIA_HELD_DEBUG").is_some() {
+                    eprintln!(
+                        "HELD dbg: frame {} codec_us={codec_us} threshold={held_threshold_us} streak={over_streak} fast={proved_fast} since_flush={frames_since_flush} can_judge={can_judge} qlen={}",
+                        picture.frame_number,
+                        shared.queue().frames.len()
+                    );
+                }
+                if can_judge && over_streak >= HELD_STREAK {
+                    let dropped = shared.queue().invalidate();
+                    shared.dropped_backlog(dropped);
+                    warn!(
+                        "decoder holding {} ms of pictures: dropping {} frames for a keyframe",
+                        codec_us as f64 / 1_000.0,
+                        dropped
+                    );
+                    if let Some(r) = &requester {
+                        r.request();
+                    }
+                    over_streak = 0;
+                    frames_since_flush = 0;
+                    proved_fast = false;
+                    ever_flushed = true;
+                }
             }
             Ok(None) => {}
             Err(e) => {
@@ -884,6 +964,24 @@ mod tests {
         ten_bit: false,
         yuv444: false,
     };
+
+    /// Waits until `n` pictures have been presented, or fails: a test must
+    /// not submit a batch longer than the queue the worker drains, or the
+    /// queue-depth watchdog trips and the test measures the wrong thing.
+    fn wait_for_presented(shown: &Mutex<Vec<u32>>, n: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let len = shown.lock().unwrap().len();
+            if len >= n {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "only {len} pictures presented, wanted {n}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 
     #[test]
     fn collects_delayed_output_without_another_input_frame() {
@@ -1070,6 +1168,239 @@ mod tests {
         assert_eq!(*shown.lock().unwrap(), (1..=20).collect::<Vec<_>>());
         assert!(request.try_recv().is_err(), "no keyframe needed");
         assert_eq!(sink.stats().dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// Reports a fixed 150 ms codec latency on pictures from `slow_from`
+    /// on, like a decoder holding frames inside itself.
+    struct Held {
+        slow_from: u32,
+    }
+
+    impl FrameDecoder for Held {
+        fn name(&self) -> &'static str {
+            "held"
+        }
+        fn supports(&self, _: VideoFormat) -> bool {
+            true
+        }
+        fn decode(&mut self, _: &EncodedFrame, _: &mut DecodedFrame) -> Result<bool, String> {
+            unreachable!("the worker uses the timed API")
+        }
+        fn decode_timed(
+            &mut self,
+            frame: &EncodedFrame,
+            out: &mut DecodedFrame,
+            mut timing: FrameTiming,
+        ) -> Result<Option<FrameTiming>, String> {
+            out.reshape(2, 1)[0] = frame.frame_number as u8;
+            if frame.frame_number >= self.slow_from {
+                timing.codec_output_at = timing.codec_input_at + Duration::from_millis(150);
+            }
+            Ok(Some(timing))
+        }
+    }
+
+    /// Reports a fixed 150 ms codec latency on the listed frames only,
+    /// like a decoder holding a few pictures of a burst inside itself.
+    struct Bursts {
+        slow: Vec<u32>,
+    }
+
+    impl FrameDecoder for Bursts {
+        fn name(&self) -> &'static str {
+            "bursts"
+        }
+        fn supports(&self, _: VideoFormat) -> bool {
+            true
+        }
+        fn decode(&mut self, _: &EncodedFrame, _: &mut DecodedFrame) -> Result<bool, String> {
+            unreachable!("the worker uses the timed API")
+        }
+        fn decode_timed(
+            &mut self,
+            frame: &EncodedFrame,
+            out: &mut DecodedFrame,
+            mut timing: FrameTiming,
+        ) -> Result<Option<FrameTiming>, String> {
+            out.reshape(2, 1)[0] = frame.frame_number as u8;
+            if self.slow.contains(&frame.frame_number) {
+                timing.codec_output_at = timing.codec_input_at + Duration::from_millis(150);
+            }
+            Ok(Some(timing))
+        }
+    }
+
+    /// A decoder holding pictures inside itself is flushed for a keyframe
+    /// after a short streak of held pictures, without waiting for the
+    /// queue-age watchdog; the recovery keyframe decodes after a reset.
+    #[test]
+    fn a_held_decoder_pipeline_flushes_for_a_keyframe() {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let (requested, request) = mpsc::channel();
+        let s = shown.clone();
+        let mut sink = DecodingSink::new(
+            Box::new(Held { slow_from: 31 }),
+            Box::new(move |f: &DecodedFrame| s.lock().unwrap().push(f.rgba().unwrap()[0] as u32)),
+        );
+        sink.attach_keyframe_requester(KeyframeRequester::new(move || {
+            requested.send(()).unwrap();
+        }));
+        sink.setup(H264, 2, 1, 60).unwrap();
+
+        // 30 fast pictures show the codec can run fast; every picture from
+        // 31 on is held 150 ms inside it. Five held pictures in a row
+        // trigger the flush at picture 35, with no window to fill. The
+        // batch stays under the queue depth, so the worker drains it all
+        // before the trigger and the drop count below is exact.
+        sink.submit(frame(1, true));
+        for n in 2..=35 {
+            sink.submit(frame(n, false));
+        }
+        request.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Frames skipped while waiting for the recovery keyframe.
+        for n in 36..=125 {
+            sink.submit(frame(n, false));
+        }
+        sink.submit(frame(126, true));
+        sink.cleanup();
+
+        assert_eq!(*shown.lock().unwrap(), (1..=35).chain([126]).collect::<Vec<_>>());
+        assert!(request.try_recv().is_err(), "the flush asked for one keyframe");
+        let stats = sink.stats();
+        assert_eq!(stats.decoded.load(Ordering::Relaxed), 36);
+        assert_eq!(stats.dropped.load(Ordering::Relaxed), 90);
+    }
+
+    /// A decoder whose pipeline is simply deep — every picture held the
+    /// same amount, none ever fast — is flushed once for a keyframe and
+    /// then left alone: it proves no faster pace, and another keyframe
+    /// would only cost bitrate.
+    #[test]
+    fn a_deep_pipeline_decoder_is_flushed_once_then_left_alone() {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let (requested, request) = mpsc::channel();
+        let s = shown.clone();
+        let mut sink = DecodingSink::new(
+            Box::new(Held { slow_from: 0 }),
+            Box::new(move |f: &DecodedFrame| s.lock().unwrap().push(f.rgba().unwrap()[0] as u32)),
+        );
+        sink.attach_keyframe_requester(KeyframeRequester::new(move || {
+            requested.send(()).unwrap();
+        }));
+        sink.setup(H264, 2, 1, 60).unwrap();
+
+        // Every picture is held from the start: nothing proves a faster
+        // pace, so the first (and only) judgment waits out
+        // HELD_FIRST_JUDGMENT pictures. The batches stay under the queue
+        // depth, with a wait between them so the worker drains each one.
+        sink.submit(frame(1, true));
+        for n in 2..=35 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 35);
+        for n in 36..=70 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 70);
+        for n in 71..=90 {
+            sink.submit(frame(n, false));
+        }
+        request.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The recovery keyframe and more held pictures: the held streak
+        // builds again, but nothing proves a faster pace, so there is no
+        // second flush.
+        sink.submit(frame(91, true));
+        for n in 92..=126 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 126);
+        for n in 127..=161 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 161);
+        for n in 162..=200 {
+            sink.submit(frame(n, false));
+        }
+        sink.cleanup();
+
+        assert_eq!(*shown.lock().unwrap(), (1..=200).collect::<Vec<_>>());
+        assert!(request.try_recv().is_err(), "one keyframe per stream is enough");
+        let stats = sink.stats();
+        assert_eq!(stats.decoded.load(Ordering::Relaxed), 200);
+        assert_eq!(stats.dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// One or two held pictures between fast ones are a burst, not a held
+    /// pipeline: decoded through without a keyframe.
+    #[test]
+    fn short_held_bursts_are_decoded_through() {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let (requested, request) = mpsc::channel();
+        let s = shown.clone();
+        let mut sink = DecodingSink::new(
+            Box::new(Bursts { slow: vec![21, 31, 22, 32] }),
+            Box::new(move |f: &DecodedFrame| s.lock().unwrap().push(f.rgba().unwrap()[0] as u32)),
+        );
+        sink.attach_keyframe_requester(KeyframeRequester::new(move || {
+            requested.send(()).unwrap();
+        }));
+        sink.setup(H264, 2, 1, 60).unwrap();
+        // One batch under the queue depth: the worker drains it without
+        // the queue-depth watchdog ever tripping.
+        sink.submit(frame(1, true));
+        for n in 2..=40 {
+            sink.submit(frame(n, false));
+        }
+        sink.cleanup();
+        assert_eq!(*shown.lock().unwrap(), (1..=40).collect::<Vec<_>>());
+        assert!(request.try_recv().is_err(), "a burst is not a held pipeline");
+        assert_eq!(sink.stats().dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// After a flush, a fast picture re-arms the judgment: a decoder that
+    /// held again after proving it can run fast is flushed again, and the
+    /// recovery keyframe of each flush decodes after a reset.
+    #[test]
+    fn a_flushed_decoder_is_judged_again_only_after_proving_fast() {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let (requested, request) = mpsc::channel();
+        let s = shown.clone();
+        let slow: Vec<u32> = (11..=15).chain(18..=22).collect();
+        let mut sink = DecodingSink::new(
+            Box::new(Bursts { slow }),
+            Box::new(move |f: &DecodedFrame| s.lock().unwrap().push(f.rgba().unwrap()[0] as u32)),
+        );
+        sink.attach_keyframe_requester(KeyframeRequester::new(move || {
+            requested.send(()).unwrap();
+        }));
+        sink.setup(H264, 2, 1, 60).unwrap();
+
+        // Ten fast pictures prove the codec can run fast; pictures 11..=15
+        // held in a row trigger the first flush.
+        sink.submit(frame(1, true));
+        for n in 2..=10 {
+            sink.submit(frame(n, false));
+        }
+        for n in 11..=15 {
+            sink.submit(frame(n, false));
+        }
+        request.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The recovery keyframe is fast, proving the codec can run fast
+        // again; pictures 18..=22 held in a row trigger a second flush.
+        sink.submit(frame(16, true));
+        sink.submit(frame(17, false));
+        for n in 18..=22 {
+            sink.submit(frame(n, false));
+        }
+        request.recv_timeout(Duration::from_secs(2)).unwrap();
+        sink.submit(frame(23, true));
+        sink.cleanup();
+
+        assert_eq!(*shown.lock().unwrap(), (1..=23).collect::<Vec<_>>());
+        assert!(request.try_recv().is_err(), "two streaks, two keyframes");
+        let stats = sink.stats();
+        assert_eq!(stats.decoded.load(Ordering::Relaxed), 23);
+        assert_eq!(stats.dropped.load(Ordering::Relaxed), 0);
     }
 
     #[test]
