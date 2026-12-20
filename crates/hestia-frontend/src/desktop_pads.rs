@@ -13,7 +13,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -148,6 +148,34 @@ impl From<io::Error> for Skip {
 fn steam_virtual(identity: Option<&libc::input_id>, name: &str) -> bool {
     identity.is_some_and(|id| (id.vendor, id.product) == (0x28de, 0x11ff))
         || name.to_ascii_lowercase().starts_with("steam virtual gamepad")
+}
+
+/// Whether the controller names X and Y instead of placing them, see
+/// [`Layout::xy_by_name`]. Xbox and Valve drivers do, Steam's virtual
+/// controller and any other brand on the Xbox driver (`xpad`) included.
+/// Sony's and Nintendo's go by position.
+fn xy_by_name(identity: Option<&libc::input_id>, name: &str, driver: Option<&str>) -> bool {
+    steam_virtual(identity, name)
+        || driver == Some("xpad")
+        || identity.is_some_and(|id| match (id.vendor, id.product) {
+            // The first Bluetooth Xbox One controller has an order of its own.
+            (0x045e, 0x02e0) => false,
+            (vendor, _) => vendor == 0x045e || vendor == 0x28de,
+        })
+}
+
+/// The kernel driver behind an evdev node. Virtual controllers have none.
+fn driver(node: &Path) -> Option<String> {
+    let link = Path::new("/sys/class/input")
+        .join(node.file_name()?)
+        .join("device/device/driver");
+    Some(
+        std::fs::read_link(link)
+            .ok()?
+            .file_name()?
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 static SAVED_SOURCE: Mutex<Source> = Mutex::new(Source::Direct);
@@ -349,7 +377,10 @@ impl Pad {
                 ranges[usize::from(axis)] = Some((info.minimum, info.maximum));
             }
         }
-        let layout = Layout::detect(|axis| ranges.get(usize::from(axis)).is_some_and(Option::is_some));
+        let layout = Layout {
+            xy_by_name: xy_by_name(identity.as_ref(), &name, driver(&path).as_deref()),
+            ..Layout::detect(|axis| ranges.get(usize::from(axis)).is_some_and(Option::is_some))
+        };
 
         let mut ff = [0u8; 0x80 / 8];
         // SAFETY: as above, for force-feedback capabilities.
@@ -394,7 +425,7 @@ impl Pad {
         let mut state = PadState::default();
         for code in padmap::BTN_SOUTH..=padmap::BTN_DPAD_RIGHT {
             if has_bit(&keys, usize::from(code)) {
-                state.key(code, true);
+                state.key(&self.layout, code, true);
             }
         }
         for axis in padmap::AXES {
@@ -449,7 +480,7 @@ impl Pad {
                 }
                 match e.type_ {
                     EV_KEY => {
-                        self.state.key(e.code, e.value != 0);
+                        self.state.key(&self.layout, e.code, e.value != 0);
                         if e.value != 2 {
                             tester::record(self, tester::Event::Key(e.code, e.value != 0));
                         }
@@ -816,6 +847,41 @@ mod tests {
         assert!(!p.is_steam());
         assert!(pad(1, "Steam Virtual Gamepad (2)").is_steam());
         assert!(!pad(2, "Wireless Controller").is_steam());
+    }
+
+    #[test]
+    fn xbox_and_steam_controllers_name_x_and_y() {
+        let id = |vendor, product| {
+            Some(libc::input_id {
+                bustype: 3,
+                vendor,
+                product,
+                version: 1,
+            })
+        };
+        for (identity, name, driver, by_name) in [
+            (id(0x28de, 0x11ff), "Microsoft X-Box 360 pad 0", None, true),
+            (None, "Steam Virtual Gamepad", None, true),
+            (id(0x28de, 0x1205), "Steam Deck", Some("hid-steam"), true),
+            (id(0x045e, 0x028e), "Microsoft X-Box 360 pad", Some("xpad"), true),
+            (id(0x045e, 0x0b13), "Xbox Wireless Controller", Some("microsoft"), true),
+            (id(0x2dc8, 0x3106), "8BitDo Ultimate", Some("xpad"), true),
+            (id(0x045e, 0x02e0), "Xbox Wireless Controller", Some("microsoft"), false),
+            (id(0x054c, 0x09cc), "Wireless Controller", Some("playstation"), false),
+            (
+                id(0x057e, 0x2009),
+                "Nintendo Switch Pro Controller",
+                Some("nintendo"),
+                false,
+            ),
+            (None, "Generic gamepad", None, false),
+        ] {
+            assert_eq!(
+                xy_by_name(identity.as_ref(), name, driver),
+                by_name,
+                "{name} {driver:?}"
+            );
+        }
     }
 
     #[test]

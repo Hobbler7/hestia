@@ -255,7 +255,7 @@ impl Session {
                 let target = match code {
                     padmap::BTN_TL2 => "LT".into(),
                     padmap::BTN_TR2 => "RT".into(),
-                    _ => padmap::button_bit(code).map_or_else(|| "unmapped".into(), button_names),
+                    _ => pad.layout.button(code).map_or_else(|| "unmapped".into(), button_names),
                 };
                 d.last_key = format!("{action}  ·  EV_KEY {code}  →  {target}");
                 if self.keys.len() == MAX_HISTORY {
@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn idle_controller_is_visible_on_open_and_stream_start_clears_the_session() {
         let mut pad = pad(1, "DualSense");
-        pad.state.key(BTN_SOUTH, true);
+        pad.state.key(&pad.layout, BTN_SOUTH, true);
         controller_tester_active(true);
         inventory(&[], "2 nodes denied");
         assert!(controller_tester_report().contains("2 nodes denied"));
@@ -406,7 +406,7 @@ mod tests {
         s.attach(&first);
         s.attach(&second);
         assert!(s.preview().device.starts_with("First"));
-        second.state.key(BTN_TR2, true);
+        second.state.key(&second.layout, BTN_TR2, true);
         s.record(&second, Event::Key(BTN_TR2, true));
         s.record(&second, Event::Report);
         first.state.axis(&first.layout, ABS_X, 3726, (-32768, 32767));
@@ -450,7 +450,7 @@ mod tests {
             s.record(&p, Event::Report);
         }
         assert_eq!(s.preview().state.left_trigger, 128);
-        p.state.key(BTN_SOUTH, true);
+        p.state.key(&p.layout, BTN_SOUTH, true);
         s.record(&p, Event::Resync);
         assert_eq!(s.preview().buttons, "A");
         for _ in 0..=MAX_HISTORY {

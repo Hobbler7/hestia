@@ -43,8 +43,9 @@ pub const AXES: [u16; 10] = [
 ];
 
 /// GameStream's bit for an evdev button (the kernel's gamepad layout:
-/// south = A, east = B, north = Y, west = X).
-pub fn button_bit(code: u16) -> Option<u32> {
+/// south = A, east = B, north = Y, west = X). [`Layout::button`] covers the
+/// controllers that differ.
+fn button_bit(code: u16) -> Option<u32> {
     Some(match code {
         BTN_SOUTH => buttons::A,
         BTN_EAST => buttons::B,
@@ -99,6 +100,10 @@ pub struct Layout {
     pub right: (u16, u16),
     /// The analog triggers' axes, if any.
     pub triggers: Option<(u16, u16)>,
+    /// X and Y come by name, not by position. The kernel's BTN_X is
+    /// BTN_NORTH and its BTN_Y is BTN_WEST, the reverse of where an Xbox
+    /// controller has them.
+    pub xy_by_name: bool,
 }
 
 impl Layout {
@@ -118,7 +123,20 @@ impl Layout {
         } else {
             (ABS_Z, ABS_RZ)
         };
-        Self { right, triggers }
+        Self {
+            right,
+            triggers,
+            xy_by_name: false,
+        }
+    }
+
+    /// GameStream's bit for this controller's evdev button.
+    pub fn button(&self, code: u16) -> Option<u32> {
+        match code {
+            BTN_NORTH if self.xy_by_name => Some(buttons::X),
+            BTN_WEST if self.xy_by_name => Some(buttons::Y),
+            _ => button_bit(code),
+        }
     }
 }
 
@@ -134,7 +152,7 @@ pub struct PadState {
 }
 
 impl PadState {
-    pub fn key(&mut self, code: u16, pressed: bool) {
+    pub fn key(&mut self, layout: &Layout, code: u16, pressed: bool) {
         let bit = match code {
             BTN_TL2 => {
                 self.digital_triggers.0 = pressed;
@@ -144,7 +162,7 @@ impl PadState {
                 self.digital_triggers.1 = pressed;
                 return;
             }
-            _ => match button_bit(code) {
+            _ => match layout.button(code) {
                 Some(bit) => bit,
                 None => return,
             },
@@ -211,8 +229,8 @@ mod tests {
         assert_eq!(layout.triggers, Some((ABS_Z, ABS_RZ)));
         let stick_range = (-32768, 32767);
         let mut s = PadState::default();
-        s.key(BTN_SOUTH, true);
-        s.key(BTN_START, true);
+        s.key(&layout, BTN_SOUTH, true);
+        s.key(&layout, BTN_START, true);
         s.axis(&layout, ABS_Y, -32768, stick_range);
         s.axis(&layout, ABS_RX, 32767, stick_range);
         s.axis(&layout, ABS_RZ, 1023, (0, 1023));
@@ -222,9 +240,32 @@ mod tests {
         assert_eq!(left.1, 32767, "stick pushed up is positive");
         assert_eq!(right.0, 32767);
         assert_eq!(triggers, (0, 255));
-        s.key(BTN_SOUTH, false);
+        s.key(&layout, BTN_SOUTH, false);
         s.axis(&layout, ABS_HAT0Y, 0, (-1, 1));
         assert_eq!(s.snapshot().0, buttons::PLAY);
+    }
+
+    #[test]
+    fn x_and_y_follow_the_position_or_the_name() {
+        let by_position = Layout::detect(|_| false);
+        let by_name = Layout {
+            xy_by_name: true,
+            ..by_position
+        };
+        for (layout, north, west) in [(by_position, buttons::Y, buttons::X), (by_name, buttons::X, buttons::Y)] {
+            for (code, button) in [
+                (BTN_SOUTH, buttons::A),
+                (BTN_EAST, buttons::B),
+                (BTN_NORTH, north),
+                (BTN_WEST, west),
+            ] {
+                let mut s = PadState::default();
+                s.key(&layout, code, true);
+                assert_eq!(s.snapshot().0, button, "0x{code:x} by name: {}", layout.xy_by_name);
+                s.key(&layout, code, false);
+                assert_eq!(s.snapshot().0, 0);
+            }
+        }
     }
 
     #[test]
@@ -232,11 +273,11 @@ mod tests {
         let layout = Layout::detect(|c| [ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ].contains(&c));
         let mut pad = PadState::default();
         pad.axis(&layout, ABS_Z, 0, (0, 255));
-        pad.key(BTN_TL2, true);
-        pad.key(BTN_TR2, true);
+        pad.key(&layout, BTN_TL2, true);
+        pad.key(&layout, BTN_TR2, true);
         pad.axis(&layout, ABS_RZ, 85, (0, 255));
         assert_eq!(pad.snapshot().3, (0, 85));
-        pad.key(BTN_TR2, false);
+        pad.key(&layout, BTN_TR2, false);
         assert_eq!(pad.snapshot().3, (0, 85));
     }
 
@@ -249,7 +290,7 @@ mod tests {
         let mut s = PadState::default();
         s.axis(&layout, ABS_Z, 255, (0, 255));
         s.axis(&layout, ABS_RZ, 128, (0, 255));
-        s.key(BTN_TL2, true);
+        s.key(&layout, BTN_TL2, true);
         let (_, _, right, triggers) = s.snapshot();
         assert_eq!(right.0, 32767);
         assert!(right.1.abs() < 200, "centred: {}", right.1);
