@@ -124,6 +124,33 @@ header, and HTTP/1.0. The fixture exercised a closing mutation response and
 an artwork error. Hermes checks the current paired-device record on each
 GameStream request.
 
+### Packaged Hermes RTSP launch and resume
+
+The release CLI at `6a1d086` connected to Hermes `0.8.1+e36d94d` from the
+[Ubuntu 24.04 package build](https://github.com/Open-Pantheon/Hermes/actions/runs/50608841446).
+The host captured a 1920×1080 X11 display under Xvfb and encoded H.264 with
+libx264. The client counted received frames. A TUN relay delayed IP packets in
+both directions between two Linux network namespaces. Three fresh CLI runs
+per cohort produced these medians and p95s in milliseconds. With three
+trials, p95 is the largest sample.
+
+| Operation | Observed RTT (ms) | RTSP through stream connect | First frame ready |
+| --- | ---: | ---: | ---: |
+| Launch | 4.4 | 51 / 68 | 782 / 995 |
+| Launch | 73.9 | 777 / 887 | 2,414 / 2,724 |
+| Launch | 100.8 | 1,773 / 1,778 | 4,362 / 5,011 |
+| Resume | 10.7 | 56 / 83 | 517 / 1,615 |
+| Resume | 51.4 | 788 / 791 | 1,903 / 2,651 |
+| Resume | 100.7 | 1,640 / 1,649 | 3,544 / 4,136 |
+
+At about 100 ms RTT, each of the seven RTSP exchanges spent roughly one RTT
+opening TCP and another on the request and response. A separate five-second
+stream sent a tone to the PulseAudio sink selected by Hermes. With libx264
+video and Opus audio enabled, the client received 876 audio packets with zero
+missing audio packets. The client counted packets and the first received video
+frame. Playback quality, display presentation, sustained motion, and physical
+LAN and internet measurements remain open.
+
 ### HTTPS artwork fixture
 
 Five runs per delay used a paired HTTPS fixture, one app list and 20 covers

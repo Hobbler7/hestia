@@ -16,10 +16,16 @@ Run again on the WAN path with the matching route label and RTT. Use
 directory.
 
 Supply `--app APP` to also stream that app for five seconds at 1080p60
-and count frames. The report records whether the paired request launched
+and count frames. Add `--stream-only` to collect just that workload when
+you need RTSP and first-frame timings separately from status and artwork.
+Compare two stream-only captures, or two captures with the default status
+and artwork workloads. The report records whether the paired request launched
 or resumed the app. To collect repeated fresh launches, start with the
 test app stopped and add `--quit-after`. First-frame timing measures when
-video is ready for decoding.
+video is ready for decoding. Stream samples include address resolution,
+TCP connection time including any refusal backoff, RTSP request and reply
+time, and decoder preparation. A timed-out run keeps the measurements
+recorded before the timeout.
 
 The JSON keeps request phases and counts, individual run status, and
 median and p95 timings. It omits console output, host addresses, and app
