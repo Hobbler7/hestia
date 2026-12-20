@@ -16,6 +16,9 @@ pub enum Navigation {
     Press(u32),
     Repeat(u32),
     ExitTester,
+    /// Direct mode has nothing to read but Steam Input. Sent at every scan
+    /// until the UI can show the offer ([`super::show_steam_offer`]).
+    OfferSteam,
 }
 
 #[derive(Default)]

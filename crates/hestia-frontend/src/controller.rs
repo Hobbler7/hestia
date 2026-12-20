@@ -336,7 +336,10 @@ impl Controller {
             let settings = core.settings();
             platform::set_controller_deadzones(settings.controller_deadzones);
             #[cfg(target_os = "linux")]
-            crate::desktop_pads::set_source(settings.gamepad_source);
+            {
+                crate::desktop_pads::set_source(settings.gamepad_source);
+                crate::desktop_pads::watch_for_steam_only();
+            }
             let debug = core.debug_options();
             c.touch_mode.store(settings.touch().index() as u8, Ordering::Relaxed);
             let client_id = core.identity().unique_id().to_owned();
@@ -1303,6 +1306,25 @@ impl Controller {
                 "Could not save device settings: {device}\nCould not save host stream settings: {host}"
             )),
         }
+    }
+
+    /// The answer to Home's offer when only Steam Input has a controller.
+    #[cfg(target_os = "linux")]
+    pub fn answer_steam_offer(self: &Shared, switch: bool) {
+        use hestia_core::settings::GamepadSource;
+        if switch && let Some(core) = self.core() {
+            let mut settings = core.settings();
+            settings.gamepad_source = GamepadSource::Steam;
+            match core.set_settings(settings) {
+                Ok(()) => {
+                    crate::desktop_pads::set_source(GamepadSource::Steam);
+                    self.toast("Controller source changed to Steam Input");
+                }
+                Err(e) => self.toast(format!("Could not save device settings: {e}")),
+            }
+        }
+        // Last: the Steam controller stays connected across the switch.
+        crate::desktop_pads::close_steam_offer();
     }
 
     pub fn settings_saved(self: &Shared) {
