@@ -505,6 +505,11 @@ CI (`.github/workflows/ci.yml`) runs:
   shell for another toolkit.
 - [docs/ROADMAP.md](docs/ROADMAP.md): what's done and what's next.
 
+### Research
+
+- [Transport research](docs/RESEARCH.md) covers HTTPS connection reuse, the startup baseline, and the WebTransport plan.
+- [QUIC validation](docs/QUIC-VALIDATION.md) records the loopback results and production test matrix.
+
 ## License
 
 GPL-3.0, like Hermes and the Moonlight protocol code it follows.

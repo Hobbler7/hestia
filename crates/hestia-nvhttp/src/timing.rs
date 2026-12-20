@@ -17,7 +17,7 @@ pub(crate) struct Timing {
 impl Timing {
     pub(crate) fn new(target: &str, transport: &'static str) -> Self {
         Self {
-            request: log::log_enabled!(target: LOG_TARGET, log::Level::Trace).then(|| {
+            request: log::log_enabled!(target: LOG_TARGET, log::Level::Debug).then(|| {
                 STARTED.get_or_init(Instant::now);
                 NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
             }),
@@ -34,7 +34,7 @@ impl Timing {
         let Some(request) = self.request else { return work() };
         let start = Instant::now();
         let result = work();
-        log::trace!(
+        log::debug!(
             target: LOG_TARGET,
             "request={request} op={} transport={} phase={phase} elapsed_ms={:.3} finished_ms={:.3} ok={}",
             self.operation,

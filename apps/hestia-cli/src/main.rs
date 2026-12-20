@@ -203,7 +203,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut console = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"));
     if cli.timing {
-        console.filter_module(hestia_core::nvhttp::TIMING_LOG_TARGET, log::LevelFilter::Trace);
+        console.filter_module(hestia_core::nvhttp::TIMING_LOG_TARGET, log::LevelFilter::Debug);
     }
     let console = console.build();
     let level = console.filter();
@@ -220,7 +220,7 @@ fn main() -> ExitCode {
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn log_timing(operation: &str, elapsed: Duration, ok: bool) {
-    log::trace!(
+    log::debug!(
         target: hestia_core::nvhttp::TIMING_LOG_TARGET,
         "op={operation} elapsed_ms={:.3} ok={ok}",
         elapsed.as_secs_f64() * 1000.0,

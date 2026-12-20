@@ -152,6 +152,10 @@ pub fn set_verbose(on: bool) {
 }
 
 fn captured(meta: &Metadata<'_>) -> bool {
+    // Timing logs are enabled by the console's timing filter.
+    if meta.target() == hestia_nvhttp::TIMING_LOG_TARGET {
+        return false;
+    }
     meta.level() <= log::Level::Info
         || (meta.level() <= log::Level::Debug
             && (meta.target().starts_with("hestia") || VERBOSE.load(Ordering::Relaxed)))
@@ -215,6 +219,15 @@ mod tests {
             ["[… 1 earlier lines dropped from the log buffer]", "c", "d", "e"]
         );
         assert!(b.since(b.mark()).is_empty());
+    }
+
+    #[test]
+    fn capture_does_not_enable_timing_logs() {
+        let timing = Metadata::builder()
+            .level(log::Level::Debug)
+            .target(hestia_nvhttp::TIMING_LOG_TARGET)
+            .build();
+        assert!(!captured(&timing));
     }
 
     #[test]
