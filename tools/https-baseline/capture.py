@@ -5,11 +5,13 @@ import argparse
 from collections import defaultdict
 import json
 import math
+import os
 from pathlib import Path
 import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 TIMING = re.compile(
@@ -116,10 +118,43 @@ def summarize(runs):
     return combined
 
 
+def stage_profiles(source, destination, clients):
+    files = {name: (source / name).read_bytes() for name in ("identity.json", "hosts.json")}
+    for name in ("settings.json", "profiles.json"):
+        try:
+            files[name] = (source / name).read_bytes()
+        except FileNotFoundError:
+            pass
+    for label, cli in clients.items():
+        profile = destination / label
+        profile.mkdir(mode=0o700)
+        for name, data in files.items():
+            path = profile / name
+            path.write_bytes(data)
+            path.chmod(0o600)
+        cli.extend(("--data-dir", str(profile)))
+
+
+def collect(clients, workloads, runs, timeout):
+    captures = {label: [] for label in clients}
+    labels = list(clients)
+    for iteration in range(1, runs + 1):
+        order = labels if iteration % 2 else labels[::-1]
+        for workload, command in workloads:
+            for label in order:
+                suffix = f" ({label})" if len(labels) > 1 else ""
+                print(f"{iteration}/{runs} {workload}{suffix}", file=sys.stderr)
+                run = capture(clients[label], workload, command, timeout)
+                captures[label].append({"iteration": iteration, **run})
+    return captures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", help="paired host ID from hestia list")
     parser.add_argument("--hestia", default="hestia", help="Hestia CLI executable")
+    parser.add_argument("--baseline-hestia", help="alternate samples with this reference Hestia CLI")
+    parser.add_argument("--baseline-client-revision", help="revision of the reference CLI")
     parser.add_argument("--data-dir", type=Path, help="Hestia data directory, if different from the default")
     parser.add_argument("--route", choices=("lan", "wan", "vpn", "impaired-lan"), required=True)
     parser.add_argument("--rtt-ms", type=float, required=True, help="observed RTT in milliseconds")
@@ -138,14 +173,30 @@ def main():
         parser.error("--timeout must be finite and positive")
     if args.quit_after and args.app is None:
         parser.error("--quit-after requires --app")
+    if (args.baseline_hestia is None) != (args.baseline_client_revision is None):
+        parser.error("--baseline-hestia and --baseline-client-revision are required together")
 
-    try:
-        version = subprocess.check_output([args.hestia, "--version"], text=True, timeout=args.timeout).strip()
-    except (OSError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"Hestia CLI version check failed: {error}\n")
-    cli = [args.hestia, "--timing"]
-    if args.data_dir is not None:
-        cli.extend(("--data-dir", str(args.data_dir)))
+    paired_data_dir = args.data_dir
+    if args.baseline_hestia is not None and paired_data_dir is None:
+        if data_dir := os.environ.get("HESTIA_DATA_DIR"):
+            paired_data_dir = Path(data_dir)
+        else:
+            parser.error("--data-dir or HESTIA_DATA_DIR is required to copy the paired profile for both builds")
+
+    builds = {"candidate": (args.hestia, args.client_revision)}
+    if args.baseline_hestia is not None:
+        builds = {
+            "baseline": (args.baseline_hestia, args.baseline_client_revision),
+            **builds,
+        }
+    clients = {}
+    versions = {}
+    for label, (binary, _) in builds.items():
+        try:
+            versions[label] = subprocess.check_output([binary, "--version"], text=True, timeout=args.timeout).strip()
+        except (OSError, subprocess.SubprocessError) as error:
+            parser.exit(1, f"Hestia {label} CLI version check failed: {error}\n")
+        clients[label] = [binary, "--timing"]
     workloads = [
         ("status", ["status", args.host]),
         ("apps", ["apps", args.host, "--artwork"]),
@@ -159,25 +210,47 @@ def main():
             stream.append("--quit")
         workloads.append(("stream", stream))
 
-    runs = []
-    for iteration in range(1, args.runs + 1):
-        for name, command in workloads:
-            print(f"{iteration}/{args.runs} {name}", file=sys.stderr)
-            run = capture(cli, name, command, args.timeout)
-            runs.append({"iteration": iteration, **run})
-    report = {
-        "client_version": version,
-        "client_revision": args.client_revision,
-        "host_revision": args.host_revision,
-        "route": args.route,
-        "rtt_ms": args.rtt_ms,
-        "fresh_client_process_each_run": True,
-        "runs": runs,
-        "summary": summarize(runs),
+    if args.baseline_hestia is not None:
+        with tempfile.TemporaryDirectory(prefix="hestia-https-capture-") as directory:
+            try:
+                stage_profiles(paired_data_dir, Path(directory), clients)
+            except OSError as error:
+                parser.exit(1, f"Cannot stage paired profiles: {error}\n")
+            captures = collect(clients, workloads, args.runs, args.timeout)
+    else:
+        if args.data_dir is not None:
+            clients["candidate"].extend(("--data-dir", str(args.data_dir)))
+        captures = collect(clients, workloads, args.runs, args.timeout)
+    reports = {
+        label: {
+            "client_version": versions[label],
+            "client_revision": revision,
+            "host_revision": args.host_revision,
+            "route": args.route,
+            "rtt_ms": args.rtt_ms,
+            "fresh_client_process_each_run": True,
+            "runs": captures[label],
+            "summary": summarize(captures[label]),
+        }
+        for label, (_, revision) in builds.items()
     }
+    report = reports["candidate"]
+    if "baseline" in reports:
+        from compare import compare
+
+        report["baseline"] = reports["baseline"]
+        report["build_order"] = "alternating-by-iteration"
+        report["isolated_paired_profiles"] = True
+        try:
+            report["comparison"] = compare(reports["baseline"], report)
+        except ValueError as error:
+            report["comparison_error"] = str(error)
+            print(f"Cannot compare captures: {error}", file=sys.stderr)
+
     json.dump(report, sys.stdout, indent=2, allow_nan=False)
     print()
-    return 0 if all(run["ok"] for run in runs) else 1
+    complete = all(run["ok"] for runs in captures.values() for run in runs)
+    return 0 if complete and "comparison_error" not in report else 1
 
 
 if __name__ == "__main__":

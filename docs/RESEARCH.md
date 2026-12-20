@@ -61,6 +61,27 @@ duration of the whole operation as well as DNS, TCP, TLS, and HTTP timing.
 Record artwork counts and distinguish fresh launch from resume. These
 paired-host measurements are still pending.
 
+The [paired capture command](../tools/https-baseline/README.md#compare-two-cli-builds)
+alternates builds for each workload and compares the status, app list,
+artwork batch, and optional launch or resume timings. It also reports
+TLS handshakes, reused HTTP exchanges, and stale reconnects on the same
+route and host build.
+
+The alternating command ran both builds three times with the same local
+Hermes package (`e36d94d`) and 20 artwork files. It compared `c2d9c92`
+with `9c8700a` plus the full-TLS change `6f3f945`. Every trial fetched
+all 20 files, and the source pairing files remained byte-identical.
+
+| Fixture path | Artwork batch median, before → after | Artwork batch p95, before → after | Median TLS handshakes, before → after |
+| --- | ---: | ---: | ---: |
+| Direct loopback | 107.48 → 20.92 ms | 115.54 → 44.62 ms | 21 → 5 |
+| Loopback forwarding with 50 ms added in each direction | 1,821.75 → 732.70 ms | 1,983.25 → 867.50 ms | 21 → 5 |
+
+Direct TCP connection setup took about 0.06 ms. The forwarding fixture's
+HTTP request took about 104 ms from send to first response byte on an
+open TCP socket. These measurements cover loopback and application-layer
+delay. The physical LAN and Internet captures remain open.
+
 ### Paired client and Hermes response fixture
 
 The Hestia candidate used the pinned Simple-Web-Server revision from Hermes
