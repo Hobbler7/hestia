@@ -610,6 +610,10 @@ fn stream_menu_distinguishes_touch_from_window_controls() {
         ui.set_stream_pointer_capture_available(!android);
         row(&ui, "Full screen", !android);
         row(&ui, "Capture mouse", !android);
+        for host_takes_it in [false, true] {
+            ui.set_stream_microphone_available(host_takes_it);
+            row(&ui, "Microphone", host_takes_it);
+        }
         for touch in [false, true] {
             ui.set_has_touch_input(touch);
             row(&ui, "Touch", touch);
@@ -626,10 +630,11 @@ fn remote_skips_absent_clipboard_and_touch_rows() {
     use std::{cell::Cell, rc::Rc, time::Duration};
 
     i_slint_backend_testing::init_no_event_loop();
-    for android in [false, true] {
+    for (android, microphone) in [(false, false), (true, false), (true, true)] {
         let ui = AppWindow::new().unwrap();
         ui.set_is_android(android);
         ui.set_stream_pointer_capture_available(!android);
+        ui.set_stream_microphone_available(microphone);
         ui.set_starting(false);
         ui.set_screen(4);
         ui.show().unwrap();
@@ -637,6 +642,8 @@ fn remote_skips_absent_clipboard_and_touch_rows() {
         let selected = Rc::new(Cell::new(""));
         let result = selected.clone();
         ui.on_stream_toggle_mouse_capture(move || result.set("mouse"));
+        let result = selected.clone();
+        ui.on_stream_toggle_microphone(move || result.set("microphone"));
         let result = selected.clone();
         ui.on_stream_cycle_scale(move || result.set("picture"));
 
@@ -648,7 +655,12 @@ fn remote_skips_absent_clipboard_and_touch_rows() {
             ui.window()
                 .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
         }
-        assert_eq!(selected.get(), if android { "picture" } else { "mouse" });
+        let expected = match (android, microphone) {
+            (false, _) => "mouse",
+            (true, true) => "microphone",
+            (true, false) => "picture",
+        };
+        assert_eq!(selected.get(), expected);
         ui.hide().unwrap();
     }
 }
@@ -840,4 +852,52 @@ fn linux_controller_source_can_be_changed_with_a_gamepad_and_saved() {
         .mock_single_click(PointerEventButton::Left);
     settle();
     assert_eq!(saved.get(), Some(GamepadSource::All.index()));
+}
+
+#[test]
+fn the_microphone_is_off_until_turned_on_and_reachable_with_a_gamepad() {
+    use slint::platform::{Key, WindowEvent};
+    use std::time::Duration;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_starting(false);
+    ui.set_screen(3);
+    ui.show().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let settle = || {
+        for ms in [32, 400] {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let press = |key: Key| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        settle();
+    };
+    settle();
+    assert!(!ui.get_cfg_microphone());
+    press(Key::DownArrow);
+    // Jump to Host options, which starts with the host's own audio.
+    for _ in 0..6 {
+        press(Key::PageDown);
+    }
+    press(Key::DownArrow);
+    row(&ui, "Send this device's microphone", true);
+    press(Key::Return);
+    assert!(ui.get_cfg_microphone());
+    assert!(!ui.get_cfg_host_audio());
+    // Between the rows it was put between, in both directions.
+    press(Key::DownArrow);
+    press(Key::RightArrow);
+    assert_eq!(ui.get_cfg_media_encryption(), 1);
+    press(Key::UpArrow);
+    press(Key::Return);
+    assert!(!ui.get_cfg_microphone());
+    press(Key::UpArrow);
+    press(Key::Return);
+    assert!(ui.get_cfg_host_audio());
 }

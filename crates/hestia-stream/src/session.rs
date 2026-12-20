@@ -12,6 +12,7 @@ use log::{info, warn};
 use crate::audio::{AudioConfig, AudioCounters, AudioReceiver};
 use crate::control::{ControlEvent, ControlStream, TERMINATION_GRACEFUL};
 use crate::input::{self, InputEvent};
+use crate::microphone::MicrophoneSender;
 use crate::rtsp::{self, HandshakeConfig, Negotiated};
 use crate::sdp;
 use crate::sink::{AudioSink, HdrMetadataSource, VideoSink};
@@ -31,6 +32,7 @@ pub struct StreamSession {
     control: Arc<ControlStream>,
     video: Option<VideoReceiver>,
     audio: Option<AudioReceiver>,
+    microphone: Option<Arc<MicrophoneSender>>,
     stop: Arc<AtomicBool>,
     feedback: Sender<SessionFeedback>,
     supervisor: Option<JoinHandle<()>>,
@@ -66,6 +68,7 @@ impl StreamSession {
             hdr_game_peak_nits: config.hdr_game_peak_nits,
             audio_channels: config.audio_channels,
             audio_channel_mask: config.audio_channel_mask,
+            microphone: config.microphone,
             streaming_remotely: config.streaming_remotely,
         };
         let negotiated = rtsp::handshake_with_decoder(&offer, |format, dolby| {
@@ -166,6 +169,18 @@ impl StreamSession {
                 None
             }
         };
+
+        let microphone = negotiated.microphone_port.and_then(|port| {
+            MicrophoneSender::new(
+                negotiated.endpoint(port),
+                negotiated.local,
+                config.remote_input_key,
+                config.remote_input_key_id,
+            )
+            .map(Arc::new)
+            .map_err(|e| warn!("microphone disabled: {e}"))
+            .ok()
+        });
 
         stage(StreamStage::Input);
         // Wiggle the mouse to wake the host display, like Moonlight does.
@@ -303,6 +318,7 @@ impl StreamSession {
             control,
             video: Some(video),
             audio,
+            microphone,
             stop,
             feedback,
             supervisor: Some(supervisor),
@@ -319,6 +335,12 @@ impl StreamSession {
 
     pub fn audio_counters(&self) -> Option<Arc<AudioCounters>> {
         self.audio.as_ref().map(|audio| audio.counters.clone())
+    }
+
+    /// Where to send this device's microphone; `None` if the configuration
+    /// did not ask for it or the host does not take it.
+    pub fn microphone(&self) -> Option<Arc<MicrophoneSender>> {
+        self.microphone.clone()
     }
 
     pub fn send_input(&self, event: &InputEvent) {
@@ -418,6 +440,7 @@ mod tests {
             hdr_game_peak_nits: None,
             audio_channels: 2,
             audio_channel_mask: 3,
+            microphone: false,
             remote_input_key: key,
             remote_input_key_id: 7,
             streaming_remotely: false,
@@ -594,6 +617,52 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(got.lock().unwrap()[0].data, frame);
+    }
+
+    #[test]
+    fn the_microphone_goes_only_to_a_host_that_takes_it_and_when_asked() {
+        let key = [0x27; 16];
+        for (host_takes_it, wanted) in [(true, true), (true, false), (false, true)] {
+            let host = if host_takes_it {
+                MockHost::start_protected_video(key, vec![frame(0, 300)], 1392)
+            } else {
+                MockHost::start_on(std::net::Ipv4Addr::LOCALHOST.into(), key, vec![frame(0, 300)], 1392)
+            };
+            let mut config = test_config(&host, key);
+            config.microphone = wanted;
+            let session = StreamSession::start(
+                config,
+                Box::new(Collect(Arc::default())),
+                Box::new(NoAudio),
+                Arc::new(Events(Mutex::default())),
+            )
+            .unwrap();
+
+            let microphone = session.microphone();
+            assert_eq!(microphone.is_some(), host_takes_it && wanted);
+            let announce = host.announce.lock().unwrap().clone().expect("ANNOUNCE received");
+            let enabled: u32 = announce
+                .split("x-ss-general.encryptionEnabled:")
+                .nth(1)
+                .and_then(|v| v.split_whitespace().next())
+                .and_then(|v| v.parse().ok())
+                .unwrap();
+            assert_eq!(enabled & sdp::SS_ENC_MICROPHONE != 0, microphone.is_some());
+
+            if let Some(microphone) = microphone {
+                for (sequence, opus) in [b"first".as_slice(), b"second"].into_iter().enumerate() {
+                    microphone.send(opus).unwrap();
+                    let mut packet = [0; 1500];
+                    let length = host.microphone.recv(&mut packet).unwrap();
+                    let mut iv = [0; 16];
+                    iv[..4].copy_from_slice(&(7 + sequence as u32).to_be_bytes());
+                    assert_eq!(packet[2..4], (sequence as u16).to_le_bytes());
+                    let heard = hestia_crypto::stream::cbc_decrypt_pkcs7(&key, &iv, &packet[12..length]);
+                    assert_eq!(heard.as_deref(), Some(opus));
+                }
+            }
+            session.stop();
+        }
     }
 
     #[test]

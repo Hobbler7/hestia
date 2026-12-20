@@ -30,6 +30,8 @@ pub use controller_tester::{controller_tester_active, controller_tester_preview,
 pub use crate::gamepad::apply_deadzones;
 #[cfg(target_os = "android")]
 pub(crate) use android::hdr_display_peak_nits;
+#[cfg(target_os = "android")]
+pub(crate) use android::{microphone_allowed, request_microphone};
 pub use display::{device_summary, hold_bandwidth_test_wifi, native_display, set_direct_video, set_stream_mode};
 pub(crate) use display::{display_hint_source, set_direct_video_scale};
 pub use gamepads::controller_deadzones;
@@ -52,6 +54,15 @@ pub use network::route_for;
 pub(crate) use network::{configure_stream_network, stream_network_metered};
 pub use radio::{audio_output_name, radio_summary, radio_value, shared_band_warning, wifi_band};
 pub use reports::{export_label, export_report, open_url, reports_dir};
+
+/// Only Android has apps ask for the microphone.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn microphone_allowed() -> bool {
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn request_microphone() {}
 
 #[cfg(target_os = "android")]
 pub(crate) use android::dolby_vision81_decoder;

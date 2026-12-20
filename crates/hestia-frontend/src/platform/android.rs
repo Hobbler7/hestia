@@ -97,6 +97,43 @@ pub(crate) fn hdr_display_peak_nits() -> Option<u16> {
     peak
 }
 
+/// Whether the user lets Hestia use the microphone.
+pub(crate) fn microphone_allowed() -> bool {
+    let mut allowed = false;
+    let result = with_helper(|env, activity, class| {
+        allowed = env
+            .call_static_method(
+                class,
+                "microphoneAllowed",
+                "(Landroid/app/Activity;)Z",
+                &[jni::objects::JValue::Object(activity)],
+            )?
+            .z()?;
+        Ok(())
+    });
+    if let Err(e) = result {
+        log::warn!("reading the microphone permission failed: {e}");
+    }
+    allowed
+}
+
+/// Has Android ask the user for the microphone. It shows nothing once they
+/// refused for good; a stream then says what to do.
+pub(crate) fn request_microphone() {
+    let result = with_helper(|env, activity, class| {
+        env.call_static_method(
+            class,
+            "requestMicrophone",
+            "(Landroid/app/Activity;)V",
+            &[jni::objects::JValue::Object(activity)],
+        )?;
+        Ok(())
+    });
+    if let Err(e) = result {
+        log::warn!("asking for the microphone failed: {e}");
+    }
+}
+
 type VideoDecoders = Vec<(VideoCodec, String)>;
 
 pub(crate) fn hdr_display_luminance() -> String {
