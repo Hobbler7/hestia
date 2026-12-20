@@ -223,8 +223,56 @@ connections.
 At 200 ms of configured payload delay, the same candidate completed the app
 list and artwork in a median of 2.74 s without the offer and 1.88 s with it.
 The matrix covers the release client, negotiation, and stale-connection
-fallback against the fixture. Paired Hermes LAN and WAN data and launch
-and resume measurements remain pending.
+fallback against the fixture. Physical LAN and internet measurements remain pending.
+
+### Packet-level LAN and internet simulation
+
+A userspace TUN relay joined separate Linux network namespaces. It delayed
+IP packets in each direction, including TCP and TLS handshakes. ICMP probes
+measured the resulting RTT. The fixtures used signed release CLI builds from
+[#142](https://github.com/Open-Pantheon/hestia/pull/142) and
+[#144](https://github.com/Open-Pantheon/hestia/pull/144).
+
+Each workload used five fresh-process trials per build and four artwork
+workers. The table gives median wall time per operation. All app-list runs
+returned 20 covers. App list plus artwork used 21 TLS handshakes in the
+baseline and five with reuse across all four RTT profiles. Host check used
+three and two handshakes, respectively.
+
+| Measured RTT | Host check before / after | 20-cover batch before / after |
+| ---: | ---: | ---: |
+| 2.8 ms | 105 / 82 ms | 299 / 49 ms |
+| 50.7 ms | 548 / 457 ms | 1158 / 416 ms |
+| 102.4 ms | 1037 / 826 ms | 2109 / 727 ms |
+| 201.1 ms | 2044 / 1622 ms | 4158 / 1431 ms |
+
+The launch fixture served a prerecorded frame through Hestia's GameStream
+test host. The table gives median first frame ready for decoding over three
+trials per build. The launch and resume workloads used five TLS handshakes
+with either build.
+
+| Operation | Measured RTT | First frame ready before / after |
+| --- | ---: | ---: |
+| launch | 4.5 ms | 149 / 136 ms |
+| launch | 51.0 ms | 1641 / 1594 ms |
+| launch | 101.1 ms | 3208 / 3113 ms |
+| resume | 101.5 ms | 3107 / 3199 ms |
+
+The native status probe from [#145](https://github.com/Open-Pantheon/hestia/pull/145)
+used the linked [Hermes adapter](https://github.com/Open-Pantheon/Hermes/pull/277)
+and a fixture for paired capability discovery. The status clock starts
+after discovery. Each row contains five runs.
+
+| Measured RTT | UDP | WebTransport selected | Median status time |
+| ---: | --- | ---: | ---: |
+| 3.8 ms | available | 5/5 | 70 ms |
+| 102.8 ms | available | 3/5 | 483 ms |
+| 102.5 ms | blocked | 0/5 | 507 ms |
+
+The probe used GameStream when the capability advertisement was absent and
+refused status after pairing was revoked in each profile. Physical-network
+timing, production capture, decoding and presentation require a deployed
+host and a client.
 
 ### LAN and internet measurements
 
@@ -250,6 +298,29 @@ pass with sustained motion to expose queue growth. Measure first-frame-ready
 and first-frame-present separately. Keep timing traces from different clocks
 out of an end-to-end sum unless the clocks were synchronized and their
 measurement error was recorded.
+
+### RTSP connection overlap experiment
+
+The current handshake opens seven sequential TCP sockets. A local experiment
+started connecting the next socket while receiving the current response. Each
+RTSP request still waited for the preceding request to finish. The comparison
+alternated three cold launches per variant at each delay, using one Hestia
+binary and the same packaged Hermes host under Xvfb. Delay was shaped in an
+isolated network fixture.
+
+| Measured RTT | Median stream connect, serial → overlap | Median TCP wait per handshake | Median first frame ready |
+| ---: | ---: | ---: | ---: |
+| 3.5 ms | 65 → 64 ms | 20 → 6 ms | 745 → 1,143 ms |
+| 72.5 ms | 801 → 476 ms | 369 → 51 ms | 2,294 → 2,055 ms |
+| 103.2 ms | 1,574 → 943 ms | 721 → 104 ms | 3,967 → 3,897 ms |
+
+All 18 launches succeeded. Total first-frame time includes variable app
+startup and capture time. The prototype ran from the first OPTIONS exchange.
+A negotiated implementation would need to learn host support before opening
+an extra socket, so this experiment represents an upper bound on the number
+of exchanges it could overlap. The later negotiated implementation ships in
+[Hestia #153](https://github.com/Open-Pantheon/hestia/pull/153) and
+[Hermes #282](https://github.com/Open-Pantheon/Hermes/pull/282).
 
 ## WebTransport and protocol v2
 
