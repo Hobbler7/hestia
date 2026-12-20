@@ -2,8 +2,8 @@
 //! host info, PIN/OTP pairing, the app list, box art and launching or quitting
 //! a session.
 //!
-//! The crate is blocking on purpose. Every call is a short request on its own
-//! connection; callers run them on a worker thread.
+//! The crate is blocking on purpose. Callers run requests on worker threads.
+//! Paired read-only flows can reuse idle HTTPS connections.
 
 pub mod apps;
 pub mod client;

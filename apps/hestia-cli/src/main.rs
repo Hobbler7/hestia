@@ -234,7 +234,7 @@ fn timed<T, E>(operation: &str, f: impl FnOnce() -> std::result::Result<T, E>) -
     result
 }
 
-fn fetch_artwork(client: &HestiaClient, host: &str, apps: &[hestia_core::nvhttp::AppInfo]) -> usize {
+fn fetch_artwork(client: &hestia_core::nvhttp::NvHttpClient, apps: &[hestia_core::nvhttp::AppInfo]) -> usize {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let started = Instant::now();
@@ -245,7 +245,7 @@ fn fetch_artwork(client: &HestiaClient, host: &str, apps: &[hestia_core::nvhttp:
             workers.push(scope.spawn(|| {
                 let mut found = 0;
                 while let Some(app) = apps.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    found += usize::from(client.box_art(host, app.id).is_ok());
+                    found += usize::from(client.box_art(app.id).is_ok());
                 }
                 found
             }));
@@ -351,7 +351,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Apps { host, artwork } => {
             let id = resolve(&client, &host)?.id;
-            let apps = timed("app_list", || client.apps(&id))?;
+            let (library, apps) = timed("app_list", || client.app_library(&id))?;
             for app in &apps {
                 println!(
                     "{:>12}  {}{}",
@@ -361,7 +361,7 @@ fn run(cli: Cli) -> Result<()> {
                 );
             }
             if artwork {
-                let found = fetch_artwork(&client, &id, &apps);
+                let found = fetch_artwork(&library, &apps);
                 println!("Artwork received: {found}/{}", apps.len());
             }
         }

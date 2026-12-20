@@ -2,6 +2,7 @@
 
 use std::io::{self, BufReader};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -26,10 +27,19 @@ pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 // The Hermes listener waits five seconds for the next request.
-const API_IDLE_LIMIT: Duration = Duration::from_secs(2);
+const READ_IDLE_LIMIT: Duration = Duration::from_secs(2);
+const GAMESTREAM_IDLE_SOCKETS: usize = 4;
+const GAMESTREAM_KEEP_ALIVE: &str = "X-Hestia-Read-Keep-Alive";
 type HttpsStream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 
-struct IdleApiConnection {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadEndpoint {
+    Api,
+    GameStream,
+}
+
+struct IdleReadConnection {
+    endpoint: ReadEndpoint,
     stream: BufReader<HttpsStream>,
     idle_since: Instant,
 }
@@ -41,7 +51,8 @@ pub struct NvHttpClient {
     identity: Arc<ClientIdentity>,
     server_cert: Option<Vec<u8>>,
     tls: OnceLock<Arc<ClientConfig>>,
-    idle_api: Mutex<Option<IdleApiConnection>>,
+    idle_reads: Mutex<Vec<IdleReadConnection>>,
+    gamestream_keep_alive: AtomicBool,
     timeout: Duration,
 }
 
@@ -65,7 +76,8 @@ impl NvHttpClient {
             identity,
             server_cert: None,
             tls: OnceLock::new(),
-            idle_api: Mutex::new(None),
+            idle_reads: Mutex::new(Vec::new()),
+            gamestream_keep_alive: AtomicBool::new(false),
             timeout: REQUEST_TIMEOUT,
         }
     }
@@ -77,14 +89,26 @@ impl NvHttpClient {
     }
 
     pub fn with_https_port(mut self, port: u16) -> Self {
-        self.https_port = port;
+        self.set_https_port(port);
         self
+    }
+
+    fn set_https_port(&mut self, port: u16) {
+        if port != self.https_port {
+            self.https_port = port;
+            *self.gamestream_keep_alive.get_mut() = false;
+            self.idle_reads
+                .get_mut()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|connection| connection.endpoint != ReadEndpoint::GameStream);
+        }
     }
 
     pub fn set_server_cert(&mut self, der: Option<Vec<u8>>) {
         self.server_cert = der;
         self.tls = OnceLock::new();
-        self.idle_api = Mutex::new(None);
+        self.idle_reads = Mutex::new(Vec::new());
+        *self.gamestream_keep_alive.get_mut() = false;
     }
 
     pub fn set_timeout(&mut self, timeout: Duration) {
@@ -189,13 +213,23 @@ impl NvHttpClient {
             return self.https_request(self.api_port(), request, timeout);
         }
 
+        self.https_pooled_read(ReadEndpoint::Api, request, timeout)
+    }
+
+    fn https_gamestream_read(&self, request: &Request<'_>) -> Result<Response> {
+        if http::has_route_hook() || !self.gamestream_keep_alive.load(Ordering::Relaxed) {
+            return self.https_request(self.https_port, request, self.timeout);
+        }
+        self.https_pooled_read(ReadEndpoint::GameStream, request, self.timeout)
+    }
+
+    fn https_pooled_read(&self, endpoint: ReadEndpoint, request: &Request<'_>, timeout: Duration) -> Result<Response> {
         let timing = Timing::new(request.target, "https");
         timing.measure("total", || {
             let started = Instant::now();
-            let idle = self.idle_api.lock().unwrap_or_else(|p| p.into_inner()).take();
-            if let Some(idle) = idle.filter(|idle| idle.idle_since.elapsed() < API_IDLE_LIMIT) {
+            if let Some(idle) = self.take_idle_read(endpoint) {
                 match timing.measure("http_exchange_reused", || {
-                    self.exchange_api_probe(idle.stream, request, timeout)
+                    self.exchange_pooled_read(endpoint, idle.stream, request, timeout)
                 }) {
                     Ok(response) => return Ok(response),
                     Err(error) if stale_connection(&error) => {
@@ -203,37 +237,78 @@ impl NvHttpClient {
                         if remaining.is_zero() {
                             return Err(https_io_error(error));
                         }
-                        return timing.measure("stale_reconnect", || self.fresh_api_probe(request, remaining, &timing));
+                        return timing.measure("stale_reconnect", || {
+                            self.fresh_pooled_read(endpoint, request, remaining, &timing)
+                        });
                     }
                     Err(error) => return Err(https_io_error(error)),
                 }
             }
-            self.fresh_api_probe(request, timeout, &timing)
+            self.fresh_pooled_read(endpoint, request, timeout, &timing)
         })
     }
 
-    fn fresh_api_probe(&self, request: &Request<'_>, timeout: Duration, timing: &Timing) -> Result<Response> {
-        let stream = BufReader::new(self.open_https(self.api_port(), timeout, timing)?);
+    fn read_port(&self, endpoint: ReadEndpoint) -> u16 {
+        match endpoint {
+            ReadEndpoint::Api => self.api_port(),
+            ReadEndpoint::GameStream => self.https_port,
+        }
+    }
+
+    fn take_idle_read(&self, endpoint: ReadEndpoint) -> Option<IdleReadConnection> {
+        let mut idle = self.idle_reads.lock().unwrap_or_else(|p| p.into_inner());
+        idle.retain(|connection| connection.idle_since.elapsed() < READ_IDLE_LIMIT);
+        let index = idle.iter().rposition(|connection| connection.endpoint == endpoint)?;
+        Some(idle.swap_remove(index))
+    }
+
+    fn fresh_pooled_read(
+        &self,
+        endpoint: ReadEndpoint,
+        request: &Request<'_>,
+        timeout: Duration,
+        timing: &Timing,
+    ) -> Result<Response> {
+        let stream = BufReader::new(self.open_https(self.read_port(endpoint), timeout, timing)?);
         timing
-            .measure("http_exchange", || self.exchange_api_probe(stream, request, timeout))
+            .measure("http_exchange", || {
+                self.exchange_pooled_read(endpoint, stream, request, timeout)
+            })
             .map_err(https_io_error)
     }
 
-    fn exchange_api_probe(
+    fn exchange_pooled_read(
         &self,
+        endpoint: ReadEndpoint,
         mut stream: BufReader<HttpsStream>,
         request: &Request<'_>,
         timeout: Duration,
     ) -> io::Result<Response> {
         stream.get_ref().sock.set_read_timeout(Some(timeout))?;
         stream.get_ref().sock.set_write_timeout(Some(self.timeout))?;
-        let (response, reusable) =
-            http::exchange_keep_alive(&mut stream, &http::authority(&self.host, self.api_port()), request)?;
-        if reusable && response.is_success() {
-            *self.idle_api.lock().unwrap_or_else(|p| p.into_inner()) = Some(IdleApiConnection {
-                stream,
-                idle_since: Instant::now(),
-            });
+        let (response, reusable) = http::exchange_keep_alive(
+            &mut stream,
+            &http::authority(&self.host, self.read_port(endpoint)),
+            request,
+        )?;
+        let acknowledged = endpoint == ReadEndpoint::Api
+            || response
+                .header("Connection")
+                .is_some_and(|value| value.eq_ignore_ascii_case("keep-alive"));
+        if reusable && response.is_success() && acknowledged {
+            let mut idle = self.idle_reads.lock().unwrap_or_else(|p| p.into_inner());
+            idle.retain(|connection| connection.idle_since.elapsed() < READ_IDLE_LIMIT);
+            let max_idle = match endpoint {
+                ReadEndpoint::Api => 1,
+                ReadEndpoint::GameStream => GAMESTREAM_IDLE_SOCKETS,
+            };
+            if idle.iter().filter(|connection| connection.endpoint == endpoint).count() < max_idle {
+                idle.push(IdleReadConnection {
+                    endpoint,
+                    stream,
+                    idle_since: Instant::now(),
+                });
+            }
         }
         Ok(response)
     }
@@ -310,7 +385,7 @@ impl NvHttpClient {
     pub fn server_info(&mut self) -> Result<ServerInfo> {
         let mut secure_error = None;
         if self.is_pinned() {
-            match self.get_https_xml("serverinfo", &[], self.timeout) {
+            match self.get_https_read_xml("serverinfo") {
                 Ok(root) => return Ok(ServerInfo::from_xml(&root)),
                 Err(e) if e.is_unauthorized() => {
                     warn!("{} rejected our certificate ({e}); falling back to HTTP", self.host);
@@ -334,10 +409,10 @@ impl NvHttpClient {
             info.https_port
         };
         if https_port != self.https_port {
-            self.https_port = https_port;
+            self.set_https_port(https_port);
             if self.is_pinned() {
                 // The HTTPS attempt above used a stale port; try once more.
-                if let Ok(root) = self.get_https_xml("serverinfo", &[], self.timeout) {
+                if let Ok(root) = self.get_https_read_xml("serverinfo") {
                     return Ok(ServerInfo::from_xml(&root));
                 }
             }
@@ -345,9 +420,17 @@ impl NvHttpClient {
         Ok(info)
     }
 
+    fn get_https_read_xml(&self, command: &str) -> Result<Element> {
+        let target = self.target(command, &[]);
+        let response = self.https_gamestream_read(&Request::get(&target))?;
+        let supports_keep_alive = response.header(GAMESTREAM_KEEP_ALIVE) == Some("1");
+        let root = Self::xml_from(response)?;
+        self.gamestream_keep_alive.store(supports_keep_alive, Ordering::Relaxed);
+        Ok(root)
+    }
+
     pub fn app_list(&self) -> Result<Vec<AppInfo>> {
-        let root = self.get_https_xml("applist", &[], self.timeout)?;
-        Ok(parse_app_list(&root))
+        self.get_https_read_xml("applist").map(|root| parse_app_list(&root))
     }
 
     /// Box art as encoded image bytes (usually PNG).
@@ -360,7 +443,7 @@ impl NvHttpClient {
                 ("AssetIdx", "0".into()),
             ],
         );
-        let response = self.https_request(self.https_port, &Request::get(&target), self.timeout)?;
+        let response = self.https_gamestream_read(&Request::get(&target))?;
         if !response.is_success() {
             return Err(NvHttpError::HttpStatus(response.status));
         }
@@ -455,6 +538,128 @@ fn https_io_error(error: io::Error) -> NvHttpError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_reads_reuse_connections_only_after_the_host_advertises_support() {
+        use std::io::{BufRead, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let identity = Arc::new(ClientIdentity::generate().unwrap());
+        let provider = tls::client_config(&identity, identity.cert_der())
+            .unwrap()
+            .crypto_provider()
+            .clone();
+        let server_config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![rustls::pki_types::CertificateDer::from(identity.cert_der().to_vec())],
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(identity.key_der().to_vec()).into(),
+                )
+                .unwrap(),
+        );
+
+        for supports_keep_alive in [false, true] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let config = server_config.clone();
+            let host = thread::spawn(move || {
+                let accept = || {
+                    let (tcp, _) = listener.accept().unwrap();
+                    tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    BufReader::new(rustls::StreamOwned::new(
+                        rustls::ServerConnection::new(config.clone()).unwrap(),
+                        tcp,
+                    ))
+                };
+                let reply = |socket: &mut BufReader<rustls::StreamOwned<rustls::ServerConnection, TcpStream>>,
+                             endpoint: &str,
+                             request_policy: &str,
+                             headers: &str,
+                             body: &str| {
+                    let mut line = String::new();
+                    assert_ne!(socket.read_line(&mut line).unwrap(), 0);
+                    assert!(line.starts_with(&format!("GET /{endpoint}?")), "{line:?}");
+                    let mut policy_seen = false;
+                    loop {
+                        line.clear();
+                        assert_ne!(socket.read_line(&mut line).unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        policy_seen |= line == format!("Connection: {request_policy}\r\n");
+                    }
+                    assert!(policy_seen);
+                    let stream = socket.get_mut();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    stream.flush().unwrap();
+                };
+
+                let offer = if supports_keep_alive {
+                    "X-Hestia-Read-Keep-Alive: 1\r\n"
+                } else {
+                    ""
+                };
+                let mut listing = accept();
+                reply(
+                    &mut listing,
+                    "applist",
+                    "close",
+                    offer,
+                    "<root status_code=\"200\"><App><AppTitle>Test</AppTitle><ID>1</ID></App></root>",
+                );
+                drop(listing);
+                let mut artwork = accept();
+                if supports_keep_alive {
+                    reply(
+                        &mut artwork,
+                        "serverinfo",
+                        "keep-alive",
+                        "Connection: keep-alive\r\nX-Hestia-Read-Keep-Alive: 1\r\n",
+                        "<root status_code=\"200\"/>",
+                    );
+                    reply(
+                        &mut artwork,
+                        "appasset",
+                        "keep-alive",
+                        "Connection: keep-alive\r\n",
+                        "first",
+                    );
+                    reply(
+                        &mut artwork,
+                        "appasset",
+                        "keep-alive",
+                        "Connection: close\r\n",
+                        "second",
+                    );
+                } else {
+                    reply(&mut artwork, "serverinfo", "close", "", "<root status_code=\"200\"/>");
+                    drop(artwork);
+                    let mut artwork = accept();
+                    reply(&mut artwork, "appasset", "close", "", "first");
+                    drop(artwork);
+                    let mut second = accept();
+                    reply(&mut second, "appasset", "close", "", "second");
+                }
+            });
+            let mut client = NvHttpClient::new("127.0.0.1", DEFAULT_HTTP_PORT, identity.clone())
+                .with_https_port(port)
+                .with_server_cert(Some(identity.cert_der().to_vec()));
+            assert_eq!(client.app_list().unwrap()[0].id, 1);
+            client.server_info().unwrap();
+            assert_eq!(client.box_art(1).unwrap(), b"first");
+            assert_eq!(client.box_art(2).unwrap(), b"second");
+            host.join().unwrap();
+        }
+    }
 
     #[test]
     fn readiness_probes_reuse_a_socket_and_redial_after_the_peer_closes() {
