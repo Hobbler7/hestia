@@ -9,6 +9,7 @@
 
 pub mod types;
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use hestia_nvhttp::NvHttpClient;
@@ -132,6 +133,26 @@ impl<'a> HestiaApi<'a> {
     /// ([`ApiError::is_unsupported`]).
     pub fn capabilities(&self) -> Result<Capabilities> {
         self.get("/capabilities", CAPABILITIES_TIMEOUT)
+    }
+
+    /// Query the paired HTTPS responder for the optional WebTransport status endpoint.
+    ///
+    /// Use the authenticated HTTPS peer's host and the advertised UDP port. Hosts
+    /// without a supported advertisement leave the caller on the existing path.
+    pub fn webtransport_control_endpoint(&self) -> Result<Option<SocketAddr>> {
+        let request = Request::get("/api/hestia/v1/capabilities");
+        let (response, peer) =
+            self.client
+                .https_request_with_peer(self.client.api_port(), &request, CAPABILITIES_TIMEOUT)?;
+        let capabilities: Capabilities = match decode_response(response) {
+            Ok(capabilities) => capabilities,
+            Err(error) if error.is_unsupported() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !capabilities.is_compatible() {
+            return Ok(None);
+        }
+        Ok(peer.and_then(|peer| capabilities.features.webtransport_control?.endpoint(peer)))
     }
 
     /// Asks the host to set up the display/session before `/launch`.

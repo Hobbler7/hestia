@@ -2,7 +2,9 @@
 //! `/api/hestia/v1/*`. Parsing is lenient (missing fields default, unknown
 //! fields are ignored) so newer hosts keep working with older clients.
 
-use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Highest Hestia protocol version this client speaks.
 pub const CLIENT_PROTOCOL: u32 = 1;
@@ -59,6 +61,38 @@ pub struct Features {
     pub server_commands: bool,
     pub clipboard_sync: bool,
     pub permission_system: bool,
+    #[serde(
+        default,
+        deserialize_with = "decode_webtransport_control",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub webtransport_control: Option<WebTransportControl>,
+}
+
+/// An optional paired status endpoint advertised by Hermes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebTransportControl {
+    pub port: u16,
+    pub path: String,
+    pub auth: String,
+}
+
+impl WebTransportControl {
+    pub(crate) fn endpoint(&self, mut https_peer: SocketAddr) -> Option<SocketAddr> {
+        if self.port == 0 || self.path != "/hestia/control" || self.auth != "paired-client-certificate" {
+            return None;
+        }
+        https_peer.set_port(self.port);
+        Some(https_peer)
+    }
+}
+
+fn decode_webtransport_control<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<WebTransportControl>, D::Error> {
+    // Ignore an unfamiliar optional advertisement so v1 capabilities still work.
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -310,6 +344,57 @@ mod tests {
         assert_eq!(caps.features.hermes_kms_multi_output.unwrap().max_outputs, 4);
         assert!(caps.features.hermes_kms_isolated_sessions.is_none());
         assert_eq!(caps.limits.supported_codecs.len(), 3);
+    }
+
+    #[test]
+    fn webtransport_offer_keeps_the_verified_https_address() {
+        let features: Features = serde_json::from_value(serde_json::json!({
+            "webtransport_control": {
+                "port": 48050,
+                "path": "/hestia/control",
+                "auth": "paired-client-certificate",
+                "host": "192.0.2.12"
+            }
+        }))
+        .unwrap();
+        let offer = features.webtransport_control.unwrap();
+        let peer = SocketAddr::V6(std::net::SocketAddrV6::new("fe80::52".parse().unwrap(), 47990, 0, 3));
+        let resolved = offer.endpoint(peer).unwrap();
+        let SocketAddr::V6(resolved) = resolved else {
+            panic!("expected IPv6")
+        };
+        assert_eq!(*resolved.ip(), peer.ip());
+        assert_eq!(resolved.scope_id(), 3);
+        assert_eq!(resolved.port(), 48050);
+    }
+
+    #[test]
+    fn unsupported_webtransport_offers_leave_v1_capabilities_usable() {
+        for (port, path, auth) in [
+            (serde_json::json!(0), "/hestia/control", "paired-client-certificate"),
+            (serde_json::json!(65536), "/hestia/control", "paired-client-certificate"),
+            (
+                serde_json::json!("48050"),
+                "/hestia/control",
+                "paired-client-certificate",
+            ),
+            (serde_json::json!(48050), "//example.com", "paired-client-certificate"),
+            (serde_json::json!(48050), "/hestia/control", "future-auth"),
+        ] {
+            let features: Features = serde_json::from_value(serde_json::json!({
+                "clipboard_sync": true,
+                "webtransport_control": { "port": port, "path": path, "auth": auth },
+            }))
+            .unwrap();
+            assert!(features.clipboard_sync);
+            let peer = "127.0.0.1:47990".parse().unwrap();
+            assert!(
+                features
+                    .webtransport_control
+                    .and_then(|offer| offer.endpoint(peer))
+                    .is_none()
+            );
+        }
     }
 
     #[test]
