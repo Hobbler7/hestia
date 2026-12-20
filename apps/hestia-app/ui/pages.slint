@@ -70,7 +70,8 @@ component HostTile inherits Focusable {
     drop-shadow-blur: 26px;
     drop-shadow-color: root.focused ? Theme.glow : transparent;
     z: root.focused ? 1 : 0;
-    transform-scale: root.pressed ? 0.98 : (root.focused ? 1.03 : 1);
+    rest-scale: root.focused ? 1.03 : 1;
+    transform-scale: root.pressed ? 0.98 : root.rest-scale;
     animate transform-scale { duration: 240ms; easing: ease-out-back; }
 
     if Theme.electric-effects && Theme.effects-motion && (root.focused || root.hovered): VoltageTrace { }
@@ -589,7 +590,8 @@ component AppTile inherits Focusable {
     drop-shadow-color: root.focused ? Theme.glow : transparent;
     // The focused poster comes forward, above its neighbours; a press gives.
     z: root.focused ? 2 : (root.hovered ? 1 : 0);
-    transform-scale: root.pressed ? 0.97 : (root.focused ? 1.06 : (root.hovered ? 1.03 : 1));
+    rest-scale: root.focused ? 1.06 : (root.hovered ? 1.03 : 1);
+    transform-scale: root.pressed ? 0.97 : root.rest-scale;
     animate transform-scale { duration: 260ms; easing: ease-out-back; }
 
     Rectangle {
