@@ -411,10 +411,10 @@ const MIN_BACKLOG_FRAMES: u64 = 8;
 
 /// Codec latency at which a picture counts as held inside the decoder:
 /// three frame periods, with a floor so high frame rates do not set the
-/// bar absurdly low. Healthy Direct decode is single-digit ms and even a
-/// weak 4K pipeline stays well under this; a held backlog runs 100 ms+.
-/// A decoder holding a backlog this deep never shows it in the queue-age
-/// watchdog — its input buffers stay full, so the backlog only reaches
+/// bar absurdly low. This is only the starting bar — the learned tail
+/// below raises it above each session's own catch-up noise. A decoder
+/// holding a backlog this deep never shows it in the queue-age watchdog —
+/// its input buffers stay full, so the backlog only reaches
 /// `MIN_BACKLOG_AGE` after tens of seconds — so flush for a keyframe
 /// while the pictures are still young.
 const HELD_FRAMETIME_BUDGET: u32 = 3;
@@ -423,6 +423,17 @@ const HELD_FLOOR: Duration = Duration::from_millis(30);
 /// state: a burst of one or two slow pictures (a keyframe's decode, a
 /// catch-up) is decoded through, a streak is not.
 const HELD_STREAK: u32 = 5;
+/// The healthy tail is not flat: links deliver in clumps (jitter buffers,
+/// FEC reassembly, Wi-Fi aggregation) and a decoder draining such a burst
+/// runs tens of ms per picture without being held. A run of over-threshold
+/// pictures that *self-recovers* was one of those catch-ups: its peak
+/// lifts the threshold for the rest of the session, keeping judgments
+/// above the decoder's own noise. A held pipeline never self-recovers,
+/// so it cannot lift its own bar; the ceiling keeps the learned threshold
+/// below the lowest observed hold regardless of how bumpy the tail gets.
+const HELD_TAIL_MARGIN_NUM: u64 = 5;
+const HELD_TAIL_MARGIN_DEN: u64 = 4;
+const HELD_CEILING: Duration = Duration::from_millis(100);
 /// Frames a decoder that has never run fast gets before its first (and
 /// only) held judgment: startup runs slow and must not count against the
 /// codec. After a flush, a picture below the threshold must prove the
@@ -683,6 +694,10 @@ fn decode_loop(
     let held_threshold_us = (HELD_FRAMETIME_BUDGET as u64 * 1_000_000 / u64::from(fps.max(1)))
         .max(HELD_FLOOR.as_micros() as u64);
     let mut over_streak = 0u32;
+    // Peak latency of the current over-threshold run, and the session's
+    // largest peak from runs that self-recovered (see HELD_TAIL_MARGIN_*).
+    let mut episode_peak_us = 0u64;
+    let mut tail_peak_us = 0u64;
     let mut frames_since_flush = 0u64;
     let mut proved_fast = false;
     let mut ever_flushed = false;
@@ -853,11 +868,24 @@ fn decode_loop(
                     .duration_since(timing.codec_input_at)
                     .as_micros() as u64;
                 frames_since_flush += 1;
-                if codec_us < held_threshold_us {
+                let threshold_us = held_threshold_us.max(match tail_peak_us {
+                    0 => 0,
+                    _ => (tail_peak_us * HELD_TAIL_MARGIN_NUM / HELD_TAIL_MARGIN_DEN)
+                        .min(HELD_CEILING.as_micros() as u64),
+                });
+                if codec_us < threshold_us {
                     proved_fast = true;
-                    over_streak = 0;
+                    if over_streak > 0 {
+                        // The run self-recovered: it was a catch-up burst,
+                        // not a held pipeline, and its peak is this
+                        // decoder's tail noise. Remember it.
+                        tail_peak_us = tail_peak_us.max(episode_peak_us);
+                        over_streak = 0;
+                        episode_peak_us = 0;
+                    }
                 } else {
                     over_streak = over_streak.saturating_add(1);
+                    episode_peak_us = episode_peak_us.max(codec_us);
                 }
                 let can_judge = if ever_flushed {
                     proved_fast
@@ -866,7 +894,7 @@ fn decode_loop(
                 };
                 if std::env::var_os("HESTIA_HELD_DEBUG").is_some() {
                     eprintln!(
-                        "HELD dbg: frame {} codec_us={codec_us} threshold={held_threshold_us} streak={over_streak} fast={proved_fast} since_flush={frames_since_flush} can_judge={can_judge} qlen={}",
+                        "HELD dbg: frame {} codec_us={codec_us} threshold={threshold_us} streak={over_streak} tail={tail_peak_us} fast={proved_fast} since_flush={frames_since_flush} can_judge={can_judge} qlen={}",
                         picture.frame_number,
                         shared.queue().frames.len()
                     );
@@ -883,6 +911,10 @@ fn decode_loop(
                         r.request();
                     }
                     over_streak = 0;
+                    // The held run is discarded, not learned from: a hold
+                    // that taught the threshold up would disable its own
+                    // detection.
+                    episode_peak_us = 0;
                     frames_since_flush = 0;
                     proved_fast = false;
                     ever_flushed = true;
@@ -1230,6 +1262,42 @@ mod tests {
         }
     }
 
+    /// A healthy decoder with a noisy tail: frames in `noisy` are held
+    /// `noisy_ms` (catch-up after a delivery clump), frames in `slow`
+    /// are held 150 ms (a genuine hold), the rest run fast.
+    struct Noisy {
+        noisy: Vec<u32>,
+        noisy_ms: u64,
+        slow: Vec<u32>,
+    }
+
+    impl FrameDecoder for Noisy {
+        fn name(&self) -> &'static str {
+            "noisy"
+        }
+        fn supports(&self, _: VideoFormat) -> bool {
+            true
+        }
+        fn decode(&mut self, _: &EncodedFrame, _: &mut DecodedFrame) -> Result<bool, String> {
+            unreachable!("the worker uses the timed API")
+        }
+        fn decode_timed(
+            &mut self,
+            frame: &EncodedFrame,
+            out: &mut DecodedFrame,
+            mut timing: FrameTiming,
+        ) -> Result<Option<FrameTiming>, String> {
+            out.reshape(2, 1)[0] = frame.frame_number as u8;
+            if self.slow.contains(&frame.frame_number) {
+                timing.codec_output_at = timing.codec_input_at + Duration::from_millis(150);
+            } else if self.noisy.contains(&frame.frame_number) {
+                timing.codec_output_at =
+                    timing.codec_input_at + Duration::from_millis(self.noisy_ms);
+            }
+            Ok(Some(timing))
+        }
+    }
+
     /// A decoder holding pictures inside itself is flushed for a keyframe
     /// after a short streak of held pictures, without waiting for the
     /// queue-age watchdog; the recovery keyframe decodes after a reset.
@@ -1354,6 +1422,70 @@ mod tests {
         sink.cleanup();
         assert_eq!(*shown.lock().unwrap(), (1..=40).collect::<Vec<_>>());
         assert!(request.try_recv().is_err(), "a burst is not a held pipeline");
+        assert_eq!(sink.stats().dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// The healthy tail is noise, not a held pipeline: once a self-
+    /// recovered burst has lifted the threshold above it, identical
+    /// bursts pass through untouched, while a genuine hold — which can
+    /// never lift its own bar — still flushes.
+    #[test]
+    fn a_learned_threshold_sits_above_the_healthy_tail() {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let (requested, request) = mpsc::channel();
+        let s = shown.clone();
+        let mut sink = DecodingSink::new(
+            Box::new(Noisy {
+                noisy: (6..=11).chain(20..=25).chain(34..=39).collect(),
+                noisy_ms: 60,
+                slow: (44..=48).collect(),
+            }),
+            Box::new(move |f: &DecodedFrame| s.lock().unwrap().push(f.rgba().unwrap()[0] as u32)),
+        );
+        sink.attach_keyframe_requester(KeyframeRequester::new(move || {
+            requested.send(()).unwrap();
+        }));
+        sink.setup(H264, 2, 1, 60).unwrap();
+
+        // Five 60 ms pictures in a row cross the 50 ms base threshold:
+        // the first burst flushes once — the tail is not learned from
+        // before it is seen.
+        sink.submit(frame(1, true));
+        for n in 2..=10 {
+            sink.submit(frame(n, false));
+        }
+        request.recv_timeout(Duration::from_secs(2)).unwrap();
+        wait_for_presented(&shown, 10);
+        // The recovery keyframe is itself one slow picture; the next fast
+        // picture ends the run, and its 60 ms peak lifts the threshold to
+        // 75 ms (5/4 of the peak, under the 100 ms ceiling).
+        sink.submit(frame(11, true));
+        for n in 12..=19 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 19);
+        // Two identical 60 ms bursts stay under the learned threshold:
+        // with the fixed 50 ms threshold each would have flushed.
+        for n in 20..=25 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 25);
+        for n in 26..=39 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 39);
+        assert!(request.try_recv().is_err(), "catch-up bursts pass the learned threshold");
+        // A genuine hold sits far above any learned bar and still flushes.
+        for n in 40..=48 {
+            sink.submit(frame(n, false));
+        }
+        request.recv_timeout(Duration::from_secs(2)).unwrap();
+        sink.submit(frame(49, true));
+        wait_for_presented(&shown, 49);
+        sink.cleanup();
+
+        assert_eq!(*shown.lock().unwrap(), (1..=49).collect::<Vec<_>>());
+        assert!(request.try_recv().is_err(), "one flush per genuine hold");
         assert_eq!(sink.stats().dropped.load(Ordering::Relaxed), 0);
     }
 
