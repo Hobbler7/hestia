@@ -212,6 +212,10 @@ export component BitrateRow inherits RowBase {
     /// What a zero value means here: "Off" for the metered ceiling, "Auto"
     /// for the main bitrate (the adaptive marker).
     in property <string> zero-label: "Off";
+    /// Optional captions under the track's ends: the low end ("Auto") and the
+    /// high end (the maximum rate). Empty means no caption on that end.
+    in property <string> low-label: "";
+    in property <string> high-label: "";
     in-out property <float> value;
     callback moved(float);
 
@@ -321,6 +325,26 @@ export component BitrateRow inherits RowBase {
                         root.apply-at(self.mouse-x, self.width);
                     }
                 }
+            }
+        }
+        if root.low-label != "" || root.high-label != "": HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.low-label;
+                color: Theme.muted;
+                font-size: Theme.caption-size;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.high-label;
+                color: Theme.muted;
+                font-size: Theme.caption-size;
+                horizontal-alignment: right;
+                vertical-alignment: center;
             }
         }
     }

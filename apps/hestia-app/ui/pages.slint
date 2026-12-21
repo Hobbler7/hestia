@@ -2177,6 +2177,10 @@ export component SettingsPage inherits Page {
                             label: "Bitrate";
                             hint: "Higher looks sharper and needs a faster network; Auto adapts the rate to the link";
                             zero-label: "Auto";
+                            low-label: "Auto";
+                            high-label: root.maximum-bitrate >= 1000
+                                ? (root.maximum-bitrate / 1000) + " Gbps"
+                                : root.maximum-bitrate + " Mbps";
                             minimum: root.minimum-bitrate;
                             maximum: root.maximum-bitrate;
                             value <=> root.bitrate-mbps;
