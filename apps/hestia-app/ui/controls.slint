@@ -237,8 +237,23 @@ export component BitrateRow inherits RowBase {
         }
     }
     function apply-at(x: length, w: length) {
-        let position = Math.max(0, Math.min(1, (x - 12px) / (w - 24px)));
+        let travel = w - 24px;
+        let position = Math.max(0, Math.min(1, (x - 12px) / travel));
+        // The captioned low end is a real target: a touch or drag inside the
+        // left-edge zone selects the zero marker (Auto), so the label under
+        // that end is an affordance and not just a mode indicator. The zone
+        // is at least a knob wide and scales with the track.
+        if (root.low-label != "" && (x - 12px) <= Math.max(24px, travel * 0.04)) {
+            root.apply-auto();
+            return;
+        }
         root.apply-value(root.minimum * Math.pow(root.range, position));
+    }
+    function apply-auto() {
+        if (root.value != 0) {
+            root.value = 0;
+            root.moved(0);
+        }
     }
 
     accessible-role: slider;
@@ -247,13 +262,22 @@ export component BitrateRow inherits RowBase {
     height: body.preferred-height;
     key(k) => {
         if (k == Key.LeftArrow) {
-            if (root.value > 0) {
+            if (root.value == 0) {
+                return true; // already at the captioned low end
+            }
+            if (root.low-label != "" && root.value <= root.minimum) {
+                root.apply-auto(); // one step past the minimum: the zero marker
+            } else {
                 root.apply-value(root.value - root.key-step);
             }
             return true;
         }
         if (k == Key.RightArrow) {
-            root.apply-value(root.value + root.key-step);
+            if (root.value == 0) {
+                root.apply-value(root.minimum); // step back onto the track
+            } else {
+                root.apply-value(root.value + root.key-step);
+            }
             return true;
         }
         return false;
@@ -331,7 +355,9 @@ export component BitrateRow inherits RowBase {
             spacing: 8px;
             Text {
                 text: root.low-label;
-                color: Theme.muted;
+                // Lights up while the zero marker is the active state, so the
+                // caption doubles as a "you are here" indicator.
+                color: root.value == 0 ? Theme.accent : Theme.muted;
                 font-size: Theme.caption-size;
                 horizontal-alignment: left;
                 vertical-alignment: center;
