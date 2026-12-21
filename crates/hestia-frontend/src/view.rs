@@ -282,7 +282,13 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
         width,
         height,
         fps,
-        bitrate_kbps: bitrate_from_mbps(form.bitrate_mbps),
+        // Zero is the adaptive marker: the form's "0.0 Mbps" (the slider's
+        // left end, or the editor's Adaptive button) must survive the clamp.
+        bitrate_kbps: if form.bitrate_mbps > 0.0 {
+            bitrate_from_mbps(form.bitrate_mbps)
+        } else {
+            0
+        },
         metered_bitrate_kbps: if form.metered_bitrate_mbps > 0.0 {
             bitrate_from_mbps(form.metered_bitrate_mbps)
         } else {

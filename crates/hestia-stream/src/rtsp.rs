@@ -739,8 +739,17 @@ pub(crate) fn handshake_with_decoder(
     let encryption = negotiate_encryption(&host_sdp, cfg.media_encryption, accelerated_video_encryption())?;
     let (video_format, hdr10plus, hevc_dolby_vision) =
         timed("rtsp_decoder", "prepare", || select_video(cfg, &host_sdp, prepare))?;
+    // Adaptive bitrate: the settings' zero asks for a format-appropriate
+    // starting rate, which the session then steers (see crate::bitrate). A
+    // codec without a band (PyroWave) starts at zero, which the host reads as
+    // "use your own configured bitrate".
+    let effective_bitrate_kbps = if cfg.bitrate_kbps == 0 {
+        crate::bitrate::auto_start(&video_format, cfg.width, cfg.height, cfg.fps)
+    } else {
+        cfg.bitrate_kbps
+    };
     let (normal_audio, high_audio) = host_sdp.opus_configs(cfg.audio_channels);
-    let high_quality_audio = cfg.bitrate_kbps >= 15_000 && cfg.audio_channels > 2 && high_audio.is_some();
+    let high_quality_audio = effective_bitrate_kbps >= 15_000 && cfg.audio_channels > 2 && high_audio.is_some();
     let audio_format = if high_quality_audio { high_audio } else { normal_audio }
         .ok_or(RtspError::Malformed("host offered no usable audio layout"))?;
 
@@ -841,7 +850,7 @@ pub(crate) fn handshake_with_decoder(
         height: cfg.height & !1,
         fps: cfg.fps,
         packet_size,
-        bitrate_kbps: cfg.bitrate_kbps,
+        bitrate_kbps: effective_bitrate_kbps,
         format: video_format,
         hdr10plus: negotiated.hdr10plus,
         hevc_dolby_vision: negotiated.hevc_dolby_vision,

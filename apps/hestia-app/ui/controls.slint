@@ -209,11 +209,14 @@ export component BitrateRow inherits RowBase {
     in property <float> minimum;
     in property <float> maximum;
     in property <float> key-step: 1;
+    /// What a zero value means here: "Off" for the metered ceiling, "Auto"
+    /// for the main bitrate (the adaptive marker).
+    in property <string> zero-label: "Off";
     in-out property <float> value;
     callback moved(float);
 
     private property <int> displayed-kbps: Math.round(root.value * 1000);
-    private property <string> value-text: root.value == 0 ? "Off"
+    private property <string> value-text: root.value == 0 ? root.zero-label
         : (root.displayed-kbps / 1000) + " Mbps" + (root.displayed-kbps >= 500000
             ? " (" + (root.displayed-kbps / 1000000) + " Gbps)" : "");
     private property <float> range: root.maximum / root.minimum;
@@ -329,6 +332,10 @@ export component BitrateEditor inherits Modal {
     in property <float> minimum;
     in property <float> maximum;
     in property <bool> can-disable;
+    /// Offers the "Adaptive (auto)" button, which applies 0 — the adaptive
+    /// bitrate marker (the main bitrate row only; the metered ceiling uses
+    /// can-disable instead, and the two never appear together).
+    in property <bool> can-auto;
     callback applied(float);
 
     private property <string> draft: root.current-value > 0 ? root.current-value + "" : "";
@@ -391,6 +398,17 @@ export component BitrateEditor inherits Modal {
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
+                if root.can-auto: ActionButton {
+                    text: "Adaptive (auto)";
+                    want-focus: root.nav == 2;
+                    entered => { root.nav = 2; }
+                    nav(k) => {
+                        if (k == Key.UpArrow) { root.nav = 0; return true; }
+                        if (k == Key.RightArrow) { root.nav = 1; return true; }
+                        return false;
+                    }
+                    clicked => { root.applied(0); }
+                }
                 if root.can-disable: ActionButton {
                     text: "Use regular bitrate";
                     want-focus: root.nav == 2;
@@ -409,7 +427,7 @@ export component BitrateEditor inherits Modal {
                     entered => { root.nav = 1; }
                     nav(k) => {
                         if (k == Key.UpArrow) { root.nav = 0; return true; }
-                        if (k == Key.LeftArrow && root.can-disable) { root.nav = 2; return true; }
+                        if (k == Key.LeftArrow && (root.can-disable || root.can-auto)) { root.nav = 2; return true; }
                         return false;
                     }
                     clicked => { root.submit(); }

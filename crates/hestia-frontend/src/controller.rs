@@ -1079,6 +1079,18 @@ impl Controller {
                     );
                     settings.bitrate_kbps = settings.bitrate_for_network(metered == Some(true));
                 }
+                // The rate request the session launches with: a fixed number,
+                // or adaptive — the controller then starts from the negotiated
+                // format's band and steers it (see hestia-stream::bitrate).
+                report::lock(&session_report).field(
+                    "Settings",
+                    "video bitrate request",
+                    if settings.bitrate_kbps == 0 {
+                        "adaptive (auto)".to_string()
+                    } else {
+                        format!("{} kbps", settings.bitrate_kbps)
+                    },
+                );
                 if let Some(name) = profile {
                     info!("launching with stream profile “{name}”");
                     report::lock(&session_report).field("Settings", "profile", name);

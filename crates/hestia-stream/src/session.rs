@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use log::{info, warn};
 
 use crate::audio::{AudioConfig, AudioCounters, AudioReceiver};
+use crate::bitrate;
 use crate::control::{ControlEvent, ControlStream, TERMINATION_GRACEFUL};
 use crate::enet::Delivery;
 use crate::input::{self, InputEvent};
@@ -201,6 +202,16 @@ impl StreamSession {
         }
 
         let stop = Arc::new(AtomicBool::new(false));
+        // Adaptive bitrate: the settings' zero means adaptive. The controller
+        // starts at the same band value the announce asked the host for, so
+        // the first recommendation continues from there instead of restarting.
+        // A codec without a band (PyroWave) gets no controller: its session
+        // stays on the host's own default rate.
+        let adaptive_bitrate = if config.bitrate_kbps == 0 {
+            bitrate::BitrateController::new(&negotiated.video_format, config.width, config.height, config.fps)
+        } else {
+            None
+        };
         let supervisor = {
             let control = control.clone();
             let stop = stop.clone();
@@ -211,6 +222,8 @@ impl StreamSession {
                 .spawn(move || {
                     let mut last_loss_sent = None;
                     let mut last_lost_reported = 0u64;
+                    let mut last_recovered_reported = 0u64;
+                    let mut bitrate_controller = adaptive_bitrate;
                     let mut last_stats = Instant::now();
                     // Latest input-echo round trip (chain-audit P8), microseconds.
                     // Updated from the control-event arm below, read on the stats tick.
@@ -359,6 +372,37 @@ impl StreamSession {
                                 round_trip.set(rtt, variance);
                             }
                             let (rtt, rtt_var) = control.round_trip();
+                            // Adaptive bitrate: steer from this tick's link
+                            // measurements. The controller owns the rate model;
+                            // a change goes to the host (which rebuilds the
+                            // encoder and resyncs with a keyframe) and into the
+                            // report as a flight-recorder entry.
+                            if let Some(controller) = bitrate_controller.as_mut() {
+                                let recovered = counters.recovered.load(Ordering::Relaxed);
+                                let recovered_delta = recovered.wrapping_sub(last_recovered_reported);
+                                last_recovered_reported = recovered;
+                                let sample = bitrate::BitrateSample {
+                                    rtt_ms: rtt,
+                                    rtt_variance_ms: rtt_var,
+                                    lost_frames_delta: lost_delta,
+                                    recovered_packets_delta: recovered_delta,
+                                };
+                                if let Some(change) = controller.tick(&sample) {
+                                    info!(
+                                        "adaptive bitrate: {} -> {} kbps ({}, rtt {} ms)",
+                                        change.from_kbps, change.to_kbps, change.trigger.as_str(), change.rtt_ms
+                                    );
+                                    if let Err(e) = control.report_bitrate(change.to_kbps) {
+                                        warn!("could not send the recommended bitrate: {e}");
+                                    }
+                                    listener.on_event(StreamEvent::BitrateAdaptation {
+                                        from_kbps: change.from_kbps,
+                                        to_kbps: change.to_kbps,
+                                        trigger: change.trigger.as_str(),
+                                        rtt_ms: change.rtt_ms,
+                                    });
+                                }
+                            }
                             listener.on_event(StreamEvent::Stats(StreamStats {
                                 frames: counters.frames.load(Ordering::Relaxed),
                                 packets: counters.packets.load(Ordering::Relaxed),

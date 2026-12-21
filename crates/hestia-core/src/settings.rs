@@ -336,6 +336,9 @@ pub struct StreamSettings {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// The requested video rate in kbps. Zero selects the adaptive bitrate:
+    /// the session starts at the negotiated format's band and steers it from
+    /// the link measurements (see hestia-stream::bitrate).
     pub bitrate_kbps: u32,
     /// Android's request ceiling on metered connections. Zero uses the normal bitrate.
     pub metered_bitrate_kbps: u32,
@@ -675,6 +678,19 @@ mod tests {
         assert_eq!(settings.bitrate_for_network(false), 20_000);
         settings.bitrate_kbps = 1_000;
         assert_eq!(settings.bitrate_for_network(true), 1_000);
+    }
+
+    #[test]
+    fn the_adaptive_bitrate_marker_survives_the_metered_path() {
+        // Zero is the adaptive marker: the metered ceiling must not turn it
+        // into a fixed request, on metered networks or not.
+        let settings = StreamSettings {
+            bitrate_kbps: 0,
+            metered_bitrate_kbps: 2_500,
+            ..StreamSettings::default()
+        };
+        assert_eq!(settings.bitrate_for_network(true), 0);
+        assert_eq!(settings.bitrate_for_network(false), 0);
     }
 
     #[test]

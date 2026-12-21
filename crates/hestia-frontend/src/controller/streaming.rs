@@ -842,6 +842,21 @@ impl SessionListener for Listener {
                 self.update_hdr(|status| status.dynamic_metadata = true);
             }
             StreamEvent::StageStarting(stage) => report::lock(&self.report).event(format!("starting {stage:?}")),
+            StreamEvent::BitrateAdaptation {
+                from_kbps,
+                to_kbps,
+                trigger,
+                rtt_ms,
+            } => {
+                // Flight recorder: every adaptive rate change lands in the
+                // report's event timeline with its justification, so an
+                // on-device run shows exactly what the controller did and why.
+                let message = format!(
+                    "adaptive bitrate: {from_kbps} -> {to_kbps} kbps ({trigger}, rtt {rtt_ms} ms)"
+                );
+                info!("{message}");
+                report::lock(&self.report).event(message);
+            }
             StreamEvent::StageFailed(stage, e) => {
                 warn!("{stage:?} failed: {e}");
                 report::lock(&self.report).event(format!("{stage:?} failed: {e}"));

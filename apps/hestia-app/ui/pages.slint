@@ -2175,7 +2175,8 @@ export component SettingsPage inherits Page {
                         }
                         BitrateRow {
                             label: "Bitrate";
-                            hint: "Higher looks sharper and needs a faster network";
+                            hint: "Higher looks sharper and needs a faster network; Auto adapts the rate to the link";
+                            zero-label: "Auto";
                             minimum: root.minimum-bitrate;
                             maximum: root.maximum-bitrate;
                             value <=> root.bitrate-mbps;
@@ -2963,6 +2964,7 @@ export component SettingsPage inherits Page {
         minimum: root.minimum-bitrate;
         maximum: root.maximum-bitrate;
         can-disable: root.bitrate-editor == 24;
+        can-auto: root.bitrate-editor == 4;
         applied(mbps) => {
             if (root.bitrate-editor == 4) {
                 root.bitrate-mbps = mbps;

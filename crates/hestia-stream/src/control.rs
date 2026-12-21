@@ -44,6 +44,12 @@ pub const PT_SET_MOTION: u16 = 0x5501;
 /// cursor, published by the host's cursor watcher.
 pub const PT_CURSOR_STATE: u16 = 0x5506;
 pub const PT_LOSS_STATS: u16 = 0x0201;
+/// Adaptive bitrate: the client's recommended wire rate in kbps, little-endian
+/// u32. The host applies it by rebuilding the encoder (a keyframe follows);
+/// see [`crate::bitrate`]. Sent reliably — a lost recommendation would leave
+/// the client's model of the rate and the host's actual rate diverged until
+/// the next change.
+pub const PT_BITRATE: u16 = 0x5507;
 const PT_FRAME_FEC_STATUS: u16 = 0x5502;
 const PT_ENCRYPTED: u16 = 0x0001;
 /// Input-latency measurement (chain-audit P8): the client timestamps this
@@ -282,6 +288,20 @@ impl ControlStream {
     pub fn report_loss_stats(&self, count: u32, interval_ms: u32, last_good_frame: u32) -> io::Result<()> {
         let payload = Self::loss_stats_payload(count, interval_ms, last_good_frame);
         self.send(PT_LOSS_STATS, &payload, CHANNEL_GENERIC, Delivery::Unsequenced)
+    }
+
+    /// Builds a PT_BITRATE payload: the recommended wire rate, little-endian
+    /// u32 kbps — the order the host copies straight out of the payload.
+    pub fn bitrate_payload(kbps: u32) -> [u8; 4] {
+        kbps.to_le_bytes()
+    }
+
+    /// Recommends a video rate to the host (adaptive bitrate). The host clamps
+    /// it to its own ceiling and rebuilds the encoder with it; a keyframe
+    /// follows so the client resyncs at the new rate.
+    pub fn report_bitrate(&self, kbps: u32) -> io::Result<()> {
+        let payload = Self::bitrate_payload(kbps);
+        self.send(PT_BITRATE, &payload, CHANNEL_GENERIC, Delivery::Reliable)
     }
 
     pub fn round_trip(&self) -> (u32, u32) {
@@ -572,6 +592,14 @@ mod tests {
         assert_eq!(&p[4..8], &1004u32.to_le_bytes());
         assert_eq!(&p[8..12], &[0, 0, 0, 0]);
         assert_eq!(&p[12..], &0x0102_0304u32.to_le_bytes());
+    }
+
+    #[test]
+    fn bitrate_payload_field_order() {
+        // The host copies one 32-bit field straight out of the payload: the
+        // recommended rate in kbps, little-endian.
+        let p = ControlStream::bitrate_payload(14_600);
+        assert_eq!(&p[..], &14_600u32.to_le_bytes());
     }
 
     #[test]

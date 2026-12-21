@@ -20,6 +20,7 @@
 //! [`VideoSink`] / [`AudioSink`] traits.
 
 pub mod audio;
+pub mod bitrate;
 pub mod control;
 pub mod dolby_vision;
 pub mod enet;
@@ -179,6 +180,16 @@ pub enum StreamEvent {
     /// A received HEVC picture contains registered HDR10+ dynamic metadata.
     Hdr10PlusMetadata,
     DolbyVisionMetadata,
+    /// The adaptive bitrate controller moved the requested rate. `trigger` is
+    /// the controller's reason (see [`bitrate::AdaptationTrigger`]); `rtt_ms`
+    /// is the control round trip that justified it. The report collects these
+    /// as a flight recorder for the session.
+    BitrateAdaptation {
+        from_kbps: u32,
+        to_kbps: u32,
+        trigger: &'static str,
+        rtt_ms: u32,
+    },
     Terminated {
         reason: String,
         graceful: bool,
