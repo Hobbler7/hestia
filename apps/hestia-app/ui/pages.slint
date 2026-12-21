@@ -1557,6 +1557,8 @@ export component SettingsPage inherits Page {
     in-out property <bool> navigation-sounds;
     in property <bool> theme-save-failed;
     in-out property <bool> allow-tearing;
+    in-out property <int> controller-model;
+    in-out property <bool> device-motion;
     in-out property <int> frame-pacing;
     in-out property <bool> show-video-through-loss;
     in-out property <bool> strict-gpu-only;
@@ -1621,13 +1623,17 @@ export component SettingsPage inherits Page {
     callback open-deadzones;
     private property <int> controller-tester-row: root.gamepad-row + root.gamepad-actions.length;
     private property <int> deadzones-row: root.controller-tester-row + 1;
-    private property <int> source-row: root.deadzones-row + 1;
+    private property <int> controller-model-row: root.deadzones-row + 1;
+    private property <int> source-row: root.controller-model-row + 1;
+    // Never on the same platform as the one above.
+    private property <int> device-motion-row: root.controller-model-row + 1;
     private property <int> tester-return;
     in-out property <bool> testing-controller;
 
     property <[string]> preset-names: ["Custom", "Fast", "Balanced", "Quality", "Battery saver"];
     in property <[string]> codec-names;
     property <[string]> scale-names: ["Fit", "Fill", "Stretch"];
+    property <[string]> controller-models: ["Automatic", "Generic", "Xbox 360", "Xbox One", "Xbox Series", "DualShock 4", "DualSense", "Switch Pro"];
     property <[string]> pacing-names: ["Prefer lowest latency", "Balanced", "Smoothest"];
     property <[string]> orientation-names: ["Landscape", "Portrait", "Follow the device"];
     property <[string]> speaker-names: ["Stereo", "5.1 surround", "7.1 surround"];
@@ -1691,7 +1697,7 @@ export component SettingsPage inherits Page {
     }
     property <int> keyboard-count: root.physical-keyboard ? 3 : 0;
     property <int> shortcut-count: root.keyboard-count + root.gamepad-actions.length
-        + (root.tester-available ? 2 : 0) + (root.desktop-gamepads ? 1 : 0);
+        + (root.tester-available ? (root.android ? 4 : 3) : 0) + (root.desktop-gamepads ? 1 : 0);
     property <int> debug-count: root.debug-options ? 3 : 0;
     changed debug-options => {
         if (!root.debug-options && root.nav >= 31 && root.nav <= 33) {
@@ -2590,6 +2596,24 @@ export component SettingsPage inherits Page {
                                 root.open-deadzones();
                             }
                         }
+                        ChoiceRow {
+                            label: "Virtual controller";
+                            hint: "Applies on connection. Keep Hermes controller selection on Auto to use this choice";
+                            options: root.controller-models;
+                            index <=> root.controller-model;
+                            want-focus: root.at(root.controller-model-row);
+                            nav(k) => { return root.move(root.controller-model-row, k); }
+                            entered => { root.nav = root.controller-model-row; }
+                            open => { root.sheet = root.controller-model-row; }
+                        }
+                        if root.android: SwitchRow {
+                            label: "Use this device's motion sensors";
+                            hint: "For the on-screen controller, and for controllers without motion sensors that are held with the device";
+                            checked <=> root.device-motion;
+                            want-focus: root.at(root.device-motion-row);
+                            nav(k) => { return root.move(root.device-motion-row, k); }
+                            entered => { root.nav = root.device-motion-row; }
+                        }
                         if root.desktop-gamepads: ChoiceRow {
                             label: "Controller source";
                             hint: root.source-hint;
@@ -2808,6 +2832,18 @@ export component SettingsPage inherits Page {
         current: -1;
         picked(i) => { root.gamepad-recording = -1; }
         dismissed => { root.gamepad-recording = -1; }
+    }
+    if root.sheet == root.controller-model-row: OptionSheet {
+        width: 100%;
+        height: 100%;
+        title: "Virtual controller";
+        options: root.controller-models;
+        current: root.controller-model;
+        picked(i) => {
+            root.controller-model = i;
+            root.sheet = -1;
+        }
+        dismissed => { root.sheet = -1; }
     }
     if root.desktop-gamepads && root.sheet == root.source-row: OptionSheet {
         width: 100%;

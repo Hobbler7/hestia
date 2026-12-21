@@ -296,6 +296,26 @@ fn settings_follow_the_decoder_and_platform() {
     row(&ui, "Allow tearing", false);
     row(&ui, "Gamescope session", true);
 
+    // The model picker must update the property read by the settings form.
+    for android in [false, true] {
+        ui.set_is_android(android);
+        ui.set_desktop_gamepads(!android);
+        row(&ui, "Use this device's motion sensors", android);
+        for (label, expected) in [("DualShock 4", 5), ("Xbox 360", 2), ("Automatic", 0)] {
+            for selected in ["Virtual controller", label] {
+                // The open list comes after the page, where other rows can
+                // show the same value.
+                ElementHandle::find_by_accessible_label(&ui, selected)
+                    .last()
+                    .unwrap_or_else(|| panic!("missing {selected}"))
+                    .mock_single_click(slint::platform::PointerEventButton::Left);
+                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+                slint::platform::update_timers_and_animations();
+            }
+            assert_eq!(ui.get_cfg_controller_model(), expected);
+        }
+    }
+
     ui.set_cfg_codec(4); // PyroWave uses a Vulkan decoder with planar output.
     row(&ui, "Direct video", false);
     row(&ui, "Zero-copy video", false);
@@ -776,6 +796,45 @@ fn controller_tester_is_available_only_on_supported_platforms_and_independent_of
 }
 
 #[test]
+fn android_motion_sensors_can_be_lent_with_a_gamepad() {
+    use slint::platform::{Key, WindowEvent};
+    use std::time::Duration;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_starting(false);
+    ui.set_is_android(true);
+    ui.set_screen(3);
+    ui.show().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let press = |key: Key| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        for ms in [32, 400] {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    press(Key::DownArrow);
+    // To Diagnostics, whose first row follows this one.
+    for _ in 0..9 {
+        press(Key::PageDown);
+    }
+    press(Key::UpArrow);
+    press(Key::Return);
+    assert!(ui.get_cfg_device_motion());
+    // Above it is the virtual controller, then back.
+    press(Key::UpArrow);
+    press(Key::RightArrow);
+    assert_eq!(ui.get_cfg_controller_model(), 1);
+    press(Key::DownArrow);
+    press(Key::Return);
+    assert!(!ui.get_cfg_device_motion());
+}
+
+#[test]
 fn linux_controller_source_can_be_changed_with_a_gamepad_and_saved() {
     use hestia_core::settings::GamepadSource;
     use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -813,12 +872,14 @@ fn linux_controller_source_can_be_changed_with_a_gamepad_and_saved() {
     settle();
     assert_eq!(ui.get_cfg_gamepad_source(), GamepadSource::Direct.index());
     press(Key::DownArrow);
-    // Jump to Controllers, then move past the tester and deadzones.
+    // Jump to Controllers, then move past the tester, the deadzones and the
+    // virtual controller.
     for _ in 0..9 {
         press(Key::PageDown);
     }
-    press(Key::DownArrow);
-    press(Key::DownArrow);
+    for _ in 0..3 {
+        press(Key::DownArrow);
+    }
     row(&ui, "Controller source", true);
     press(Key::Return);
     for name in ["Direct", "Auto", "Steam Input", "All"] {
