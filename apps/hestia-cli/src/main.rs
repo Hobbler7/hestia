@@ -11,6 +11,8 @@ use hestia_core::{DeviceInfo, HestiaClient, HostRecord, HostSnapshot};
 use sha2::{Digest, Sha256};
 
 mod stream;
+#[cfg(feature = "webtransport-status")]
+mod transport_status;
 
 #[derive(Parser)]
 #[command(name = "hestia", version, about = "Hestia RS command-line client for Hermes hosts")]
@@ -44,7 +46,13 @@ enum Command {
     /// List known hosts.
     List,
     /// Contact a host and print its status (and Hermes capabilities).
-    Status { host: String },
+    Status {
+        host: String,
+        /// Probe paired WebTransport readiness with GameStream fallback.
+        #[cfg(feature = "webtransport-status")]
+        #[arg(long)]
+        probe_transport: bool,
+    },
     /// Pair with a host. Without --otp, type the printed PIN into the host's web UI.
     Pair {
         host: String,
@@ -284,6 +292,17 @@ fn check_hdr() {
 
 fn run(cli: Cli) -> Result<()> {
     let data_dir = cli.data_dir.unwrap_or_else(default_data_dir);
+    #[cfg(feature = "webtransport-status")]
+    if matches!(
+        &cli.command,
+        Command::Status {
+            probe_transport: true,
+            ..
+        }
+    ) && !data_dir.join("identity.json").is_file()
+    {
+        return Err("Hestia data directory has no existing paired-client identity".into());
+    }
     // A plain scan doesn't need (or create) an identity.
     if let Command::Discover { seconds, save: false } = cli.command {
         return discover(None, seconds);
@@ -350,9 +369,17 @@ fn run(cli: Cli) -> Result<()> {
                 );
             }
         }
-        Command::Status { host } => {
-            let id = resolve(&client, &host)?.id;
-            print_snapshot(&timed("host_check", || client.refresh(&id))?);
+        Command::Status {
+            host,
+            #[cfg(feature = "webtransport-status")]
+            probe_transport,
+        } => {
+            let host = resolve(&client, &host)?;
+            #[cfg(feature = "webtransport-status")]
+            if probe_transport {
+                return transport_status::show(&client, &host);
+            }
+            print_snapshot(&timed("host_check", || client.refresh(&host.id))?);
         }
         Command::Pair { host, otp, passphrase } => {
             let id = resolve(&client, &host)?.id;
