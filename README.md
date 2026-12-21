@@ -139,6 +139,16 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   positional surround on Android 12L (API 32) and newer. Playback falls
   back to 5.1 or stereo when the requested layout cannot be opened; Android
   can also mix the stream to fit the current route.
+- **Microphone**: "Send this device's microphone" under Host options (off by
+  default) lets programs on the host, such as a game's voice chat, hear it
+  while you stream. It is mono Opus over Apollo's microphone protocol,
+  always encrypted, and works with hosts that offer it: in Hermes, turn on
+  "Stream the client's microphone" (up to 0.8.1 it reaches independent
+  sessions only). Hestia says so when the host does not take it. The
+  stream's menu mutes it, which closes the device. Android asks for the microphone permission when you save the
+  setting, needs Android 10 or later to encode it, and removes the device's own
+  sound from it. On Linux the system's default input is used; wear
+  headphones, or the host hears its own game through your speakers.
 
 ### Input
 
@@ -262,7 +272,8 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   by hand switches to Custom; **custom resolution** takes any size (e.g.
   2560x1080).
 - Codec, bitrate, HDR, audio layout, virtual display, Gamescope session,
-  audio on the host, game optimisation, clipboard sync, decoding options.
+  audio on the host, microphone, game optimisation, clipboard sync, decoding
+  options.
 - **Stream profiles**: the video, audio and host options saved under a name
   ("Couch TV", "Phone 720p"). Open **Manage profiles** on a host's page to
   create or edit its profiles. Use **Active profile** on the host page to

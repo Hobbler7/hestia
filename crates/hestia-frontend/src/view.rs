@@ -227,6 +227,7 @@ pub fn settings_form(s: &StreamSettings, native: Option<(u32, u32, u32)>) -> Set
         virtual_display: s.virtual_display,
         prefer_vulkan_video: s.prefer_vulkan_video,
         host_audio: s.play_audio_on_host,
+        microphone: s.microphone,
         media_encryption: index(
             MediaEncryptionPolicy::ALL
                 .iter()
@@ -298,6 +299,7 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
         virtual_display: form.virtual_display,
         prefer_vulkan_video: form.prefer_vulkan_video,
         play_audio_on_host: form.host_audio,
+        microphone: form.microphone,
         media_encryption: MediaEncryptionPolicy::ALL
             .get(form.media_encryption as usize)
             .copied()

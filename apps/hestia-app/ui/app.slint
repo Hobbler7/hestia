@@ -304,6 +304,9 @@ export component AppWindow inherits Window {
     in property <bool> stream-pointer-capture-available: false;
     in property <bool> stream-mouse-capture: false;
     callback stream-toggle-mouse-capture();
+    in property <bool> stream-microphone-available: false;
+    in property <bool> stream-microphone: false;
+    callback stream-toggle-microphone();
     // The stream view has the keyboard and mouse (window focused, menu closed).
     callback stream-input-focus(bool);
 
@@ -326,6 +329,7 @@ export component AppWindow inherits Window {
     in-out property <bool> cfg-virtual-display: true;
     in-out property <bool> cfg-prefer-vulkan-video: false;
     in-out property <bool> cfg-host-audio;
+    in-out property <bool> cfg-microphone;
     in-out property <int> cfg-media-encryption;
     in-out property <bool> cfg-gamescope;
     in-out property <bool> cfg-optimize: true;
@@ -819,6 +823,11 @@ export component AppWindow inherits Window {
             toggle-mouse-capture => {
                 root.stream-toggle-mouse-capture();
             }
+            microphone-available: root.stream-microphone-available;
+            microphone: root.stream-microphone;
+            toggle-microphone => {
+                root.stream-toggle-microphone();
+            }
             input-focus(on) => {
                 root.stream-input-focus(on);
             }
@@ -945,6 +954,7 @@ export component AppWindow inherits Window {
             virtual-display <=> root.cfg-virtual-display;
             prefer-vulkan-video <=> root.cfg-prefer-vulkan-video;
             host-audio <=> root.cfg-host-audio;
+            microphone <=> root.cfg-microphone;
             media-encryption <=> root.cfg-media-encryption;
             gamescope <=> root.cfg-gamescope;
             optimize <=> root.cfg-optimize;

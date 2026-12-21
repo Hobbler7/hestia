@@ -8,6 +8,9 @@ use crate::sink::{AudioFormat, VideoCodec, VideoFormat};
 pub const SS_ENC_CONTROL_V2: u32 = 0x01;
 pub const SS_ENC_VIDEO: u32 = 0x02;
 pub const SS_ENC_AUDIO: u32 = 0x04;
+/// Apollo's microphone passthrough: the host takes the client's microphone,
+/// always encrypted.
+pub const SS_ENC_MICROPHONE: u32 = 0x08;
 
 // Host feature bits (`x-ss-general.featureFlags`).
 

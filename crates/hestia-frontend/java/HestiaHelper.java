@@ -1,5 +1,6 @@
 package com.mroz59.hestia;
 
+import android.Manifest;
 import android.app.Activity;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -17,6 +18,7 @@ import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.graphics.PixelFormat;
 import android.graphics.Region;
 import android.media.AudioAttributes;
@@ -925,6 +927,16 @@ public final class HestiaHelper {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
                     Gravity.CENTER));
         });
+    }
+
+    public static boolean microphoneAllowed(Activity activity) {
+        return activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static void requestMicrophone(final Activity activity) {
+        activity.runOnUiThread(() -> activity.requestPermissions(
+                new String[] {Manifest.permission.RECORD_AUDIO}, 0));
     }
 
     public static void setDirectVideoScale(final Activity activity, final int scale) {

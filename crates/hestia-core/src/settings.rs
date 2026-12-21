@@ -346,6 +346,8 @@ pub struct StreamSettings {
     pub hdr_game_mapping: bool,
     pub audio: AudioLayout,
     pub play_audio_on_host: bool,
+    /// Send this device's microphone to hosts that take it.
+    pub microphone: bool,
     /// Device policy that holds across hosts and quality profiles.
     pub media_encryption: MediaEncryptionPolicy,
     /// Apollo/Hermes: stream from a virtual display matching this client.
@@ -442,6 +444,7 @@ impl Default for StreamSettings {
             hdr_game_mapping: true,
             audio: AudioLayout::Stereo,
             play_audio_on_host: false,
+            microphone: false,
             media_encryption: MediaEncryptionPolicy::default(),
             virtual_display: true,
             prefer_vulkan_video: false,

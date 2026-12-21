@@ -17,6 +17,7 @@ use hestia_media::{DecodeStats, DecodingSink};
 use log::{info, warn};
 
 use super::launch::{Launch, LaunchAudio, LaunchStatus};
+use super::microphone::{self, StreamMicrophone};
 use super::report::{self, SharedReport};
 use super::{Controller, Shared, spawn};
 use crate::controller_mouse::{self, ControllerMouse};
@@ -58,7 +59,7 @@ fn types_ascii_as_keys(snapshot: &HostSnapshot) -> bool {
 pub(super) struct ActiveStream {
     launch: Launch,
     revealed: Arc<AtomicBool>,
-    generation: u64,
+    pub(super) generation: u64,
     out: Output,
     host_id: String,
     /// Type printable ASCII from the on-screen keyboard as key taps.
@@ -71,6 +72,7 @@ pub(super) struct ActiveStream {
     present: Arc<Presentation>,
     /// The audio playback path's counters, for the report at the end.
     audio: Arc<hestia_media::AudioStats>,
+    pub(super) microphone: StreamMicrophone,
     /// Bluetooth, Wi-Fi and the audio route while the stream runs.
     radio: Arc<Mutex<RadioWatch>>,
     hdr: Arc<Mutex<HdrStatus>>,
@@ -672,7 +674,7 @@ impl Controller {
         }
     }
 
-    fn active_stream(&self) -> std::sync::MutexGuard<'_, Option<ActiveStream>> {
+    pub(super) fn active_stream(&self) -> std::sync::MutexGuard<'_, Option<ActiveStream>> {
         self.stream.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -706,6 +708,8 @@ impl Controller {
     ) -> Result<(), String> {
         let (decoder, formats) = video.decoder;
         let mut config = launched.stream_config(&formats).map_err(|e| e.to_string())?;
+        let (ask_microphone, mut microphone_notice) = microphone::wanted(launched.settings.microphone);
+        config.microphone = ask_microphone;
         let requested = launched.settings.video_range;
         if matches!(requested, VideoRange::Hdr10Plus | VideoRange::DolbyVision) {
             config.hdr10plus_codecs = video.hdr10plus_codecs.clone();
@@ -911,6 +915,10 @@ impl Controller {
             }
             return Err("cancelled".into());
         }
+        let microphone = session.microphone();
+        if ask_microphone && microphone.is_none() {
+            microphone_notice = Some(microphone::NOT_TAKEN);
+        }
         let previous = streams.replace(ActiveStream {
             launch,
             revealed,
@@ -931,6 +939,7 @@ impl Controller {
             decode,
             present,
             audio,
+            microphone: StreamMicrophone::new(microphone),
             radio,
             hdr,
             host_notices: launched
@@ -940,17 +949,22 @@ impl Controller {
                 .unwrap_or_default()
                 .into_iter()
                 .chain(decoder_notice)
+                .chain(microphone_notice.map(str::to_owned))
                 .collect(),
         });
         drop(streams);
         if let Some(previous) = previous {
             previous.present.close();
-            spawn("hestia-stream-stop", move || previous.out.session.stop());
+            spawn("hestia-stream-stop", move || {
+                drop(previous.microphone);
+                previous.out.session.stop();
+            });
         }
         if let Some(reason) = listener.terminated.lock().unwrap_or_else(|p| p.into_inner()).take() {
             self.end_stream(Some(generation), Some(reason), false);
             return Ok(());
         }
+        self.open_microphone(generation);
         let pad = launched.settings.onscreen_controller;
         platform::set_device_motion(launched.settings.device_motion);
         if clipboard && launched.settings.clipboard_sync {
@@ -1091,9 +1105,11 @@ impl Controller {
                 present,
                 launch,
                 audio,
+                microphone,
                 radio,
                 ..
             } = active;
+            drop(microphone);
             let totals = session.stop_with_stats();
             let radio = std::mem::take(&mut *radio.lock().unwrap_or_else(|p| p.into_inner()));
             let radio_at_end = if radio.start.is_empty() {
@@ -1348,6 +1364,7 @@ impl Controller {
                 ui.set_stream_banner(String::new());
                 ui.set_pointer_capture(false);
                 ui.set_stream_mouse_capture(false);
+                ui.set_stream_microphone(None);
             });
             c.drop_ended_stream_notes();
             if let Some(reason) = reason {
