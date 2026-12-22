@@ -193,6 +193,14 @@ export component StreamView inherits Rectangle {
     callback toggle-pad();
     // The view's size, for the controller's layout.
     callback view-size(float, float);
+    // Where the picture is drawn in the view (x, y, width, height): the stream
+    // report says so, which is how a black border the client drew is told apart
+    // from one that arrived inside the stream.
+    callback video-geometry(float, float, float, float);
+
+    function report-video-geometry() {
+        root.video-geometry(video.x / 1px, video.y / 1px, video.width / 1px, video.height / 1px);
+    }
     // Pinch-to-zoom and pan (two fingers) while zoom mode is on.
     in property <bool> zoom-mode: false;
     in property <float> zoom: 1;
@@ -395,6 +403,24 @@ export component StreamView inherits Rectangle {
             y: (root.transform-picture && root.pad-visible && parent.height >= parent.width * 1.3
                 ? (self.height / root.picture-zoom - self.height) / 2
                 : (parent.height - self.height) / 2) + (root.transform-picture ? root.pan-y * 1px : 0px);
+
+            // What the view really shows, as opposed to what the host sent:
+            // the difference is the border the viewer sees.
+            init => {
+                root.report-video-geometry();
+            }
+            changed width => {
+                root.report-video-geometry();
+            }
+            changed height => {
+                root.report-video-geometry();
+            }
+            changed x => {
+                root.report-video-geometry();
+            }
+            changed y => {
+                root.report-video-geometry();
+            }
 
             Image {
                 width: 100%;

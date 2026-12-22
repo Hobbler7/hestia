@@ -57,7 +57,7 @@ repeated failures space the requests out instead of flooding the host.
 
 | Platform | Decoder | Output |
 | --- | --- | --- |
-| Android | MediaCodec (H.264, HEVC, AV1), hardware | `AHardwareBuffer`s drawn by the GPU (zero-copy), or read back on the CPU through an image reader or the codec's output buffers |
+| Android | MediaCodec (H.264, HEVC, AV1), hardware | `AHardwareBuffer`s drawn by the GPU (zero-copy), or read back through an image reader or the codec's output buffers; the image reader hands over YUV planes whenever the window's renderer is drawing, and converts to RGBA only when it is not |
 | Android | OpenH264, software (fallback, H.264) | RGBA on the CPU |
 | Linux desktop | VA-API (H.264, HEVC, AV1), hardware | NV12 DMA-BUFs drawn by the GPU (zero-copy), or read back as YUV planes for the GPU or RGBA |
 | Linux on ARM boards | GStreamer: V4L2 or Rockchip MPP (H.264), hardware | NV12 or I420 planes converted by the GPU, or RGBA on the CPU |
@@ -242,6 +242,17 @@ If this Realtek decoder fails to start or stalls, Hestia RS tries once with
 its low-latency options disabled. Three input timeouts within ten seconds
 also trigger recovery on this path.
 
+The surface the decoder renders to is scaled by the picture scale against
+**the window**, not against the box the content view hands out, and is moved
+back to the middle of the window once it has been laid out. On the SHIELD at
+4K that box is measured 1920x984 and placed 96 down, the top strip kept for
+the system bar, so fitting a 16:9 stream inside it leaves black along both
+sides and along the top, flush at the bottom, with nothing from the stream
+missing. The Slint path is not affected because the native window's surface
+is the window itself. What the surface ended up as is logged once a stream
+(`direct video surface 1920x1080 at 0,0 of a 1920x1080 window`), which is how
+a bar that is ours would be told apart from one the stream sent.
+
 ### OpenH264
 
 Each access unit goes through `DecodeFrameNoDelay`, so the picture comes
@@ -287,8 +298,14 @@ toolkit would provide its own (see [FRONTENDS.md](FRONTENDS.md)).
   showing as a borrowed texture. Every bit of GL state it changes is put
   back afterwards.
   * Android (`gpu_render.rs`): the hardware buffer becomes an `EGLImage` on
-    an external texture; the GPU's sampler does the YUV to RGB conversion.
-    The buffer goes back to MediaCodec with a GPU fence.
+    an external texture, one per buffer and kept while that stream's reader
+    lives, so a picture is imported once rather than every frame; the GPU's
+    sampler does the YUV to RGB conversion. The buffer goes back to
+    MediaCodec with a GPU fence. The extensions that import needs are asked
+    for one at a time, and a driver that lacks them (Tegra on Android 11 has
+    no native buffer fences) keeps its renderer up rather than failing the
+    GPU path: the decoder reads its planes back and this renderer uploads
+    them, through the same pass the desktop uses.
   * Desktop (`gl_video.rs`, running the frontend's `gl_yuv.rs`): the planes
     are uploaded into three persistent single-channel textures and one
     shader pass applies the colour matrix (`Colorimetry::gpu_conversion`). Chroma is upsampled

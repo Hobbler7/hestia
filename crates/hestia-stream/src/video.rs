@@ -1986,7 +1986,7 @@ mod tests {
         EncodedFrame {
             frame_number,
             keyframe,
-            data: Vec::new(),
+            data: Vec::new().into(),
             received_at: Instant::now(),
             idr_requested_at: None,
             loss_detected_at: None,

@@ -318,7 +318,7 @@ mod tests {
         // handles for all frame submissions and destroys them on exit.
         std::thread::spawn(move || {
             let mut frame = EncodedFrame {
-                data: include_bytes!("../tests/data/luma-bars-128x96.pw").to_vec(),
+                data: include_bytes!("../tests/data/luma-bars-128x96.pw").to_vec().into(),
                 frame_number: 1,
                 keyframe: true,
                 received_at: Instant::now(),

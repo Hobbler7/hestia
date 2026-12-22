@@ -287,6 +287,7 @@ export component AppWindow inherits Window {
     callback stream-toggle-pad();
     callback stream-toggle-zoom();
     callback stream-view-size(float, float);
+    callback stream-view-geometry(float, float, float, float);
     in-out property <bool> stream-keyboard-open: false;
     in property <string> stream-banner;
     callback stream-key(string, bool, bool, bool, bool, bool, bool);
@@ -782,6 +783,9 @@ export component AppWindow inherits Window {
             }
             view-size(w, h) => {
                 root.stream-view-size(w, h);
+            }
+            video-geometry(x, y, w, h) => {
+                root.stream-view-geometry(x, y, w, h);
             }
             video-scale: root.stream-video-scale;
             keyboard-open <=> root.stream-keyboard-open;

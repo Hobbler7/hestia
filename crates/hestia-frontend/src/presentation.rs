@@ -277,9 +277,11 @@ impl Presentation {
         update.schedule
     }
 
-    /// The window's GPU renderer draws this stream's native pictures now.
+    /// The window's GPU renderer draws this stream's native pictures now,
+    /// whether it imports the decoder's buffer or draws one the decoder
+    /// copied into memory.
     pub fn gpu_available(&self) -> bool {
-        !self.pictures.is_closed() && self.output.as_ref().is_some_and(|output| output.available())
+        !self.pictures.is_closed() && self.output.as_ref().is_some_and(|output| output.renderer_up())
     }
 
     /// Drops a pending native picture (the renderer failed or went away).

@@ -27,6 +27,10 @@ pub enum NativePicture {
     Android(crate::gpu_video::GpuPicture),
     /// 4:2:0 planes in CPU memory, converted to RGB by the renderer.
     Planar(PlanarPicture),
+    /// The same planes a [`PlanarPicture`] holds, but still in the decoder's
+    /// image reader: the renderer uploads them where they lie.
+    #[cfg(target_os = "android")]
+    Reader(crate::gpu_video::ReaderPicture),
     /// An NV12 picture in GPU memory, shared as a DMA-BUF (VA-API).
     #[cfg(target_os = "linux")]
     Dmabuf(DmabufPicture),
@@ -391,6 +395,13 @@ impl Drop for PlanarPicture {
 pub struct GpuRendererStatus {
     ready: AtomicBool,
     failure: Mutex<Option<String>>,
+    /// The renderer's EGL cannot import a decoder's own hardware buffer. It
+    /// still draws the planes a decoder reads back into memory.
+    no_imports: AtomicBool,
+    /// Uploading a decoder's planes where they lie failed once, so the
+    /// renderer wants them copied into a buffer it can upload. The colour
+    /// conversion stays on the GPU; only the copy-free route is off.
+    copies_planes: AtomicBool,
     /// The renderer imports DMA-BUF pictures (Linux, EGL).
     #[cfg(target_os = "linux")]
     dmabuf: AtomicBool,
@@ -468,6 +479,34 @@ impl GpuRendererStatus {
 
     pub fn pause(&self) {
         self.ready.store(false, Ordering::Release);
+    }
+
+    /// The renderer's EGL lacks the entry points that import a decoder's own
+    /// hardware buffer. Decoders keep their pictures in memory instead, and
+    /// the renderer uploads them; only the direct buffer route is off.
+    pub fn no_imports(&self) {
+        self.no_imports.store(true, Ordering::Release);
+    }
+
+    /// Whether a decoder may hand over a hardware buffer for the renderer to
+    /// import, as opposed to the planes it reads back.
+    pub fn imports_hardware_buffers(&self) -> bool {
+        !self.no_imports.load(Ordering::Acquire)
+    }
+
+    /// The renderer refused a picture whose planes it would have uploaded
+    /// where they lie. Decoders copy the planes instead; that is a shape the
+    /// renderer will not sample, not a broken GPU path, so colour conversion
+    /// on the shader goes on working.
+    pub fn copies_planes_instead(&self, why: String) {
+        if !self.copies_planes.swap(true, Ordering::AcqRel) {
+            log::warn!("renderer cannot upload the codec's planes where they lie, copying them instead: {why}");
+        }
+    }
+
+    /// Whether a decoder may hand the renderer its planes to upload in place.
+    pub fn uploads_planes_in_place(&self) -> bool {
+        !self.copies_planes.load(Ordering::Acquire)
     }
 
     pub fn fail(&self, why: String) {
@@ -614,8 +653,24 @@ impl GpuOutput {
         }
     }
 
+    /// A decoder may hand this output a picture the renderer imports itself.
     pub fn available(&self) -> bool {
-        !self.retired.load(Ordering::Acquire) && self.renderer.ready.load(Ordering::Acquire)
+        !self.retired.load(Ordering::Acquire)
+            && self.renderer.ready.load(Ordering::Acquire)
+            && self.renderer.imports_hardware_buffers()
+    }
+
+    /// The window's renderer is drawing, so a picture copied to it in memory
+    /// is worth producing even where the buffer import above is not available
+    /// or this output was retired for it.
+    pub fn renderer_up(&self) -> bool {
+        self.renderer.ready.load(Ordering::Acquire)
+    }
+
+    /// The renderer will upload this output's planes where they lie, rather
+    /// than asking for a copy of them first.
+    pub fn uploads_planes_in_place(&self) -> bool {
+        self.renderer.uploads_planes_in_place()
     }
 
     /// The renderer draws [`DmabufPicture`]s now.
@@ -757,5 +812,22 @@ mod tests {
         status.fail("lost".into());
         assert!(!other.available());
         assert_eq!(other.failure().as_deref(), Some("lost"));
+    }
+
+    #[test]
+    fn planes_only_renderers_stay_up_for_read_back_pictures() {
+        // A driver that cannot import a decoder's buffer can still be shown
+        // the planes the decoder read back, and for as long as its renderer
+        // draws: retirement is about the buffer route.
+        let status = Arc::new(GpuRendererStatus::default());
+        let output = GpuOutput::new(status.clone());
+        status.ready();
+        status.no_imports();
+        assert!(!output.available());
+        assert!(output.renderer_up());
+        output.retire();
+        assert!(output.renderer_up());
+        status.pause();
+        assert!(!output.renderer_up());
     }
 }

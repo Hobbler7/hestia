@@ -89,6 +89,7 @@ const GL_R8: GLint = 0x8229;
 const GL_R16: GLint = 0x822A;
 const GL_RG16: GLint = 0x822C;
 const GL_RG: GLenum = 0x8227;
+const GL_RG8: GLint = 0x822B;
 const GL_RGB10_A2: GLint = 0x8059;
 const GL_COLOR_BUFFER_BIT: GLbitfield = 0x4000;
 const GL_UNSIGNED_INT_2_10_10_10_REV: GLenum = 0x8368;
@@ -265,6 +266,290 @@ pub struct P010Planes<'a> {
     pub height: u32,
     pub matrix: [f32; 9],
     pub offset: [f32; 3],
+}
+
+/// The same picture, but as a decoder wrote it: rows wider than the picture,
+/// and chroma either in two planes or interleaved in one. The renderer
+/// uploads these where they lie, so the stream pays no copy into packed
+/// storage. [`Self::uploads`] says whether a set of planes really holds a
+/// `width` by `height` picture.
+#[derive(Clone, Copy)]
+pub struct StridedPlanes<'a> {
+    pub y: &'a [u8],
+    /// The blue-difference plane, then the red-difference one. With
+    /// `chroma_interleaved` both name the same bytes — red one byte after
+    /// blue — and only `u` goes up to the GPU.
+    pub u: &'a [u8],
+    pub v: &'a [u8],
+    /// One plane holds both chroma samples of a pixel, next to each other.
+    pub chroma_interleaved: bool,
+    /// Bytes per row of each plane in memory; 0 for a row exactly as wide as
+    /// the plane being uploaded.
+    pub row_length: [usize; 3],
+    pub width: u32,
+    pub height: u32,
+    pub matrix: [f32; 9],
+    pub offset: [f32; 3],
+}
+
+impl<'a> StridedPlanes<'a> {
+    /// The uploads for these planes — two for an interleaved picture, three
+    /// otherwise — or why these bytes cannot hold the picture they claim.
+    fn uploads(&self) -> Result<(Uploads<'a>, Layout), String> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        if w == 0 || h == 0 {
+            return Err(format!("empty {w}x{h} picture"));
+        }
+        // A row of `samples` in memory, or the packed width when no stride
+        // was given; never narrower than the picture.
+        let row = |plane: usize, samples: usize| -> Result<usize, String> {
+            let given = if self.row_length[plane] == 0 {
+                samples
+            } else {
+                self.row_length[plane]
+            };
+            if given < samples {
+                return Err(format!(
+                    "plane {plane} rows hold {given} samples, fewer than a picture's {samples}"
+                ));
+            }
+            Ok(given)
+        };
+        let luma_row = row(0, w)?;
+        if self.y.len() < (h - 1) * luma_row + w {
+            return Err(format!(
+                "luma plane is {} bytes, too few for a {w}x{h} picture",
+                self.y.len()
+            ));
+        }
+        let luma = Upload::single(self.y, luma_row as GLsizei, w as GLsizei, h as GLsizei);
+        let chroma = |plane: usize| -> Result<Upload<'a>, String> {
+            let (data, stride) = (if plane == 1 { self.u } else { self.v }, row(plane, cw)?);
+            if data.len() < (ch - 1) * stride + cw {
+                return Err(format!(
+                    "chroma plane {plane} is {} bytes, too few for a {cw}x{ch} picture",
+                    data.len()
+                ));
+            }
+            Ok(Upload::single(data, stride as GLsizei, cw as GLsizei, ch as GLsizei))
+        };
+        if !self.chroma_interleaved {
+            let (u, v) = (chroma(1)?, chroma(2)?);
+            return Ok((
+                Uploads {
+                    parts: [luma, u, v],
+                    count: 3,
+                },
+                Layout::Planar,
+            ));
+        }
+        // Interleaved: the plane is a row of pairs, which GL uploads as RG8,
+        // and the red sample has to be the byte after the blue one.
+        if !self.row_length[1].is_multiple_of(2) {
+            return Err(format!(
+                "interleaved chroma rows are {} bytes, not a whole number of pairs",
+                self.row_length[1]
+            ));
+        }
+        if self.v.as_ptr() as usize != self.u.as_ptr() as usize + 1 {
+            return Err("the interleaved chroma planes are not one plane with red after blue".into());
+        }
+        let pairs = if self.row_length[1] == 0 {
+            cw
+        } else {
+            self.row_length[1] / 2
+        };
+        if pairs < cw {
+            return Err(format!("interleaved chroma rows hold {pairs} pairs, fewer than {cw}"));
+        }
+        // A reader ends the blue plane one byte before the last red sample,
+        // which it counts as part of the red plane, so the last pair of the
+        // last row is in the buffer but not in `u` on its own: the two slices
+        // together say how far the bytes reach.
+        let reach = self.u.len().max(self.v.len() + 1);
+        if reach < (ch - 1) * pairs * 2 + cw * 2 {
+            return Err(format!(
+                "interleaved chroma planes reach {reach} bytes, too few for a {cw}x{ch} picture"
+            ));
+        }
+        Ok((
+            Uploads {
+                parts: [
+                    luma,
+                    Upload::pair(self.u, pairs as GLsizei, cw as GLsizei, ch as GLsizei),
+                    // Never uploaded: an interleaved picture samples two
+                    // textures, and every plane has to fill a slot.
+                    Upload::single(self.v, 0, 0, 0),
+                ],
+                count: 2,
+            },
+            Layout::Interleaved,
+        ))
+    }
+}
+
+/// The uploads of one picture: three when chroma is sampled from its own
+/// planes, two when it is interleaved (the third slot then stands unused).
+struct Uploads<'a> {
+    parts: [Upload<'a>; 3],
+    count: usize,
+}
+
+impl<'a> Uploads<'a> {
+    fn used(&self) -> &[Upload<'a>] {
+        &self.parts[..self.count]
+    }
+}
+
+/// One plane going up to the GPU: its bytes, and how they lie in memory.
+struct Upload<'a> {
+    data: &'a [u8],
+    /// `GL_R8`/`GL_RED` for a sample per texel, `GL_RG8`/`GL_RG` for an
+    /// interleaved blue/red pair.
+    internal: GLint,
+    format: GLenum,
+    /// Samples (texels) per row in memory, or 0 when a row is exactly as
+    /// wide as the part being uploaded.
+    row_length: GLsizei,
+    width: GLsizei,
+    height: GLsizei,
+}
+
+impl<'a> Upload<'a> {
+    const fn single(data: &'a [u8], row_length: GLsizei, width: GLsizei, height: GLsizei) -> Self {
+        Self {
+            data,
+            internal: GL_R8,
+            format: GL_RED,
+            row_length,
+            width,
+            height,
+        }
+    }
+
+    const fn pair(data: &'a [u8], row_length: GLsizei, width: GLsizei, height: GLsizei) -> Self {
+        Self {
+            data,
+            internal: GL_RG8,
+            format: GL_RG,
+            row_length,
+            width,
+            height,
+        }
+    }
+}
+
+/// How the pass's plane textures hold a picture: three planes of one sample
+/// each, or a luma plane and an interleaved chroma pair. The shape decides
+/// which program samples them, so a change allocates the textures again.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Layout {
+    #[default]
+    Planar,
+    Interleaved,
+}
+
+/// The maths the quad is drawn with: a program, the locations of its
+/// uniforms, and the values to put in them.
+struct Conversion {
+    program: GLuint,
+    u_matrix: GLint,
+    u_offset: GLint,
+    /// The interleaved program's `u_scale`, which places a picture inside
+    /// textures that may be bigger than it; the three-plane program has no
+    /// such uniform.
+    u_scale: Option<GLint>,
+    scale: [f32; 2],
+    matrix: [f32; 9],
+    offset: [f32; 3],
+}
+
+/// Uploads the planes into the pass's textures, allocating them again when
+/// the size or the shape changed. The caller's saved state puts the pixel
+/// store and texture bindings back.
+unsafe fn upload_planes(
+    gl: &Gl,
+    o: &mut Objects,
+    layout: Layout,
+    size: (u32, u32),
+    uploads: &[Upload<'_>],
+) -> Result<bool, String> {
+    unsafe {
+        (gl.glBindBuffer)(GL_PIXEL_UNPACK_BUFFER, 0);
+        (gl.glPixelStorei)(GL_UNPACK_ALIGNMENT, 1);
+        (gl.glPixelStorei)(GL_UNPACK_SKIP_ROWS, 0);
+        (gl.glPixelStorei)(GL_UNPACK_SKIP_PIXELS, 0);
+        let resized = resize_target(gl, o, size)?;
+        if o.planes_size != size || o.planes_layout != layout {
+            for (i, upload) in uploads.iter().enumerate() {
+                (gl.glActiveTexture)(GL_TEXTURE0 + i as GLenum);
+                (gl.glBindTexture)(GL_TEXTURE_2D, o.planes[i]);
+                (gl.glTexImage2D)(
+                    GL_TEXTURE_2D,
+                    0,
+                    upload.internal,
+                    upload.width,
+                    upload.height,
+                    0,
+                    upload.format,
+                    GL_UNSIGNED_BYTE,
+                    ptr::null(),
+                );
+            }
+            o.planes_size = size;
+            o.planes_layout = layout;
+        }
+        for (i, upload) in uploads.iter().enumerate() {
+            (gl.glActiveTexture)(GL_TEXTURE0 + i as GLenum);
+            if let Some(bind_sampler) = gl.glBindSampler {
+                bind_sampler(i as GLuint, 0);
+            }
+            (gl.glBindTexture)(GL_TEXTURE_2D, o.planes[i]);
+            // Rows in memory can be wider than the picture: this is the only
+            // difference between uploading packed planes and strided ones.
+            (gl.glPixelStorei)(GL_UNPACK_ROW_LENGTH, upload.row_length);
+            (gl.glTexSubImage2D)(
+                GL_TEXTURE_2D,
+                0,
+                0,
+                0,
+                upload.width,
+                upload.height,
+                upload.format,
+                GL_UNSIGNED_BYTE,
+                upload.data.as_ptr().cast(),
+            );
+        }
+        (gl.glPixelStorei)(GL_UNPACK_ROW_LENGTH, 0);
+        let error = (gl.glGetError)();
+        if error != GL_NO_ERROR {
+            return Err(format!("GL error {error:#x} uploading the video planes"));
+        }
+        Ok(resized)
+    }
+}
+
+/// Draws the quad that turns the bound planes into the target texture.
+unsafe fn draw_quad(gl: &Gl, o: &Objects, size: (u32, u32), conversion: &Conversion) {
+    unsafe {
+        (gl.glBindFramebuffer)(GL_FRAMEBUFFER, o.fbo);
+        (gl.glViewport)(0, 0, size.0 as GLsizei, size.1 as GLsizei);
+        for cap in DISABLED_CAPS {
+            (gl.glDisable)(cap);
+        }
+        (gl.glColorMask)(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        (gl.glUseProgram)(conversion.program);
+        (gl.glUniformMatrix3fv)(conversion.u_matrix, 1, GL_FALSE, conversion.matrix.as_ptr());
+        let [y, u, v] = conversion.offset;
+        (gl.glUniform3f)(conversion.u_offset, y, u, v);
+        if let Some(u_scale) = conversion.u_scale {
+            let [sx, sy] = conversion.scale;
+            (gl.glUniform2f)(u_scale, sx, sy);
+        }
+        (gl.glBindVertexArray)(o.vao);
+        (gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+    }
 }
 
 const VERTEX_BODY: &str = "
@@ -529,6 +814,9 @@ struct Objects {
     /// Whether uploading through `unpack` failed once: client memory from
     /// then on.
     unpack_failed: bool,
+    /// Whether they are allocated as three single-sample planes or a luma
+    /// plane plus an interleaved chroma pair; a change reallocates them.
+    planes_layout: Layout,
     fbo: GLuint,
     target: GLuint,
     size: (u32, u32),
@@ -1067,82 +1355,132 @@ impl YuvPass {
             let (gl, Some(o)) = (&self.gl, self.objects.as_mut()) else {
                 return Err("no GL objects".into());
             };
-            let size = (planes.width, planes.height);
-            let (w, h) = (size.0 as GLsizei, size.1 as GLsizei);
-            let (cw, ch) = ((size.0.div_ceil(2)) as GLsizei, (size.1.div_ceil(2)) as GLsizei);
-            (gl.glBindBuffer)(GL_PIXEL_UNPACK_BUFFER, 0);
-            for (name, value) in [
-                (GL_UNPACK_ALIGNMENT, 1),
-                (GL_UNPACK_ROW_LENGTH, 0),
-                (GL_UNPACK_SKIP_ROWS, 0),
-                (GL_UNPACK_SKIP_PIXELS, 0),
-            ] {
-                (gl.glPixelStorei)(name, value);
-            }
-            let resized = resize_target(gl, o, size)?;
-            if o.planes_size != size {
-                for (i, (pw, ph)) in [(w, h), (cw, ch), (cw, ch)].into_iter().enumerate() {
-                    (gl.glActiveTexture)(GL_TEXTURE0 + i as GLenum);
-                    (gl.glBindTexture)(GL_TEXTURE_2D, o.planes[i]);
-                    (gl.glTexImage2D)(
-                        GL_TEXTURE_2D,
-                        0,
-                        GL_R8,
-                        pw,
-                        ph,
-                        0,
-                        GL_RED,
-                        GL_UNSIGNED_BYTE,
-                        ptr::null(),
-                    );
-                }
-                o.planes_size = size;
-            }
-            let sizes = [(w, h), (cw, ch), (cw, ch)];
-            let data = [planes.y, planes.u, planes.v];
-            // Through a pixel buffer, the driver copies the planes to the GPU
-            // on its own time; from client memory it must copy them before
-            // returning, waiting for the previous draw if it still reads the
-            // textures.
-            let lens = sizes.map(|(pw, ph)| pw as usize * ph as usize);
-            let exact = [0, 1, 2].map(|i| &data[i][..lens[i]]);
-            let offsets = upload_buffer(gl, &mut o.unpack, &mut o.unpack_failed, &exact);
-            if offsets.is_none() {
-                (gl.glBindBuffer)(GL_PIXEL_UNPACK_BUFFER, 0);
-            }
-            for (i, ((pw, ph), plane)) in sizes.into_iter().zip(data).enumerate() {
-                (gl.glActiveTexture)(GL_TEXTURE0 + i as GLenum);
-                if let Some(bind_sampler) = gl.glBindSampler {
-                    bind_sampler(i as GLuint, 0);
-                }
-                (gl.glBindTexture)(GL_TEXTURE_2D, o.planes[i]);
-                let source = match &offsets {
-                    // An offset into the bound pixel buffer.
-                    Some(offsets) => offsets[i] as *const c_void,
-                    None => plane.as_ptr().cast(),
-                };
-                (gl.glTexSubImage2D)(GL_TEXTURE_2D, 0, 0, 0, pw, ph, GL_RED, GL_UNSIGNED_BYTE, source);
-            }
-            if offsets.is_some() {
-                (gl.glBindBuffer)(GL_PIXEL_UNPACK_BUFFER, 0);
-            }
-            (gl.glBindFramebuffer)(GL_FRAMEBUFFER, o.fbo);
-            (gl.glViewport)(0, 0, w, h);
-            for cap in DISABLED_CAPS {
-                (gl.glDisable)(cap);
-            }
-            (gl.glColorMask)(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            (gl.glUseProgram)(o.program);
-            (gl.glUniformMatrix3fv)(o.u_matrix, 1, GL_FALSE, planes.matrix.as_ptr());
-            let [y, u, v] = planes.offset;
-            (gl.glUniform3f)(o.u_offset, y, u, v);
-            (gl.glBindVertexArray)(o.vao);
-            (gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+            let (w, h) = (planes.width as GLsizei, planes.height as GLsizei);
+            let (cw, ch) = (
+                planes.width.div_ceil(2) as GLsizei,
+                planes.height.div_ceil(2) as GLsizei,
+            );
+            let uploads = [
+                Upload::single(planes.y, 0, w, h),
+                Upload::single(planes.u, 0, cw, ch),
+                Upload::single(planes.v, 0, cw, ch),
+            ];
+            let resized = upload_planes(gl, o, Layout::Planar, (planes.width, planes.height), &uploads)?;
+            draw_quad(
+                gl,
+                o,
+                (planes.width, planes.height),
+                &Conversion {
+                    program: o.program,
+                    u_matrix: o.u_matrix,
+                    u_offset: o.u_offset,
+                    u_scale: None,
+                    scale: [1.0, 1.0],
+                    matrix: planes.matrix,
+                    offset: planes.offset,
+                },
+            );
             match (gl.glGetError)() {
                 GL_NO_ERROR => Ok((o.target, resized)),
                 e => Err(format!("GL error {e:#x} drawing the video")),
             }
         }
+    }
+
+    /// Converts `planes` where they lie — rows wider than the picture, and
+    /// chroma either in two planes or interleaved in one — into the RGBA
+    /// target texture, without a copy into packed storage. Returns the
+    /// texture and whether it was (re)allocated, like [`Self::draw`]. The
+    /// context must be current, and the bytes must still be there when the
+    /// driver runs the upload, which may be after this returns.
+    pub fn draw_strided(&mut self, planes: &StridedPlanes<'_>) -> Result<(GLuint, bool), String> {
+        planes.uploads()?;
+        // SAFETY: the context is current; the pointers come from the slices
+        // whose lengths and strides were checked just above, and the caller
+        // keeps those bytes alive until the GPU is done with them.
+        unsafe {
+            let gl = &self.gl;
+            for _ in 0..16 {
+                if (gl.glGetError)() == GL_NO_ERROR {
+                    break;
+                }
+            }
+            let saved = SavedState::save(gl);
+            let result = self.draw_strided_saved(planes);
+            saved.restore(&self.gl);
+            result
+        }
+    }
+
+    unsafe fn draw_strided_saved(&mut self, planes: &StridedPlanes<'_>) -> Result<(GLuint, bool), String> {
+        unsafe {
+            if self.objects.is_none() {
+                self.objects = Some(create_objects(&self.gl, self.header)?);
+            }
+            let (gl, Some(o)) = (&self.gl, self.objects.as_mut()) else {
+                return Err("no GL objects".into());
+            };
+            let (uploads, layout) = planes.uploads()?;
+            // The program before the upload: making the interleaved one binds
+            // its own textures to the units, and when the quad is drawn the
+            // units have to hold this picture's planes.
+            let (program, u_matrix, u_offset, u_scale) = if layout == Layout::Planar {
+                (o.program, o.u_matrix, o.u_offset, None)
+            } else {
+                if o.nv12.is_none() {
+                    o.nv12 = Some(create_nv12_objects(gl, self.header)?);
+                }
+                let Some(n) = o.nv12.as_ref() else {
+                    return Err("no NV12 objects".into());
+                };
+                (n.program, n.u_matrix, n.u_offset, Some(n.u_scale))
+            };
+            let resized = upload_planes(gl, o, layout, (planes.width, planes.height), uploads.used())?;
+            draw_quad(
+                gl,
+                o,
+                (planes.width, planes.height),
+                &Conversion {
+                    program,
+                    u_matrix,
+                    u_offset,
+                    u_scale,
+                    scale: [1.0, 1.0],
+                    matrix: planes.matrix,
+                    offset: planes.offset,
+                },
+            );
+            match (gl.glGetError)() {
+                GL_NO_ERROR => Ok((o.target, resized)),
+                e => Err(format!("GL error {e:#x} drawing the video planes")),
+            }
+        }
+    }
+
+    /// Uploads an Android image reader's picture straight from the buffer the
+    /// codec wrote it into. The context must be current, and the picture must
+    /// stay alive until the GPU is done reading it.
+    #[cfg(target_os = "android")]
+    pub fn draw_reader_picture(
+        &mut self,
+        picture: &hestia_media::gpu_video::ReaderPicture,
+    ) -> Result<(GLuint, bool), String> {
+        let layout = picture.layout();
+        let (y, y_row, _) = picture.plane(0)?;
+        let (u, u_row, _) = picture.plane(1)?;
+        let (v, v_row, _) = picture.plane(2)?;
+        let (matrix, offset) = picture.colorimetry.gpu_conversion();
+        self.draw_strided(&StridedPlanes {
+            y,
+            u,
+            v,
+            chroma_interleaved: layout.chroma_interleaved(),
+            row_length: [y_row, u_row, v_row],
+            width: picture.width(),
+            height: picture.height(),
+            matrix,
+            offset,
+        })
     }
 
     /// Converts an NV12 picture held in EGL images into the RGBA target
@@ -1204,20 +1542,20 @@ impl YuvPass {
             if error != GL_NO_ERROR {
                 return Err(format!("GL error {error:#x} binding the picture's EGL images"));
             }
-            (gl.glBindFramebuffer)(GL_FRAMEBUFFER, o.fbo);
-            (gl.glViewport)(0, 0, size.0 as GLsizei, size.1 as GLsizei);
-            for cap in DISABLED_CAPS {
-                (gl.glDisable)(cap);
-            }
-            (gl.glColorMask)(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            (gl.glUseProgram)(n.program);
-            (gl.glUniformMatrix3fv)(n.u_matrix, 1, GL_FALSE, picture.matrix.as_ptr());
-            let [y, u, v] = picture.offset;
-            (gl.glUniform3f)(n.u_offset, y, u, v);
-            let [sx, sy] = picture.scale;
-            (gl.glUniform2f)(n.u_scale, sx, sy);
-            (gl.glBindVertexArray)(o.vao);
-            (gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+            draw_quad(
+                gl,
+                o,
+                size,
+                &Conversion {
+                    program: n.program,
+                    u_matrix: n.u_matrix,
+                    u_offset: n.u_offset,
+                    u_scale: Some(n.u_scale),
+                    scale: picture.scale,
+                    matrix: picture.matrix,
+                    offset: picture.offset,
+                },
+            );
             match (gl.glGetError)() {
                 GL_NO_ERROR => Ok((o.target, resized)),
                 e => Err(format!("GL error {e:#x} drawing the NV12 video")),
@@ -1955,6 +2293,199 @@ mod gl_tests {
         unsafe { (gl.glDeleteTextures)(1, &texture) };
     }
 
+    /// Draws one picture three ways: in two strided chroma planes, in one
+    /// interleaved chroma plane, and again in strided planes after the
+    /// interleaved one. This is what a hardware decoder writes when the
+    /// renderer reads its buffers back — rows padded past the picture, and
+    /// usually a single interleaved chroma plane — and none of it is packed.
+    fn check_strided(egl: &Egl, label: &str) {
+        let get = |name: &CStr| unsafe { (egl.get_proc_address)(name.as_ptr()) };
+        let mut pass = YuvPass::new(&get).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let read: ReadPixels = unsafe { std::mem::transmute(get(c"glReadPixels")) };
+        let gl = Gl::load(&get).unwrap();
+        unsafe {
+            // Settings the pass has to work through, as in the packed check.
+            (gl.glViewport)(7, 2, 90, 70);
+            (gl.glPixelStorei)(GL_UNPACK_ALIGNMENT, 4);
+        }
+        let (w, h) = (63usize, 35usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        // BT.601 limited range, as the CPU path's default.
+        let (kr, kb, kg) = (0.299f32, 0.114f32, 0.587f32);
+        let (ys, cs) = (255.0 / 219.0, 255.0 / 224.0);
+        let (rv, bu) = (2.0 * (1.0 - kr), 2.0 * (1.0 - kb));
+        let matrix = [
+            ys,
+            ys,
+            ys,
+            0.0,
+            -bu * kb / kg * cs,
+            bu * cs,
+            rv * cs,
+            -rv * kr / kg * cs,
+            0.0,
+        ];
+        let offset = [16.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0];
+        // One flat colour, so a misplaced row shows up as a wrong pixel
+        // anywhere in the picture.
+        let (luma, cu, cv) = (180u8, 54u8, 210u8);
+        let want = |channel: usize| {
+            let yuv = [
+                f32::from(luma) / 255.0 - offset[0],
+                f32::from(cu) / 255.0 - offset[1],
+                f32::from(cv) / 255.0 - offset[2],
+            ];
+            (matrix[channel] * yuv[0] + matrix[3 + channel] * yuv[1] + matrix[6 + channel] * yuv[2]).clamp(0.0, 1.0)
+                * 255.0
+        };
+        // `rows` rows of `stride` bytes, with the picture's samples in the
+        // first `columns` of each and junk in the padding.
+        let paint = |rows: usize, stride: usize, columns: usize, sample: u8| -> Vec<u8> {
+            let mut data = vec![200u8; rows * stride];
+            for row in 0..rows {
+                data[row * stride..row * stride + columns].fill(sample);
+            }
+            data
+        };
+        let (y_stride, u_stride, v_stride) = (w + 9, cw + 5, cw + 3);
+        let y = paint(h, y_stride, w, luma);
+        let u = paint(ch, u_stride, cw, cu);
+        let v = paint(ch, v_stride, cw, cv);
+        let planes = StridedPlanes {
+            y: &y,
+            u: &u,
+            v: &v,
+            chroma_interleaved: false,
+            row_length: [y_stride, u_stride, v_stride],
+            width: w as u32,
+            height: h as u32,
+            matrix,
+            offset,
+        };
+        let mut out = vec![0u8; w * h * 4];
+        let grab = |framebuffer: GLuint, out: &mut [u8]| unsafe {
+            (gl.glBindFramebuffer)(GL_READ_FRAMEBUFFER, framebuffer);
+            read(
+                0,
+                0,
+                w as GLsizei,
+                h as GLsizei,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                out.as_mut_ptr().cast(),
+            );
+            (gl.glBindFramebuffer)(GL_READ_FRAMEBUFFER, 0);
+            for (i, px) in out.chunks_exact(4).enumerate() {
+                for channel in 0..3 {
+                    let got = f32::from(px[channel]);
+                    assert!(
+                        (want(channel) - got).abs() <= 1.0,
+                        "{label}: pixel {i} channel {channel}: {got} vs {}",
+                        want(channel)
+                    );
+                }
+                assert_eq!(px[3], 255, "{label}: pixel {i} is not opaque");
+            }
+        };
+        // The luma plane's padding is junk, so any row that ignores the
+        // stride drags that junk into the picture.
+        let (target, resized) = pass.draw_strided(&planes).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_ne!(target, 0);
+        assert!(resized, "{label}: the first picture allocates the target");
+        grab(pass.framebuffer().unwrap(), &mut out);
+        // A decoder's chroma is usually one plane, red sample after blue.
+        let pairs_stride = (cw + 4) * 2;
+        let mut uv = vec![200u8; ch * pairs_stride];
+        for row in 0..ch {
+            for column in 0..cw {
+                let at = row * pairs_stride + column * 2;
+                uv[at] = cu;
+                uv[at + 1] = cv;
+            }
+        }
+        let interleaved = StridedPlanes {
+            u: &uv[..],
+            v: &uv[1..],
+            chroma_interleaved: true,
+            row_length: [y_stride, pairs_stride, 0],
+            ..planes
+        };
+        let (_, resized) = pass
+            .draw_strided(&interleaved)
+            .unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(!resized, "{label}: the target stays as it was");
+        grab(pass.framebuffer().unwrap(), &mut out);
+        // A reader's blue plane stops one byte short of the last pair — that
+        // byte belongs to the red plane — while both samples are in the
+        // buffer. What the two slices cover together is what may be read.
+        let short = StridedPlanes {
+            u: &uv[..uv.len() - 1],
+            v: &uv[1..],
+            ..interleaved
+        };
+        pass.draw_strided(&short)
+            .unwrap_or_else(|e| panic!("{label}: a blue plane one byte short of the last pair: {e}"));
+        grab(pass.framebuffer().unwrap(), &mut out);
+        // Back to two planes: the textures change shape, the picture does not.
+        let (second, _) = pass.draw_strided(&planes).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(second, target, "{label}: the same target is reused");
+        grab(pass.framebuffer().unwrap(), &mut out);
+        // A picture is right way up: its first row is the top of the target.
+        // Neutral chroma here, so luma alone decides the colour.
+        let mut top = paint(h, y_stride, w, 16);
+        top[..w].fill(235);
+        let (u_flat, v_flat) = (paint(ch, u_stride, cw, 128), paint(ch, v_stride, cw, 128));
+        pass.draw_strided(&StridedPlanes {
+            y: &top,
+            u: &u_flat,
+            v: &v_flat,
+            ..planes
+        })
+        .unwrap_or_else(|e| panic!("{label}: {e}"));
+        unsafe {
+            (gl.glBindFramebuffer)(GL_READ_FRAMEBUFFER, pass.framebuffer().unwrap());
+            read(
+                0,
+                0,
+                1,
+                h as GLsizei,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                out.as_mut_ptr().cast(),
+            );
+            (gl.glBindFramebuffer)(GL_READ_FRAMEBUFFER, 0);
+        }
+        assert!(out[0] > 250 && out[(h - 1) * 4] < 5, "{label}: picture upside down");
+        // Shapes that cannot hold the picture are refused before the GPU sees
+        // them: a plane that stops short, rows narrower than the picture, and
+        // interleaved chroma that is not one plane.
+        assert!(
+            pass.draw_strided(&StridedPlanes {
+                y: &y[..y_stride * (h - 1)],
+                ..planes
+            })
+            .is_err(),
+            "{label}: a luma plane short of the last row is drawn anyway"
+        );
+        assert!(
+            pass.draw_strided(&StridedPlanes {
+                row_length: [y_stride, cw - 1, v_stride],
+                ..planes
+            })
+            .is_err(),
+            "{label}: chroma rows narrower than the picture are drawn anyway"
+        );
+        assert!(
+            pass.draw_strided(&StridedPlanes {
+                v: &uv[3..],
+                ..interleaved
+            })
+            .is_err(),
+            "{label}: interleaved planes that are not adjacent are drawn anyway"
+        );
+        pass.delete();
+    }
+
     /// Draws an NV12 picture from EGL images (made from GL textures here,
     /// as no DMA-BUF exists in the test) whose storage is larger than the
     /// picture, like a decoder's 1088-row buffers for 1080p.
@@ -2538,6 +3069,7 @@ mod gl_tests {
                 check_context(&egl, label);
                 check_p010(&egl, label);
                 check_tone_map(&egl, label);
+                check_strided(&egl, label);
                 check_nv12(&egl, context, label);
                 check_p010_images(&egl, context, label);
                 tested += 1;

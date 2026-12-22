@@ -128,6 +128,20 @@ impl FrameTiming {
     }
 }
 
+/// Where the running stream will take the decoder's pictures, so a
+/// disposable trial measures the route it will actually use. A decoder that
+/// cannot produce that kind of output offscreen says so instead of being
+/// scored on one it will never use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveOutput {
+    /// A surface the system composes (Android direct video).
+    Surface,
+    /// An image the app samples as a texture (Android zero-copy video).
+    Texture,
+    /// The decoder's own buffers, copied by the app.
+    Cpu,
+}
+
 /// Consumes compressed access units. Decoders with asynchronous output can
 /// return the timing of a previous input when that picture becomes available.
 pub trait FrameDecoder: Send {
@@ -146,7 +160,7 @@ pub trait FrameDecoder: Send {
         width: u32,
         height: u32,
         fps: u32,
-        _surface_output: bool,
+        _live: LiveOutput,
     ) -> Result<(), String> {
         self.configure(format, width, height, fps)
     }
@@ -631,11 +645,14 @@ fn decode_loop(
     let mut picture = DecodedFrame::default();
     let mut logged_size = (0, 0);
     let mut decoder_generation = 0;
+    // Set after a picture that was already waiting in the decoder: the next
+    // loop turns drains immediately instead of paying a whole poll tick.
+    let mut follow_up = false;
     loop {
         let queue = shared.queue();
         let wait_for_input = |q: &mut Queue| q.frames.is_empty() && !q.closed;
         let poll = (queue.frames.is_empty() && queue.generation == decoder_generation)
-            .then(|| decoder.output_poll_interval())
+            .then(|| if follow_up { Some(Duration::ZERO) } else { decoder.output_poll_interval() })
             .flatten();
         let mut queue = if let Some(interval) = poll {
             shared
@@ -695,6 +712,7 @@ fn decode_loop(
             continue;
         };
 
+        follow_up = input_number.is_none() && matches!(&result, Ok(Some(_)));
         if input_number.is_none() && matches!(&result, Ok(None)) && decoder.terminal_error().is_none() {
             continue;
         }
@@ -848,7 +866,7 @@ mod tests {
         EncodedFrame {
             frame_number: n,
             keyframe,
-            data: vec![0, 0, 0, 1],
+            data: vec![0, 0, 0, 1].into(),
             received_at: Instant::now(),
             idr_requested_at: None,
             loss_detected_at: None,

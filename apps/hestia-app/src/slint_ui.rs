@@ -798,6 +798,8 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
         c.stream_view_size(w, h, scale)
     });
     let c = controller.clone();
+    ui.on_stream_view_geometry(move |x, y, w, h| c.stream_view_geometry(x, y, w, h));
+    let c = controller.clone();
     ui.on_stream_input_focus(move |on| c.stream_input_focus(on));
     let c = controller.clone();
     ui.on_stream_toggle_mouse_capture(move || c.toggle_mouse_capture());
