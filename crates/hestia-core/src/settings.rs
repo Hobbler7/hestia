@@ -372,8 +372,9 @@ pub struct StreamSettings {
     /// Preset that produced resolution/fps/bitrate (Custom once edited).
     pub preset: crate::Preset,
     pub video_scale: VideoScale,
-    /// Keep the menu button on the stream (otherwise Back/Escape open the
-    /// menu). Off on phones, where the button only covers the picture.
+    /// Keep the menu button on the stream. Without it Back opens the menu on
+    /// Android, and a keyboard shortcut on the desktop. Off on phones, where
+    /// the button only covers the picture.
     pub show_menu_button: bool,
     /// Use the platform's hardware decoder when there is one.
     pub hardware_decoding: bool,

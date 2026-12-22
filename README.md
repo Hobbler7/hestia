@@ -252,7 +252,8 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 
 - Picture scale (fit, fill or stretch), pinch zoom up to 4× with two-finger
   pan, full screen, orientation (Android: landscape, portrait or the
-  device's), an optional menu button.
+  device's), an optional menu button (without it, Back opens the menu on
+  Android and `Ctrl+Alt+Shift+M` on Linux).
 - On supported Android phones and tablets, going Home while streaming opens
   a picture-in-picture window with video and audio. Expanding it returns to
   the same stream. Closing it disconnects and leaves the game running on the host.

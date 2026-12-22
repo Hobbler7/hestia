@@ -2399,7 +2399,7 @@ export component SettingsPage inherits Page {
                         SwitchRow {
                             label: "Menu button";
                             hint: root.android ? (root.touch-controls ? "Back opens the menu. A 3-finger tap opens the keyboard" : "Back opens the menu")
-                                : "Escape opens the stream menu";
+                                : root.shortcut-menu + " opens the stream menu";
                             checked <=> root.show-menu-button;
                             want-focus: root.at(11);
                             nav(k) => {
