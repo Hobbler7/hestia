@@ -25,8 +25,8 @@ use ndk::hardware_buffer::HardwareBufferUsage;
 use crate::DirectPacing;
 use crate::color::{Colorimetry, Yuv420, yuv420_to_rgba};
 use crate::decode::{DecodeStats, DecodedFrame, FrameBuffer, FrameDecoder, FrameTiming, LiveOutput};
-use crate::gpu_video::{GpuOutput, GpuPicture, SharedReader};
-use crate::native_picture::NativePicture;
+use crate::gpu_video::{GpuOutput, GpuPicture, PlaneLayout, ReaderPicture, SharedReader};
+use crate::native_picture::{NativePicture, PlanarPicture, PlanePool};
 use crate::pacing::{DisplaySlot, ReleaseSchedule, VsyncClock};
 use crate::{EncodedFrame, VideoFormat};
 
@@ -68,6 +68,37 @@ fn monotonic_ns() -> i64 {
     let mut now: libc::timespec = unsafe { std::mem::zeroed() };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
     now.tv_sec as i64 * 1_000_000_000 + now.tv_nsec as i64
+}
+
+/// What the codec's crop says about the frame it decoded. An encoder can
+/// carry a wider picture than the one it shows, padded to a macroblock or a
+/// level boundary, and the crop names the part that is the image. Saying so
+/// once per stream keeps a host that encodes 4096x2160 and shows 3840x2160
+/// from looking like a client that chopped the picture or letterboxed it.
+/// Empty when the crop is the whole frame, which is the usual case.
+fn crop_note(format: &MediaFormat) -> String {
+    let (Some(left), Some(top), Some(right), Some(bottom)) = (
+        format.i32("crop-left"),
+        format.i32("crop-top"),
+        format.i32("crop-right"),
+        format.i32("crop-bottom"),
+    ) else {
+        return String::new();
+    };
+    let width = format.i32("width").unwrap_or(0);
+    let height = format.i32("height").unwrap_or(0);
+    if left == 0 && top == 0 && right + 1 == width && bottom + 1 == height {
+        return String::new();
+    }
+    format!(
+        " in a {}x{} coded frame, cropped at {},{}-{},{}",
+        right + 1,
+        bottom + 1,
+        left,
+        top,
+        right,
+        bottom
+    )
 }
 
 // MediaCodecInfo.CodecCapabilities colour formats.
@@ -170,6 +201,17 @@ struct Running {
     /// Paced output: how far past the next refresh pictures may queue.
     queue_limit_ns: i64,
     hdr_metadata: Option<HdrStaticMetadata>,
+    /// Image-reader output that can hand its planes to a renderer: that
+    /// renderer, plus the plane storage that circulates with its pictures.
+    /// The renderer is asked again per picture, because it comes and goes with
+    /// the window.
+    planes: Option<(Arc<GpuOutput>, Arc<PlanePool>)>,
+    /// Whether the last picture went out as planes rather than RGBA, which
+    /// changes the name in the stream report.
+    gpu_colour: bool,
+    /// Whether the first picture already said where the colour conversion
+    /// runs; that is worth one line per decoder run, not one per frame.
+    planar_reported: bool,
 }
 
 // SAFETY: see the type's documentation.
@@ -449,6 +491,14 @@ impl MediaCodecDecoder {
             .as_ref()
             .filter(|_| direct.is_some())
             .map(|stats| crate::direct_video::measure(&codec, stats.clone(), fps));
+        // Image-reader output only, and only while the renderer is up: the
+        // planes it hands over are drawn as they are, so nothing converts
+        // them on the CPU.
+        let planes = self
+            .gpu_output
+            .clone()
+            .filter(|_| output == Output::Images)
+            .map(|output| (output, Arc::new(PlanePool::default())));
         codec.start().map_err(|e| format!("start {mime}: {e:?}"))?;
         let paced = direct.is_some() && self.pacing != DirectPacing::Immediate;
         let pacing = paced.then(|| (VsyncClock::start(), ReleaseSchedule::default()));
@@ -478,6 +528,9 @@ impl MediaCodecDecoder {
             pacing,
             queue_limit_ns,
             hdr_metadata: None,
+            planes,
+            gpu_colour: false,
+            planar_reported: false,
         })
     }
 
@@ -486,7 +539,11 @@ impl MediaCodecDecoder {
         media.set_str("mime", mime);
         media.set_i32("width", w);
         media.set_i32("height", h);
-        media.set_i32("max-input-size", (w * h).max(1 << 20));
+        // One access unit must fit whole. A host IDR measured 2.2 MB on a
+        // 4K/60 stream, and the host sizes its rate-limit buffer by bitrate,
+        // not pixels, so a lower-resolution high-bitrate stream needs the same
+        // room a 4K one does. w*h alone starves 720p/1080p.
+        media.set_i32("max-input-size", (w * h).max(4 << 20));
         media.set_i32("frame-rate", fps.max(1) as i32);
         media
     }
@@ -701,9 +758,14 @@ impl Running {
         if data.len() > buffer.len() {
             return Err(format!("frame of {} bytes > input buffer {}", data.len(), buffer.len()));
         }
-        for (dst, &src) in buffer.iter_mut().zip(data) {
-            dst.write(src);
-        }
+        // The codec buffer comes back as MaybeUninit; the whole access unit
+        // goes in with one memcpy rather than a byte at a time.
+        //
+        // SAFETY: MaybeUninit<u8> and u8 have the same size and alignment, the
+        // destination is writable memory owned by the codec input buffer, and
+        // `data.len()` bytes of it are checked to exist just above.
+        unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), data.len()) }
+            .copy_from_slice(data);
         self.pts_us += self.frame_us;
         self.codec
             .queue_input_buffer(input, 0, data.len(), self.pts_us, 0)
@@ -829,10 +891,11 @@ impl Running {
                 Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
                     let format = self.codec.output_format();
                     info!(
-                        "MediaCodec output: {}x{} colour format {:?}",
+                        "MediaCodec output: {}x{} colour format {:?}{}",
                         format.i32("width").unwrap_or(0),
                         format.i32("height").unwrap_or(0),
-                        format.i32("color-format")
+                        format.i32("color-format"),
+                        crop_note(&format),
                     );
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputBuffersChanged) => {}
@@ -915,12 +978,13 @@ impl Running {
                         measurement.report_output_transfer(transfer);
                     }
                     info!(
-                        "MediaCodec output: {}x{} colour format {:?}, standard {:?}, transfer {:?} (direct)",
+                        "MediaCodec output: {}x{} colour format {:?}, standard {:?}, transfer {:?} (direct){}",
                         format.i32("width").unwrap_or(0),
                         format.i32("height").unwrap_or(0),
                         format.i32("color-format"),
                         format.i32("color-standard"),
                         transfer,
+                        crop_note(&format),
                     );
                     if let Some(metadata) = self.hdr_metadata {
                         let info = android_hdr_static_info(metadata);
@@ -1067,10 +1131,71 @@ impl Running {
             out.width = picture.width;
             out.height = picture.height;
             out.buffer = FrameBuffer::Native(NativePicture::Android(picture));
-        } else {
-            convert(&image, colorimetry, (self.width, self.height), out)?;
+            return Ok(Some(timing));
+        }
+        // With a renderer drawing, the picture goes out as planes: the same
+        // pixels as the copy below, but the colour conversion is the
+        // renderer's shader instead of a few tens of megabytes of CPU work.
+        // Best of all, the renderer can upload the reader's own planes where
+        // they lie, which costs no copy at all.
+        let layout = PlaneLayout::read(&image, (self.width, self.height));
+        let renderer = self.planes.as_ref().filter(|(output, _)| output.renderer_up());
+        // Uploading the planes where they lie needs both sides to agree: the
+        // renderer has not refused a borrowed plane, and this picture is a
+        // shape it can sample. Otherwise it is handed a copy, and the shader
+        // still does the colour conversion.
+        let in_place = renderer.is_some_and(|(output, _)| output.uploads_planes_in_place())
+            && layout.as_ref().is_some_and(PlaneLayout::can_borrow);
+        if let (Some(layout), true) = (layout, in_place) {
+            let picture = ReaderPicture::new(image, reader.clone(), colorimetry, layout);
+            out.width = picture.width();
+            out.height = picture.height();
+            out.buffer = FrameBuffer::Native(NativePicture::Reader(picture));
+            self.gpu_colour = true;
+            self.report_planes("where they lie", true);
+            return Ok(Some(timing));
+        }
+        let planes = match (renderer, layout) {
+            (Some((_, pool)), Some(layout)) => read_planes(&image, pool, colorimetry, layout),
+            _ => None,
+        };
+        self.report_planes("through the decoder's own buffers", planes.is_some());
+        match planes {
+            Some(picture) => {
+                out.width = picture.width;
+                out.height = picture.height;
+                out.buffer = FrameBuffer::Native(NativePicture::Planar(picture));
+                self.gpu_colour = true;
+            }
+            // No renderer, or planes the shape didn't promise: convert here.
+            None => {
+                self.gpu_colour = false;
+                convert(&image, colorimetry, (self.width, self.height), out)?;
+            }
         }
         Ok(Some(timing))
+    }
+
+    /// Says once how a read-back picture reaches the screen, so the log
+    /// shows which of the three routes a stream took and why.
+    fn report_planes(&mut self, route: &str, handed_over: bool) {
+        if self.planar_reported {
+            return;
+        }
+        self.planar_reported = true;
+        if handed_over {
+            info!("MediaCodec hands its planes to the renderer {route}");
+            return;
+        }
+        match self.planes.as_ref() {
+            None => info!("MediaCodec converts colour on the CPU: zero-copy video is off for this stream"),
+            Some((output, _)) if !output.renderer_up() => {
+                info!("MediaCodec converts colour on the CPU: the window's renderer is not drawing")
+            }
+            Some(_) => {
+                warn!("MediaCodec converts colour on the CPU: the reader's planes were not the shape they promised")
+            }
+        }
     }
 }
 
@@ -1096,6 +1221,55 @@ fn record_superseded(stats: Option<&DecodeStats>, count: u64) {
         && let Some(stats) = stats
     {
         stats.codec_output_superseded.fetch_add(count, Ordering::Relaxed);
+    }
+}
+
+/// The image reader's picture as I420 planes in pooled storage, or None when
+/// the planes aren't as expected; the caller converts on the CPU instead.
+///
+/// `ImageReader` reports `YUV_420_888` however the codec wrote it: three flat
+/// planes, or chroma interleaved with a pixel stride of 2. Plane 1 is always
+/// the blue-difference one and plane 2 the red-difference one whatever order
+/// they are stored in, so copying by row and pixel stride is correct for both.
+/// Like `convert`, it takes the crop's size and not its offset: a decoder
+/// starts its picture at the top of the buffer, and pads the bottom and the
+/// right instead. [`PlaneLayout::read`] already checked the strides and that
+/// every plane reaches its last row.
+fn read_planes(
+    image: &Image,
+    pool: &Arc<PlanePool>,
+    colorimetry: Colorimetry,
+    layout: PlaneLayout,
+) -> Option<PlanarPicture> {
+    let (width, height) = (layout.width, layout.height);
+    let plane = |i| image.plane_data(i).ok();
+    let (y, u, v) = (plane(0)?, plane(1)?, plane(2)?);
+    let [y_stride, u_stride, v_stride] = layout.row_stride;
+    let [_y_pixel, u_pixel, v_pixel] = layout.pixel_stride;
+    let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+    let mut picture = PlanarPicture::allocate(pool, width as u32, height as u32, colorimetry);
+    let data = picture.bytes_mut();
+    let (dy, rest) = data.split_at_mut(width * height);
+    let (du, dv) = rest.split_at_mut(cw * ch);
+    copy_strided(y, y_stride, 1, width, dy);
+    copy_strided(u, u_stride, u_pixel, cw, du);
+    copy_strided(v, v_stride, v_pixel, cw, dv);
+    Some(picture)
+}
+
+/// One plane into tightly packed storage, stepping by row and by pixel. `dst`
+/// is the whole plane (`width` by as many rows as it holds); `read_planes`
+/// checked that `src` reaches the last byte of every row.
+fn copy_strided(src: &[u8], row: usize, pixel: usize, width: usize, dst: &mut [u8]) {
+    for (y, out) in dst.chunks_exact_mut(width).enumerate() {
+        let from = y * row;
+        if pixel == 1 {
+            out.copy_from_slice(&src[from..from + width]);
+        } else {
+            for (x, byte) in out.iter_mut().enumerate() {
+                *byte = src[from + x * pixel];
+            }
+        }
     }
 }
 
@@ -1160,10 +1334,13 @@ impl FrameDecoder for MediaCodecDecoder {
         if self.fallback.is_some() {
             return "OpenH264 (software; MediaCodec failed)";
         }
-        match self.running.as_ref().map(|r| r.output) {
-            Some(Output::Direct) => "MediaCodec (hardware, direct to the display)",
-            Some(Output::Gpu) => "MediaCodec (hardware, zero-copy to the GPU)",
-            Some(Output::Buffers) => "MediaCodec (hardware, buffer output)",
+        match self.running.as_ref().map(|r| (r.output, r.gpu_colour)) {
+            Some((Output::Direct, _)) => "MediaCodec (hardware, direct to the display)",
+            Some((Output::Gpu, _)) => "MediaCodec (hardware, zero-copy to the GPU)",
+            Some((Output::Buffers, _)) => "MediaCodec (hardware, buffer output)",
+            // Read back from the image reader but handed over as planes, so
+            // the renderer's shader does the colour conversion.
+            Some((Output::Images, true)) => "MediaCodec (hardware, read back, colour on the GPU)",
             _ => "MediaCodec (hardware)",
         }
     }
