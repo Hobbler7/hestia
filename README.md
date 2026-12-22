@@ -235,10 +235,13 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   press on the same controller still works immediately.
 - **Controller shortcuts** are off by default. In **Settings → Controller
   shortcuts**, select Disconnect, Toggle statistics, Toggle controller
-  mouse or (on desktop) Toggle mouse capture. Hold two or more buttons
-  on one controller, then release to save. Press B alone to cancel. Choose
-  Edit to change or disable a combination. Keyboard shortcuts keep working
-  alongside them.
+  mouse, Open the stream menu or (on desktop) Toggle mouse capture. Hold two
+  or more buttons on one controller, then release to save. Press B alone to
+  cancel. Choose Edit to change or disable a combination. Keyboard shortcuts
+  keep working alongside them.
+- **The stream menu works with a controller.** The D-pad or left stick moves,
+  A selects, and B or the combination that opened it closes it. The host sees
+  every controller at rest until then.
 - To use a controller as a **mouse during a stream**, assign a combination
   such as Back + R3 to **Toggle controller mouse**. Press it to switch that
   pad between gameplay and mouse control. The left stick moves the cursor,
@@ -253,7 +256,7 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 - Picture scale (fit, fill or stretch), pinch zoom up to 4× with two-finger
   pan, full screen, orientation (Android: landscape, portrait or the
   device's), an optional menu button (without it, Back opens the menu on
-  Android and `Ctrl+Alt+Shift+M` on Linux).
+  Android and `Ctrl+Alt+Shift+M` on Linux, or a controller shortcut on both).
 - On supported Android phones and tablets, going Home while streaming opens
   a picture-in-picture window with video and audio. Expanding it returns to
   the same stream. Closing it disconnects and leaves the game running on the host.

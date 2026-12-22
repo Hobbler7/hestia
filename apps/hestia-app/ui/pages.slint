@@ -1589,8 +1589,8 @@ export component SettingsPage inherits Page {
     in property <bool> mouse-capture-available;
     callback clear-gamepad(int);
     private property <[string]> gamepad-actions: root.mouse-capture-available
-        ? ["Disconnect", "Toggle statistics", "Toggle controller mouse", "Toggle mouse capture"]
-        : ["Disconnect", "Toggle statistics", "Toggle controller mouse"];
+        ? ["Disconnect", "Toggle statistics", "Toggle controller mouse", "Open the stream menu", "Toggle mouse capture"]
+        : ["Disconnect", "Toggle statistics", "Toggle controller mouse", "Open the stream menu"];
     private property <int> gamepad-row: 50;
     in property <bool> touch-controls;
     // The PyroWave decoder renders planar frames, including on Android.

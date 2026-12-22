@@ -138,10 +138,11 @@ pub enum GamepadAction {
 }
 
 impl GamepadAction {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Shortcut(ShortcutAction::Disconnect),
         Self::Shortcut(ShortcutAction::Stats),
         Self::ControllerMouse,
+        Self::Shortcut(ShortcutAction::Menu),
         Self::Shortcut(ShortcutAction::MouseCapture),
     ];
 
@@ -159,6 +160,7 @@ pub struct GamepadShortcuts {
     stats: u32,
     mouse_capture: u32,
     controller_mouse: u32,
+    menu: u32,
 }
 
 impl GamepadShortcuts {
@@ -170,8 +172,7 @@ impl GamepadShortcuts {
             GamepadAction::Shortcut(ShortcutAction::Disconnect) => self.disconnect,
             GamepadAction::Shortcut(ShortcutAction::Stats) => self.stats,
             GamepadAction::Shortcut(ShortcutAction::MouseCapture) => self.mouse_capture,
-            // Not in `GamepadAction::ALL`: keyboard only.
-            GamepadAction::Shortcut(ShortcutAction::Menu) => 0,
+            GamepadAction::Shortcut(ShortcutAction::Menu) => self.menu,
             GamepadAction::ControllerMouse => self.controller_mouse,
         }
     }
@@ -228,7 +229,7 @@ impl GamepadShortcuts {
             GamepadAction::Shortcut(ShortcutAction::Disconnect) => self.disconnect = mask,
             GamepadAction::Shortcut(ShortcutAction::Stats) => self.stats = mask,
             GamepadAction::Shortcut(ShortcutAction::MouseCapture) => self.mouse_capture = mask,
-            GamepadAction::Shortcut(ShortcutAction::Menu) => return Err("the menu has no controller shortcut"),
+            GamepadAction::Shortcut(ShortcutAction::Menu) => self.menu = mask,
             GamepadAction::ControllerMouse => self.controller_mouse = mask,
         }
         Ok(())
@@ -330,6 +331,10 @@ mod tests {
             .assign(ControllerMouse, buttons::BACK | buttons::RS_CLICK)
             .unwrap();
         assert_eq!(keys.gamepad.label(ControllerMouse), "Back+R3");
+        keys.gamepad
+            .assign(Shortcut(Menu), buttons::BACK | buttons::PLAY)
+            .unwrap();
+        assert_eq!(keys.gamepad.action(buttons::BACK | buttons::PLAY), Some(Shortcut(Menu)));
         assert_eq!(keys.stats.label(), "F9");
         assert_eq!(
             serde_json::from_str::<Shortcuts>(&serde_json::to_string(&keys).unwrap()).unwrap(),

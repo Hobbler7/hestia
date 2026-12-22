@@ -105,6 +105,11 @@ impl Held {
         }
     }
 
+    /// Whether the host has `key` down.
+    pub(crate) fn holds(&self, key: u16) -> bool {
+        self.keys.contains(&key)
+    }
+
     /// The modifiers held right now.
     pub(crate) fn modifiers(&self) -> Modifiers {
         let held = |keys: &[u16]| self.keys.iter().any(|k| keys.contains(k));

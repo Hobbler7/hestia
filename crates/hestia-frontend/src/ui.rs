@@ -327,6 +327,9 @@ pub trait View {
     /// `TouchMode` index.
     fn set_stream_touch_mode(&self, mode: i32);
     fn set_stream_menu_open(&self, on: bool);
+    /// A controller's button in the stream's menu: a direction, A or B
+    /// (`buttons::*`). `repeat` while a direction stays held.
+    fn press_stream_menu(&self, button: u32, repeat: bool);
     fn set_has_touch_input(&self, on: bool);
     fn set_stream_pad_visible(&self, on: bool);
     fn set_stream_pad_controls(&self, controls: Vec<PadControl>);
@@ -367,7 +370,7 @@ pub trait View {
     fn set_settings_host_name(&self, name: String);
     fn set_physical_keyboard(&self, on: bool);
     fn set_shortcut_labels(&self, labels: [String; 4]);
-    fn set_gamepad_shortcut_labels(&self, labels: [String; 4]);
+    fn set_gamepad_shortcut_labels(&self, labels: [String; 5]);
     /// Close the matching recorder. False if the user already cancelled.
     fn finish_gamepad_recording(&self, which: i32) -> bool;
     fn show_settings(&self, form: SettingsForm);
