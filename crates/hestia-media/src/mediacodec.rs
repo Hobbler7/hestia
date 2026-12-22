@@ -41,9 +41,7 @@ use crate::{EncodedFrame, VideoFormat};
 const INPUT_WAIT: Duration = Duration::from_millis(500);
 const INPUT_RETRY: Duration = Duration::from_millis(4);
 const OUTPUT_POLL: Duration = Duration::from_millis(2);
-/// How far past the next refresh paced pictures may queue: one refresh at
-/// 60 Hz for Balanced, three for Smoothest.
-const BALANCED_QUEUE_NS: i64 = 17_000_000;
+/// How far past the next refresh Smoothest pacing may queue pictures.
 const SMOOTHEST_QUEUE_NS: i64 = 50_000_000;
 const SLOW_OUTPUT_POLL: Duration = Duration::from_millis(8);
 const FAST_POLL_WINDOW: Duration = Duration::from_millis(50);
@@ -198,6 +196,9 @@ struct Running {
     direct: Option<(u64, Option<NativeWindow>)>,
     direct_measurement: Option<crate::direct_video::Measurement>,
     pacing: Option<(VsyncClock, ReleaseSchedule)>,
+    /// Which pacing design this run uses: Balanced drains with the
+    /// advancing schedule, Smoothest keeps the bounded queue.
+    pacing_mode: DirectPacing,
     /// Paced output: how far past the next refresh pictures may queue.
     queue_limit_ns: i64,
     hdr_metadata: Option<HdrStaticMetadata>,
@@ -505,7 +506,11 @@ impl MediaCodecDecoder {
         let (queue_limit_ns, pacing_label) = match self.pacing {
             _ if !paced => (0, ""),
             DirectPacing::Smoothest => (SMOOTHEST_QUEUE_NS, ", Smoothest pacing"),
-            _ => (BALANCED_QUEUE_NS, ", Balanced pacing"),
+            // Balanced always drains; it has no queue to limit.
+            DirectPacing::Balanced => (0, ", Balanced pacing"),
+            // Immediate never reaches here (paced is false for it); the arm
+            // keeps the match total.
+            DirectPacing::Immediate => (0, ""),
         };
         info!(
             "MediaCodec {} {w}x{h}@{fps} started ({output:?} output{pacing_label})",
@@ -526,6 +531,7 @@ impl MediaCodecDecoder {
             direct: direct.map(|(generation, window)| (generation, Some(window))),
             direct_measurement,
             pacing,
+            pacing_mode: self.pacing,
             queue_limit_ns,
             hdr_metadata: None,
             planes,
@@ -920,10 +926,12 @@ impl Running {
         Ok(())
     }
 
-    /// Direct output. Unpaced, release the newest decoded picture now.
-    /// Paced, give each ready picture its own refresh, oldest first, up to
-    /// the mode's queue limit; older pictures beyond it are dropped. When
-    /// the queue is full, output stays in the codec until a refresh passes.
+    /// Direct output. Balanced pacing always drains: the newest decoded
+    /// picture is released at the next free refresh, and a taken slot
+    /// advances instead of holding codec buffers back. Smoothest keeps the
+    /// queued design — each ready picture its own refresh, oldest first,
+    /// within the mode's queue limit. Unpaced releases the newest picture
+    /// now.
     fn drain_direct(
         &mut self,
         out: &mut DecodedFrame,
@@ -933,6 +941,9 @@ impl Running {
             .direct
             .as_ref()
             .is_some_and(|(generation, window)| window.is_some() && crate::direct_video::is_current(*generation));
+        if self.pacing_mode == DirectPacing::Balanced && self.pacing.is_some() {
+            return self.drain_direct_balanced(out, stats, visible);
+        }
         let mut paced = None;
         if visible
             && let Some((clock, schedule)) = &self.pacing
@@ -1040,6 +1051,120 @@ impl Running {
         // Later output waits for the refresh after the last one taken.
         if let (Some(taken), Some((_, schedule))) = (last, &mut self.pacing) {
             schedule.released(taken);
+        }
+        out.width = self.width as u32;
+        out.height = self.height as u32;
+        out.buffer = FrameBuffer::Direct;
+        Ok(Some(timing))
+    }
+
+    /// Balanced pacing: always drain the codec, releasing the newest
+    /// decoded picture at the next free refresh. A taken slot advances to
+    /// the next free one instead of holding output in the codec, and a
+    /// timeline that drifted a whole burst into the future re-anchors from
+    /// now instead of being chased, so pictures are never presented a
+    /// burst late.
+    fn drain_direct_balanced(
+        &mut self,
+        out: &mut DecodedFrame,
+        stats: Option<&DecodeStats>,
+        visible: bool,
+    ) -> Result<Option<FrameTiming>, String> {
+        let mut slot = None;
+        if visible
+            && let Some((clock, schedule)) = &mut self.pacing
+            && let Some((now, vsync, period)) = clock.latest()
+        {
+            if let Some(stats) = stats {
+                stats.display_refresh_ns.store(period as u64, Ordering::Relaxed);
+            }
+            slot = schedule.next(now, vsync, period);
+        }
+        let mut newest = None;
+        loop {
+            match self.codec.dequeue_output_buffer(Duration::ZERO) {
+                Ok(DequeuedOutputBufferInfoResult::Buffer(buffer)) => {
+                    let pts = buffer.info().presentation_time_us() as u64;
+                    let timing = (buffer.info().flags() & BUFFER_FLAG_CODEC_CONFIG == 0)
+                        .then(|| Self::take_timing(&mut self.pending, pts))
+                        .flatten();
+                    let Some(mut timing) = timing else {
+                        self.codec
+                            .release_output_buffer(buffer, false)
+                            .map_err(|e| format!("release output: {e:?}"))?;
+                        continue;
+                    };
+                    timing.codec_output_at = Instant::now();
+                    if visible && let Some(measurement) = &self.direct_measurement {
+                        measurement.output(timing.codec_output_at);
+                    }
+                    if let Some((older, _)) = newest.replace((buffer, timing)) {
+                        record_superseded(stats, 1);
+                        let release = self.codec.release_output_buffer(older, false);
+                        if let Some(measurement) = &self.direct_measurement {
+                            if release.is_ok() {
+                                measurement.discard_older(visible);
+                            } else {
+                                measurement.release_result(0, false, false);
+                            }
+                        }
+                        release.map_err(|e| format!("release output: {e:?}"))?;
+                    }
+                }
+                Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
+                    let format = self.codec.output_format();
+                    let transfer = format.i32("color-transfer");
+                    if let Some(measurement) = &self.direct_measurement {
+                        measurement.report_output_transfer(transfer);
+                    }
+                    info!(
+                        "MediaCodec output: {}x{} colour format {:?}, standard {:?}, transfer {:?} (direct){}",
+                        format.i32("width").unwrap_or(0),
+                        format.i32("height").unwrap_or(0),
+                        format.i32("color-format"),
+                        format.i32("color-standard"),
+                        transfer,
+                        crop_note(&format),
+                    );
+                    if let Some(metadata) = self.hdr_metadata {
+                        let info = android_hdr_static_info(metadata);
+                        if format.buffer(HDR_STATIC_INFO_KEY) == Some(info.as_slice()) {
+                            info!("MediaCodec output carries the host HDR static metadata");
+                        }
+                    }
+                }
+                Ok(DequeuedOutputBufferInfoResult::OutputBuffersChanged) => {}
+                Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => break,
+                Err(e) => {
+                    if let Some((buffer, _)) = newest {
+                        let _ = self.codec.release_output_buffer(buffer, false);
+                    }
+                    return Err(format!("output buffer: {e:?}"));
+                }
+            }
+        }
+        let Some((buffer, timing)) = newest else {
+            return Ok(None);
+        };
+        let pts = buffer.info().presentation_time_us();
+        // Visible buffers need a timestamp on the display clock. Use the
+        // scheduled slot for Balanced, or the current time for immediate
+        // presentation so that a burst does not queue stale pictures.
+        let release = if visible {
+            let target_ns = slot.map_or_else(monotonic_ns, |slot| slot.timestamp_ns);
+            if let Some(measurement) = &self.direct_measurement {
+                measurement.expect_callback(pts, target_ns);
+            }
+            self.codec.release_output_buffer_at_time(buffer, target_ns)
+        } else {
+            self.codec.release_output_buffer(buffer, false)
+        };
+        if let Some(measurement) = &self.direct_measurement {
+            measurement.release_result(pts, visible, release.is_ok());
+        }
+        release.map_err(|e| format!("release output: {e:?}"))?;
+        if let (Some(slot), Some((_, schedule))) = (slot, &mut self.pacing) {
+            schedule.released(slot);
         }
         out.width = self.width as u32;
         out.height = self.height as u32;
