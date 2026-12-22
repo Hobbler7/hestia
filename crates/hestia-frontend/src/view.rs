@@ -349,11 +349,10 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
     }
 }
 
-/// Shows `s` in the settings form, and the stream options that follow it.
+/// Shows `s` in the settings form and updates the picture scale.
 pub fn load_settings_into(ui: &dyn View, s: &StreamSettings, native: Option<(u32, u32, u32)>) {
     ui.show_settings(settings_form(s, native));
     ui.set_stream_video_scale(s.video_scale.index());
-    ui.set_stream_show_menu_button(s.show_menu_button);
 }
 
 /// The settings as the form shows them now, over `base`.

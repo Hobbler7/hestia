@@ -824,6 +824,7 @@ impl Controller {
         }
         let (width, height) = (config.width, config.height);
         let scale = launched.settings.video_scale;
+        let show_menu_button = launched.settings.show_menu_button;
         let show_stats_overlay = launched.settings.show_stats_overlay;
         let stats_position = launched.settings.stats_position;
         if direct {
@@ -834,6 +835,7 @@ impl Controller {
             ui.set_stream_direct_video(direct);
             ui.set_stream_source_size(width, height);
             ui.set_stream_video_scale(scale.index());
+            ui.set_stream_show_menu_button(show_menu_button);
             ui.set_stream_show_stats(show_stats_overlay);
             ui.set_stream_stats_position(stats_position as i32);
             ui.set_stream_status("Waiting for video…".into());
