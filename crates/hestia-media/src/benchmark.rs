@@ -460,7 +460,7 @@ fn measure(
             let frame = EncodedFrame {
                 frame_number: input + 1,
                 keyframe: index == 0,
-                data: packets[index].to_vec(),
+                data: packets[index].to_vec().into(),
                 received_at: due,
                 idr_requested_at: None,
                 loss_detected_at: None,

@@ -28,6 +28,7 @@ pub mod input;
 pub mod media_probe;
 pub mod media_route;
 pub mod microphone;
+pub mod pool;
 #[cfg(test)]
 mod mock_host;
 pub mod qos;

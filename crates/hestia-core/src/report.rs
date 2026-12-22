@@ -35,6 +35,7 @@ pub struct VideoTransportStats {
     late_max_us: u64,
     recovered: u64,
     fec_reports_sent: u64,
+    loss_stats_sent: u64,
     loss_sends: u64,
     loss_to_send_us: u64,
     max_loss_to_send_us: u64,
@@ -52,6 +53,7 @@ pub struct VideoTransportStats {
     keyframe_packet_to_assembly_us: u64,
     max_keyframe_packet_to_assembly_us: u64,
     shown_through_loss: u64,
+    mismatched_last_block: u64,
     reorder_window_us: u64,
     max_reorder_window_us: u64,
     retry_after_us: u64,
@@ -72,6 +74,7 @@ impl From<&VideoCounters> for VideoTransportStats {
             late_max_us: video.late_max_us.load(Ordering::Relaxed),
             recovered: video.recovered.load(Ordering::Relaxed),
             fec_reports_sent: video.fec_reports_sent.load(Ordering::Relaxed),
+            loss_stats_sent: video.loss_stats_sent.load(Ordering::Relaxed),
             loss_sends: recovery.loss_sends.load(Ordering::Relaxed),
             loss_to_send_us: recovery.loss_to_send_us.load(Ordering::Relaxed),
             max_loss_to_send_us: recovery.max_loss_to_send_us.load(Ordering::Relaxed),
@@ -89,6 +92,7 @@ impl From<&VideoCounters> for VideoTransportStats {
             keyframe_packet_to_assembly_us: recovery.keyframe_packet_to_assembly_us.load(Ordering::Relaxed),
             max_keyframe_packet_to_assembly_us: recovery.max_keyframe_packet_to_assembly_us.load(Ordering::Relaxed),
             shown_through_loss: video.shown_through_loss.load(Ordering::Relaxed),
+            mismatched_last_block: video.mismatched_last_block.load(Ordering::Relaxed),
             reorder_window_us: video.reorder_window_us.load(Ordering::Relaxed),
             max_reorder_window_us: video.max_reorder_window_us.load(Ordering::Relaxed),
             retry_after_us: recovery.retry_after_us.load(Ordering::Relaxed),
@@ -146,6 +150,9 @@ pub struct StatsSample {
     pub dropped: Option<u64>,
     /// Host-reported processing latency for this second.
     pub host_ms: Option<f64>,
+    /// Client-measured input-direction round trip for this second, in ms, from
+    /// the input-echo packet (chain-audit P8). None before the first reply.
+    pub input_rtt_ms: Option<f64>,
     /// Bottleneck verdict for this second ("network", "decode"…), None
     /// when healthy or not judged.
     pub verdict: Option<&'static str>,
@@ -232,6 +239,10 @@ fn stats_row(at: Duration, s: &StatsSample) -> String {
         _ => String::new(),
     };
     let host = s.host_ms.map(|h| format!(" | host {h:4.1} ms")).unwrap_or_default();
+    let input_rtt = s
+        .input_rtt_ms
+        .map(|ms| format!(" | input rtt {ms:4.1} ms"))
+        .unwrap_or_default();
     let direct = s
         .direct_release_fps
         .map(|fps| format!(" | Direct release {fps:5.1} fps"))
@@ -241,7 +252,7 @@ fn stats_row(at: Duration, s: &StatsSample) -> String {
         .map(|v| format!(" | <- {}", v.to_uppercase()))
         .unwrap_or_default();
     format!(
-        "{} | {:5.1} fps forwarded / {:.1} assembled | {:6.2} Mbps | rtt {:3}±{:<3} | fec {:5} | lost {:4} | waiting IDR {:4} | IDR requests {:3}{decode}{direct}{host}{verdict}",
+        "{} | {:5.1} fps forwarded / {:.1} assembled | {:6.2} Mbps | rtt {:3}±{:<3} | fec {:5} | lost {:4} | waiting IDR {:4} | IDR requests {:3}{decode}{direct}{host}{input_rtt}{verdict}",
         elapsed(at),
         s.fps,
         s.assembled_fps,
@@ -293,8 +304,10 @@ impl StreamReport {
             ("packets arriving after their frame was lost", video.late_packets),
             ("complete frames skipped waiting for IDR", video.dropped_waiting_idr),
             ("frames shown through a loss (experimental)", video.shown_through_loss),
+            ("packets dropped on a last-block mismatch", video.mismatched_last_block),
             ("packets recovered by FEC", video.recovered),
             ("FEC block reports sent to host", video.fec_reports_sent),
+            ("loss reports sent to host", video.loss_stats_sent),
             ("IDR requests from assembly loss", video.loss_requests),
             ("IDR requests from decoder", video.decoder_requests),
             ("IDR probes after video silence", video.silence_requests),
@@ -781,6 +794,7 @@ mod tests {
             decode_ms: Some(4.0),
             dropped: Some(0),
             host_ms: Some(3.0),
+            input_rtt_ms: None,
             verdict: if lost > 1 { Some("network") } else { None },
         }
     }
