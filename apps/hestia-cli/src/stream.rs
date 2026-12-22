@@ -372,6 +372,7 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
                         decode_ms: decode_stats.as_ref().map(|d| d.mean_decode_ms()),
                         dropped: decode_stats.as_ref().map(|d| d.dropped.load(Ordering::Relaxed)),
                         host_ms,
+                        input_rtt_ms: (stats.input_rtt_us > 0).then(|| stats.input_rtt_us as f64 / 1000.0),
                         verdict: verdict.as_ref().map(|verdict| verdict.bottleneck.label()),
                     });
                     let source = if has_mirror { "GameStream " } else { "" };
