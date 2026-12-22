@@ -43,7 +43,7 @@ struct RoutedVideo {
     game_frames: u32,
     first_submit: Option<Instant>,
     game_handoff: Option<Instant>,
-    on_first_submit: Option<Box<dyn FnOnce(Instant) + Send>>,
+    on_first_submit: Option<Box<dyn FnOnce() + Send>>,
     closed: bool,
 }
 
@@ -70,7 +70,7 @@ impl RoutedVideo {
         *count = count.wrapping_add(1);
         if let Some(on_first_submit) = self.on_first_submit.take() {
             self.first_submit = Some(now);
-            on_first_submit(now);
+            on_first_submit();
         }
         self.sink.submit(frame)
     }
@@ -135,11 +135,12 @@ struct RoutedAudio {
     game_packets: u64,
     ready: bool,
     mirror_compatible: bool,
+    closed: bool,
 }
 
 impl RoutedAudio {
     fn submit(&mut self, route: Route, packet: &[u8], video_route: VideoRoute, had_mirror_video: bool) {
-        if !self.ready {
+        if self.closed || !self.ready {
             return;
         }
         let now = Instant::now();
@@ -229,7 +230,7 @@ impl MirrorPlayback {
         sink: Box<dyn VideoSink>,
         audio_sink: Box<dyn AudioSink>,
         mirror_audio: bool,
-        on_first_submit: impl FnOnce(Instant) + Send + 'static,
+        on_first_submit: impl FnOnce() + Send + 'static,
     ) -> (Box<dyn VideoSink>, Box<dyn AudioSink>, Self) {
         let video = Arc::new(Mutex::new(RoutedVideo {
             sink,
@@ -249,6 +250,7 @@ impl MirrorPlayback {
                 game_packets: 0,
                 ready: false,
                 mirror_compatible: false,
+                closed: false,
             }));
             let game_audio = GameAudio {
                 audio: audio.clone(),
@@ -330,6 +332,13 @@ impl MirrorPlayback {
                 audio.mirror_packets,
             );
             report.field("Media route", "GameStream Opus packets submitted", audio.game_packets);
+            if let Some(first) = audio.handoff.first_game_packet() {
+                report.field(
+                    "Media route",
+                    "first GameStream Opus submitted",
+                    format!("{:.2} ms", first.duration_since(startup).as_secs_f64() * 1000.0),
+                );
+            }
             if let Some(gap) = audio.handoff.gap() {
                 report.field(
                     "Media route",
@@ -357,7 +366,13 @@ impl MirrorPlayback {
         }
     }
 
+    /// Ends playback. GameStream keeps sending until its own session stops, so
+    /// both tracks close first: packets from the teardown aren't a fallback.
     pub(super) fn stop(&mut self) {
+        lock(&self.video).closed = true;
+        if let Some(audio) = &self.audio {
+            lock(audio).closed = true;
+        }
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -459,4 +474,99 @@ async fn receive(
     }
     session.close(0, "GameStream media selected");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NullVideo;
+    impl VideoSink for NullVideo {
+        fn setup(&mut self, _: VideoFormat, _: u32, _: u32, _: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn submit(&mut self, _: EncodedFrame) -> SubmitResult {
+            SubmitResult::Ok
+        }
+    }
+
+    struct NullAudio;
+    impl AudioSink for NullAudio {
+        fn setup(&mut self, _: &AudioFormat) -> Result<(), String> {
+            Ok(())
+        }
+        fn submit(&mut self, _: &[u8]) {}
+    }
+
+    /// Playback whose picture and Opus packet last arrived over WebTransport,
+    /// long enough ago for either track to fall back.
+    fn playback_on_webtransport() -> MirrorPlayback {
+        let mut handoff = AudioHandoff::default();
+        let last = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        handoff.note_mirror_packet(last);
+        MirrorPlayback {
+            audio: Some(Arc::new(Mutex::new(RoutedAudio {
+                sink: Box::new(NullAudio),
+                handoff,
+                mirror_packets: 1,
+                game_packets: 0,
+                ready: true,
+                mirror_compatible: true,
+                closed: false,
+            }))),
+            video: Arc::new(Mutex::new(RoutedVideo {
+                sink: Box::new(NullVideo),
+                route: VideoRoute::WebTransport(last),
+                mirror_frames: 1,
+                game_frames: 0,
+                first_submit: None,
+                game_handoff: None,
+                on_first_submit: None,
+                closed: false,
+            })),
+            stop: None,
+            thread: None,
+        }
+    }
+
+    /// Ends the mirror as its worker does, then delivers one GameStream
+    /// picture and packet. Returns the GameStream counts and the switch gap.
+    fn gamestream_after_the_mirror_ends(playback: &MirrorPlayback) -> (u32, u64, Option<Duration>) {
+        let audio = playback.audio.as_ref().unwrap();
+        lock(&playback.video).route.mirror_ended();
+        lock(&playback.video).submit(
+            Route::GameStream,
+            EncodedFrame {
+                frame_number: 1,
+                keyframe: true,
+                data: Vec::new(),
+                received_at: Instant::now(),
+                idr_requested_at: None,
+                loss_detected_at: None,
+                host_latency: None,
+            },
+        );
+        submit_audio(audio, &playback.video, Route::GameStream, &[1]);
+        let audio = lock(audio);
+        (
+            lock(&playback.video).game_frames,
+            audio.game_packets,
+            audio.handoff.gap(),
+        )
+    }
+
+    #[test]
+    fn stopping_does_not_count_the_teardown_as_a_fallback() {
+        let mut playback = playback_on_webtransport();
+        playback.stop();
+        assert_eq!(gamestream_after_the_mirror_ends(&playback), (0, 0, None));
+    }
+
+    #[test]
+    fn a_mirror_lost_during_playback_still_falls_back() {
+        let playback = playback_on_webtransport();
+        let (pictures, packets, gap) = gamestream_after_the_mirror_ends(&playback);
+        assert_eq!((pictures, packets), (1, 1));
+        assert!(gap.is_some_and(|gap| gap >= Duration::from_secs(1)));
+    }
 }

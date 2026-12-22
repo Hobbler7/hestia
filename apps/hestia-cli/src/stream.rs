@@ -49,7 +49,7 @@ pub struct Options {
 enum Msg {
     Event(StreamEvent),
     #[cfg(feature = "webtransport-video")]
-    RoutedFirstFrame(Instant),
+    RoutedFirstFrame,
     Stop,
 }
 
@@ -252,8 +252,8 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
                 video_sink,
                 audio_sink,
                 opts.webtransport_media,
-                move |at| {
-                    let _ = first.send(Msg::RoutedFirstFrame(at));
+                move || {
+                    let _ = first.send(Msg::RoutedFirstFrame);
                 },
             );
             let offer = if opts.webtransport_media {
@@ -409,9 +409,11 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
                 report.event(format!("{stage:?} failed: {e}"));
             }
             #[cfg(feature = "webtransport-video")]
-            Ok(Msg::RoutedFirstFrame(at)) => {
+            Ok(Msg::RoutedFirstFrame) => {
                 eprintln!("first routed video frame ready");
-                super::log_timing("first_frame_ready", at.duration_since(startup), true);
+                // Timed here like the GameStream frame below, so the two compare.
+                // The report keeps the time the picture reached the sink.
+                super::log_timing("first_frame_ready", startup.elapsed(), true);
                 report.first_frame();
             }
             Ok(Msg::Event(StreamEvent::FirstFrame)) => {
@@ -436,6 +438,8 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
             Err(RecvTimeoutError::Disconnected) => break None,
         }
     };
+    // Before anything stops: the silence while the session ends isn't an underrun.
+    let audio_playback = audio_stats.map(|stats| stats.report()).unwrap_or_default();
     #[cfg(feature = "webtransport-video")]
     if let Some(mirror) = &mut mirror {
         mirror.stop();
@@ -451,7 +455,7 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
     if let Some(audio) = totals.audio {
         report.audio_transport(&audio);
     }
-    for (label, value) in audio_stats.iter().flat_map(|stats| stats.report()) {
+    for (label, value) in audio_playback {
         report.field("Audio playback", label, value);
     }
     if let Some(d) = &decode_stats {
