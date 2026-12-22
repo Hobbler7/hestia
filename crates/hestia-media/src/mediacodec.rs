@@ -24,7 +24,7 @@ use ndk::hardware_buffer::HardwareBufferUsage;
 
 use crate::DirectPacing;
 use crate::color::{Colorimetry, Yuv420, yuv420_to_rgba};
-use crate::decode::{DecodeStats, DecodedFrame, FrameBuffer, FrameDecoder, FrameTiming};
+use crate::decode::{DecodeStats, DecodedFrame, FrameBuffer, FrameDecoder, FrameTiming, LiveOutput};
 use crate::gpu_video::{GpuOutput, GpuPicture, SharedReader};
 use crate::native_picture::NativePicture;
 use crate::pacing::{DisplaySlot, ReleaseSchedule, VsyncClock};
@@ -1196,7 +1196,7 @@ impl FrameDecoder for MediaCodecDecoder {
         width: u32,
         height: u32,
         fps: u32,
-        surface_output: bool,
+        live: LiveOutput,
     ) -> Result<(), String> {
         self.config = Some((format, width, height, fps));
         // A private ImageReader exercises surface output without binding the
@@ -1208,7 +1208,18 @@ impl FrameDecoder for MediaCodecDecoder {
             .ok_or("no hardware decoder for the sample")?
             .1
             .as_deref();
-        let output = if surface_output { Output::Gpu } else { Output::Images };
+        // Benchmark the route this stream would actually take: a renderer
+        // that cannot import the decoder's buffer gets the image reader
+        // instead. Direct video feeds a surface the system composes, and
+        // there is no such surface before the app's window exists; an image
+        // reader costs several times what the decoder does at 4K, so scoring
+        // one would rank codecs by plumbing the stream never uses.
+        let gpu = self.gpu_output.as_ref().is_some_and(|output| output.available());
+        let output = match (live, gpu) {
+            (LiveOutput::Surface, false) => return Err("direct video has no surface to decode into yet".into()),
+            (LiveOutput::Surface, true) | (LiveOutput::Texture, true) => Output::Gpu,
+            (LiveOutput::Texture, false) | (LiveOutput::Cpu, _) => Output::Images,
+        };
         self.running = Some(self.start(format, width, height, fps, output, component)?);
         Ok(())
     }
