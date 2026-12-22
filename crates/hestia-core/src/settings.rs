@@ -342,6 +342,13 @@ pub struct StreamSettings {
     pub bitrate_kbps: u32,
     /// Android's request ceiling on metered connections. Zero uses the normal bitrate.
     pub metered_bitrate_kbps: u32,
+    /// The cap the metered decision resolves to for THIS launch: the metered
+    /// ceiling when the runtime says the network is metered, zero otherwise.
+    /// Runtime state, not a setting — never persisted. The adaptive controller
+    /// clamps its start and ceiling to it (fixed mode bakes the cap into
+    /// `bitrate_kbps` instead).
+    #[serde(skip)]
+    pub metered_cap_kbps: u32,
     pub codec: CodecPreference,
     #[serde(alias = "hdr", deserialize_with = "deserialize_video_range")]
     pub video_range: VideoRange,
@@ -448,6 +455,7 @@ impl Default for StreamSettings {
             fps: 60,
             bitrate_kbps: 20_000,
             metered_bitrate_kbps: 0,
+            metered_cap_kbps: 0,
             codec: CodecPreference::Auto,
             video_range: VideoRange::Sdr,
             hdr_game_mapping: true,

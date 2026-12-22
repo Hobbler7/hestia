@@ -62,6 +62,7 @@ impl StreamSession {
             height: config.height,
             fps: config.fps,
             bitrate_kbps: config.bitrate_kbps,
+            metered_cap_kbps: config.metered_cap_kbps,
             packet_size: config.packet_size,
             formats: config.video_formats.clone(),
             hdr10plus_codecs: config.hdr10plus_codecs.clone(),
@@ -205,13 +206,25 @@ impl StreamSession {
         // Adaptive bitrate: the settings' zero means adaptive. The controller
         // starts at the same band value the announce asked the host for, so
         // the first recommendation continues from there instead of restarting.
+        // A metered cap pulls that start and the ceiling down together.
         // A codec without a band (PyroWave) gets no controller: its session
         // stays on the host's own default rate.
         let adaptive_bitrate = if config.bitrate_kbps == 0 {
-            bitrate::BitrateController::new(&negotiated.video_format, config.width, config.height, config.fps)
+            bitrate::BitrateController::new(
+                &negotiated.video_format,
+                config.width,
+                config.height,
+                config.fps,
+                config.metered_cap_kbps,
+            )
         } else {
             None
         };
+        // The stats target in fixed mode: the configured rate. Adaptive
+        // sessions report the controller's current value instead; a band-less
+        // codec in adaptive mode reports nothing (the host's default, which
+        // the client never learns).
+        let launch_target_kbps = if config.bitrate_kbps > 0 { Some(config.bitrate_kbps) } else { None };
         let supervisor = {
             let control = control.clone();
             let stop = stop.clone();
@@ -223,6 +236,9 @@ impl StreamSession {
                     let mut last_loss_sent = None;
                     let mut last_lost_reported = 0u64;
                     let mut last_recovered_reported = 0u64;
+                    // Frames seen at the last stats tick — the stall gate's
+                    // comparison point (see the adaptive-bitrate block).
+                    let mut last_frames_seen = counters.frames.load(Ordering::Relaxed);
                     let mut bitrate_controller = adaptive_bitrate;
                     let mut last_stats = Instant::now();
                     // Latest input-echo round trip (chain-audit P8), microseconds.
@@ -377,30 +393,44 @@ impl StreamSession {
                             // a change goes to the host (which rebuilds the
                             // encoder and resyncs with a keyframe) and into the
                             // report as a flight-recorder entry.
-                            if let Some(controller) = bitrate_controller.as_mut() {
-                                let recovered = counters.recovered.load(Ordering::Relaxed);
-                                let recovered_delta = recovered.wrapping_sub(last_recovered_reported);
-                                last_recovered_reported = recovered;
-                                let sample = bitrate::BitrateSample {
-                                    rtt_ms: rtt,
-                                    rtt_variance_ms: rtt_var,
-                                    lost_frames_delta: lost_delta,
-                                    recovered_packets_delta: recovered_delta,
-                                };
-                                if let Some(change) = controller.tick(&sample) {
-                                    info!(
-                                        "adaptive bitrate: {} -> {} kbps ({}, rtt {} ms)",
-                                        change.from_kbps, change.to_kbps, change.trigger.as_str(), change.rtt_ms
-                                    );
-                                    if let Err(e) = control.report_bitrate(change.to_kbps) {
-                                        warn!("could not send the recommended bitrate: {e}");
+                            //
+                            // Stream-stall gate: a second in which no frames
+                            // advanced describes a pipeline that is not
+                            // producing — a network outage, a host pause, a
+                            // hidden app, an encoder-restart gap — rather than
+                            // the link. Hold the tick instead: stale or
+                            // artifact measurements must not drift the baseline
+                            // or steer the rate, and the deltas accumulate for
+                            // the next evaluated second.
+                            let frames_now = counters.frames.load(Ordering::Relaxed);
+                            let frames_advanced = frames_now != last_frames_seen;
+                            last_frames_seen = frames_now;
+                            if frames_advanced {
+                                if let Some(controller) = bitrate_controller.as_mut() {
+                                    let recovered = counters.recovered.load(Ordering::Relaxed);
+                                    let recovered_delta = recovered.wrapping_sub(last_recovered_reported);
+                                    last_recovered_reported = recovered;
+                                    let sample = bitrate::BitrateSample {
+                                        rtt_ms: rtt,
+                                        rtt_variance_ms: rtt_var,
+                                        lost_frames_delta: lost_delta,
+                                        recovered_packets_delta: recovered_delta,
+                                    };
+                                    if let Some(change) = controller.tick(&sample) {
+                                        info!(
+                                            "adaptive bitrate: {} -> {} kbps ({}, rtt {} ms)",
+                                            change.from_kbps, change.to_kbps, change.trigger.as_str(), change.rtt_ms
+                                        );
+                                        if let Err(e) = control.report_bitrate(change.to_kbps) {
+                                            warn!("could not send the recommended bitrate: {e}");
+                                        }
+                                        listener.on_event(StreamEvent::BitrateAdaptation {
+                                            from_kbps: change.from_kbps,
+                                            to_kbps: change.to_kbps,
+                                            trigger: change.trigger.as_str(),
+                                            rtt_ms: change.rtt_ms,
+                                        });
                                     }
-                                    listener.on_event(StreamEvent::BitrateAdaptation {
-                                        from_kbps: change.from_kbps,
-                                        to_kbps: change.to_kbps,
-                                        trigger: change.trigger.as_str(),
-                                        rtt_ms: change.rtt_ms,
-                                    });
                                 }
                             }
                             listener.on_event(StreamEvent::Stats(StreamStats {
@@ -416,6 +446,10 @@ impl StreamSession {
                                 input_rtt_us,
                                 host_latency_us: counters.host_latency_us.load(Ordering::Relaxed),
                                 host_latency_frames: counters.host_latency_frames.load(Ordering::Relaxed),
+                                target_kbps: bitrate_controller
+                                    .as_ref()
+                                    .map(|controller| controller.current_kbps())
+                                    .or(launch_target_kbps),
                             }));
                         }
                     }
@@ -539,6 +573,7 @@ mod tests {
             height: 720,
             fps: 60,
             bitrate_kbps: 10_000,
+            metered_cap_kbps: 0,
             packet_size: 1392,
             video_formats: vec![VideoFormat {
                 codec: VideoCodec::H264,

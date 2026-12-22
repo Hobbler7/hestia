@@ -107,6 +107,22 @@ pub fn auto_start(format: &VideoFormat, width: u32, height: u32, fps: u32) -> u3
     auto_band(format, width, height, fps).map_or(0, |band| band.start_kbps)
 }
 
+/// [`auto_start`] with the metered-network cap applied: the band's start,
+/// pulled down to the cap (zero means no cap) but never below the band's
+/// floor — a capped session still starts watchable. The controller's
+/// starting rate must come from here too, so the first recommendation
+/// continues from what the host was asked for.
+pub fn auto_start_capped(format: &VideoFormat, width: u32, height: u32, fps: u32, metered_cap_kbps: u32) -> u32 {
+    let band = match auto_band(format, width, height, fps) {
+        Some(band) => band,
+        None => return 0,
+    };
+    if metered_cap_kbps == 0 {
+        return band.start_kbps;
+    }
+    metered_cap_kbps.min(band.start_kbps).max(band.floor_kbps)
+}
+
 /// One per-second measurement handed to the controller.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BitrateSample {
@@ -199,12 +215,21 @@ pub struct BitrateController {
 }
 
 impl BitrateController {
-    pub fn new(format: &VideoFormat, width: u32, height: u32, fps: u32) -> Option<Self> {
+    pub fn new(format: &VideoFormat, width: u32, height: u32, fps: u32, metered_cap_kbps: u32) -> Option<Self> {
         let band = auto_band(format, width, height, fps)?;
+        // The metered cap (zero = no cap) pulls the start and the ceiling down
+        // together, so a capped session never steers above what the network
+        // policy allows. The floor always wins: an inverted range would panic
+        // the clamps in tick(), and a degraded link degrades all the way down.
+        let ceiling_kbps = if metered_cap_kbps > 0 {
+            metered_cap_kbps.min(band.ceiling_kbps).max(band.floor_kbps)
+        } else {
+            band.ceiling_kbps
+        };
         Some(Self {
-            current_kbps: band.start_kbps,
+            current_kbps: auto_start_capped(format, width, height, fps, metered_cap_kbps),
             floor_kbps: band.floor_kbps,
-            ceiling_kbps: band.ceiling_kbps,
+            ceiling_kbps,
             baseline_rtt: 0.0,
             rtt_streak: 0,
             loss_streak: 0,
@@ -322,7 +347,11 @@ mod tests {
     }
 
     fn controller(codec: VideoCodec, width: u32, height: u32, fps: u32) -> BitrateController {
-        BitrateController::new(&format(codec), width, height, fps).expect("band exists")
+        BitrateController::new(&format(codec), width, height, fps, 0).expect("band exists")
+    }
+
+    fn controller_capped(codec: VideoCodec, width: u32, height: u32, fps: u32, cap_kbps: u32) -> BitrateController {
+        BitrateController::new(&format(codec), width, height, fps, cap_kbps).expect("band exists")
     }
 
     fn clean(rtt_ms: u32) -> BitrateSample {
@@ -384,9 +413,10 @@ mod tests {
     #[test]
     fn pyrowave_has_no_band_and_no_adaptation() {
         assert!(auto_band(&format(VideoCodec::PyroWave), 2560, 1440, 60).is_none());
-        // Zero asks the host for its own default rate.
+        // Zero asks the host for its own default rate — capped or not.
         assert_eq!(auto_start(&format(VideoCodec::PyroWave), 2560, 1440, 60), 0);
-        assert!(BitrateController::new(&format(VideoCodec::PyroWave), 2560, 1440, 60).is_none());
+        assert_eq!(auto_start_capped(&format(VideoCodec::PyroWave), 2560, 1440, 60, 8_000), 0);
+        assert!(BitrateController::new(&format(VideoCodec::PyroWave), 2560, 1440, 60, 0).is_none());
     }
 
     #[test]
@@ -416,6 +446,66 @@ mod tests {
             assert!(ctl.tick(&clean(3)).is_none());
         }
         assert_eq!(ctl.current_kbps(), band.ceiling_kbps);
+    }
+
+    #[test]
+    fn metered_cap_pulls_the_start_and_ceiling_down() {
+        // 1440p60 HEVC band: start 15500, ceiling 17700, floor 6600.
+        let mut ctl = controller_capped(VideoCodec::Hevc, 2560, 1440, 60, 12_000);
+        assert_eq!(ctl.current_kbps(), 12_000);
+        // The announce start must match the controller's starting rate, so
+        // the first recommendation continues from what the host was asked for.
+        assert_eq!(auto_start_capped(&format(VideoCodec::Hevc), 2560, 1440, 60, 12_000), 12_000);
+        // At the cap, clean ticks change nothing — the cap is the ceiling now.
+        for _ in 0..10 {
+            assert!(ctl.tick(&clean(3)).is_none());
+        }
+        assert_eq!(ctl.current_kbps(), 12_000);
+        // Congestion still drops it below the cap; clean ticks climb back
+        // toward it but never past.
+        let mut dropped = false;
+        for _ in 0..4 {
+            if let Some(change) = ctl.tick(&BitrateSample { rtt_ms: 60, ..Default::default() }) {
+                assert!(change.to_kbps < 12_000);
+                dropped = true;
+            }
+        }
+        assert!(dropped);
+        let mut climbs = 0;
+        for _ in 0..30 {
+            if let Some(change) = ctl.tick(&clean(3)) {
+                assert!(change.to_kbps <= 12_000);
+                climbs += 1;
+            }
+        }
+        assert!(climbs >= 1);
+        assert_eq!(ctl.current_kbps(), 12_000);
+    }
+
+    #[test]
+    fn metered_cap_below_the_floor_keeps_the_floor() {
+        // The floor wins over the cap: an inverted range would panic the
+        // clamps, and a capped session still starts watchable.
+        let mut ctl = controller_capped(VideoCodec::Hevc, 2560, 1440, 60, 3_000);
+        let band = auto_band(&format(VideoCodec::Hevc), 2560, 1440, 60).unwrap();
+        assert_eq!(ctl.current_kbps(), band.floor_kbps);
+        assert_eq!(auto_start_capped(&format(VideoCodec::Hevc), 2560, 1440, 60, 3_000), band.floor_kbps);
+        // Nothing can move: up hits the (equal) ceiling, down hits the floor.
+        for _ in 0..10 {
+            assert!(ctl.tick(&clean(3)).is_none());
+            assert!(ctl.tick(&BitrateSample { rtt_ms: 200, lost_frames_delta: 20, ..Default::default() }).is_none());
+        }
+        assert_eq!(ctl.current_kbps(), band.floor_kbps);
+    }
+
+    #[test]
+    fn metered_cap_zero_or_above_the_ceiling_is_no_cap() {
+        let plain = controller(VideoCodec::Hevc, 2560, 1440, 60);
+        let uncapped = controller_capped(VideoCodec::Hevc, 2560, 1440, 60, 0);
+        assert_eq!(plain.current_kbps(), uncapped.current_kbps());
+        let above = controller_capped(VideoCodec::Hevc, 2560, 1440, 60, 30_000);
+        assert_eq!(plain.current_kbps(), above.current_kbps());
+        assert_eq!(auto_start_capped(&format(VideoCodec::Hevc), 2560, 1440, 60, 0), plain.current_kbps());
     }
 
     #[test]

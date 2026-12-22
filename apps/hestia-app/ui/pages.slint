@@ -1634,6 +1634,11 @@ export component SettingsPage inherits Page {
 
     property <[string]> preset-names: ["Custom", "Fast", "Balanced", "Quality", "Battery saver"];
     in property <[string]> codec-names;
+    /// Which codec-names entry is PyroWave, or -1 when unsupported. PyroWave
+    /// has no adaptive band, so the live selection being PyroWave blocks the
+    /// adaptive bitrate (see the Bitrate row and its editor).
+    in property <int> pyrowave-index;
+    private property <bool> codec-is-pyrowave: root.pyrowave-index >= 0 && root.codec == root.pyrowave-index;
     property <[string]> scale-names: ["Fit", "Fill", "Stretch"];
     property <[string]> controller-models: ["Automatic", "Generic", "Xbox 360", "Xbox One", "Xbox Series", "DualShock 4", "DualSense", "Switch Pro"];
     property <[string]> pacing-names: ["Prefer lowest latency", "Balanced", "Smoothest"];
@@ -2181,6 +2186,9 @@ export component SettingsPage inherits Page {
                             high-label: root.maximum-bitrate >= 1000
                                 ? (root.maximum-bitrate / 1000) + " Gbps"
                                 : root.maximum-bitrate + " Mbps";
+                            // PyroWave has no adaptive band: its selection
+                            // disables the low-end Auto target.
+                            auto-enabled: !root.codec-is-pyrowave;
                             minimum: root.minimum-bitrate;
                             maximum: root.maximum-bitrate;
                             value <=> root.bitrate-mbps;
@@ -2968,7 +2976,9 @@ export component SettingsPage inherits Page {
         minimum: root.minimum-bitrate;
         maximum: root.maximum-bitrate;
         can-disable: root.bitrate-editor == 24;
-        can-auto: root.bitrate-editor == 4;
+        // The Adaptive button only offers where an adaptive band exists:
+        // PyroWave has none, so its selection hides the button.
+        can-auto: root.bitrate-editor == 4 && !root.codec-is-pyrowave;
         applied(mbps) => {
             if (root.bitrate-editor == 4) {
                 root.bitrate-mbps = mbps;

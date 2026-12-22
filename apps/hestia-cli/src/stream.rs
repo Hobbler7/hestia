@@ -374,6 +374,7 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
                         host_ms,
                         input_rtt_ms: (stats.input_rtt_us > 0).then(|| stats.input_rtt_us as f64 / 1000.0),
                         verdict: verdict.as_ref().map(|verdict| verdict.bottleneck.label()),
+                        target_kbps: stats.target_kbps,
                     });
                     let source = if has_mirror { "GameStream " } else { "" };
                     let mut line = format!(

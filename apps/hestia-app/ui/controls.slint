@@ -216,6 +216,10 @@ export component BitrateRow inherits RowBase {
     /// high end (the maximum rate). Empty means no caption on that end.
     in property <string> low-label: "";
     in property <string> high-label: "";
+    /// Whether the low end accepts the zero marker (Auto). PyroWave has no
+    /// adaptive band, so its selection sets this false and the low end stays
+    /// a plain minimum.
+    in property <bool> auto-enabled: true;
     in-out property <float> value;
     callback moved(float);
 
@@ -243,7 +247,7 @@ export component BitrateRow inherits RowBase {
         // left-edge zone selects the zero marker (Auto), so the label under
         // that end is an affordance and not just a mode indicator. The zone
         // is at least a knob wide and scales with the track.
-        if (root.low-label != "" && (x - 12px) <= Math.max(24px, travel * 0.04)) {
+        if (root.low-label != "" && root.auto-enabled && (x - 12px) <= Math.max(24px, travel * 0.04)) {
             root.apply-auto();
             return;
         }
@@ -265,7 +269,7 @@ export component BitrateRow inherits RowBase {
             if (root.value == 0) {
                 return true; // already at the captioned low end
             }
-            if (root.low-label != "" && root.value <= root.minimum) {
+            if (root.low-label != "" && root.auto-enabled && root.value <= root.minimum) {
                 root.apply-auto(); // one step past the minimum: the zero marker
             } else {
                 root.apply-value(root.value - root.key-step);

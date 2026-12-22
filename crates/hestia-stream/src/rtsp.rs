@@ -313,6 +313,9 @@ pub struct HandshakeConfig {
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    /// The metered cap for an adaptive session; zero means no cap. See
+    /// [`crate::StreamConfig::metered_cap_kbps`].
+    pub metered_cap_kbps: u32,
     pub packet_size: u32,
     pub formats: Vec<VideoFormat>,
     pub hdr10plus_codecs: Vec<crate::sink::VideoCodec>,
@@ -742,9 +745,10 @@ pub(crate) fn handshake_with_decoder(
     // Adaptive bitrate: the settings' zero asks for a format-appropriate
     // starting rate, which the session then steers (see crate::bitrate). A
     // codec without a band (PyroWave) starts at zero, which the host reads as
-    // "use your own configured bitrate".
+    // "use your own configured bitrate". On a metered network the cap pulls
+    // the start down with it, so the session never asks for more than the cap.
     let effective_bitrate_kbps = if cfg.bitrate_kbps == 0 {
-        crate::bitrate::auto_start(&video_format, cfg.width, cfg.height, cfg.fps)
+        crate::bitrate::auto_start_capped(&video_format, cfg.width, cfg.height, cfg.fps, cfg.metered_cap_kbps)
     } else {
         cfg.bitrate_kbps
     };
@@ -994,6 +998,7 @@ mod tests {
             height: 1080,
             fps: 60,
             bitrate_kbps: 15000,
+            metered_cap_kbps: 0,
             packet_size: 1024,
             formats: vec![AV1_HDR, HEVC_HDR, SDR],
             hdr10plus_codecs: vec![AV1_HDR.codec, HEVC_HDR.codec],

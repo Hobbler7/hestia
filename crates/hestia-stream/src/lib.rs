@@ -85,6 +85,11 @@ pub struct StreamConfig {
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    /// The metered-network cap for an adaptive session, in kbps; zero means
+    /// no cap. The announce start and the controller's ceiling clamp to it
+    /// (the format floor always wins). Set from the runtime metered decision;
+    /// fixed mode bakes its cap into `bitrate_kbps` instead.
+    pub metered_cap_kbps: u32,
     /// Max UDP payload for video packets (rounded down to a multiple of 16).
     pub packet_size: u32,
     /// Formats the decoder handles, best first.
@@ -143,6 +148,11 @@ pub struct StreamStats {
     /// Running totals of host-reported frame processing latency.
     pub host_latency_us: u64,
     pub host_latency_frames: u64,
+    /// The rate this second's target is: the adaptive controller's current
+    /// value, or the configured rate in fixed mode. None when the session
+    /// asked the host for its own default (a band-less codec in adaptive
+    /// mode), which the client never learns.
+    pub target_kbps: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -156,6 +156,11 @@ pub struct StatsSample {
     /// Bottleneck verdict for this second ("network", "decode"…), None
     /// when healthy or not judged.
     pub verdict: Option<&'static str>,
+    /// The rate this second was steering toward: the adaptive controller's
+    /// current value, or the configured rate in fixed mode. None when the
+    /// session asked the host for its own default (a band-less codec in
+    /// adaptive mode), which the client never learns.
+    pub target_kbps: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -251,8 +256,14 @@ fn stats_row(at: Duration, s: &StatsSample) -> String {
         .verdict
         .map(|v| format!(" | <- {}", v.to_uppercase()))
         .unwrap_or_default();
+    // The steering target rides next to the measured rate, so an adaptation's
+    // effect is readable in the per-second data, not only in the event list.
+    let target = s
+        .target_kbps
+        .map(|kbps| format!(" (tgt {:.1})", kbps as f64 / 1000.0))
+        .unwrap_or_default();
     format!(
-        "{} | {:5.1} fps forwarded / {:.1} assembled | {:6.2} Mbps | rtt {:3}±{:<3} | fec {:5} | lost {:4} | waiting IDR {:4} | IDR requests {:3}{decode}{direct}{host}{input_rtt}{verdict}",
+        "{} | {:5.1} fps forwarded / {:.1} assembled | {:6.2} Mbps{target} | rtt {:3}±{:<3} | fec {:5} | lost {:4} | waiting IDR {:4} | IDR requests {:3}{decode}{direct}{host}{input_rtt}{verdict}",
         elapsed(at),
         s.fps,
         s.assembled_fps,
@@ -796,6 +807,7 @@ mod tests {
             host_ms: Some(3.0),
             input_rtt_ms: None,
             verdict: if lost > 1 { Some("network") } else { None },
+            target_kbps: None,
         }
     }
 

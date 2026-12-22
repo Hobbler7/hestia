@@ -331,6 +331,9 @@ export component AppWindow inherits Window {
     in-out property <float> cfg-bitrate: 20;
     in-out property <float> cfg-metered-bitrate: 0;
     in property <[string]> cfg-codec-options;
+    /// Which cfg-codec-options entry is PyroWave, or -1 when the device
+    /// cannot use it. The settings UI blocks the adaptive bitrate for it.
+    in property <int> cfg-pyrowave-index: -1;
     in-out property <int> cfg-codec: 0;
     in-out property <int> cfg-audio: 0;
     in-out property <int> cfg-video-range;
@@ -953,6 +956,7 @@ export component AppWindow inherits Window {
             resolution-options: root.cfg-resolution-options;
             fps-options: root.cfg-fps-options;
             codec-names: root.cfg-codec-options;
+            pyrowave-index: root.cfg-pyrowave-index;
             preset <=> root.cfg-preset;
             preset-hint: root.cfg-preset-hint;
             video-scale <=> root.cfg-video-scale;

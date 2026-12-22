@@ -592,6 +592,7 @@ impl LaunchedSession {
             height: self.request.height,
             fps: self.request.fps,
             bitrate_kbps: self.settings.bitrate_kbps,
+            metered_cap_kbps: self.settings.metered_cap_kbps,
             packet_size: if streaming_remotely {
                 StreamConfig::WAN_PACKET_SIZE
             } else {

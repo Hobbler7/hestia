@@ -221,6 +221,9 @@ pub fn settings_form(s: &StreamSettings, native: Option<(u32, u32, u32)>) -> Set
             })
             .collect(),
         codec: index(client_codecs().position(|c| c == s.codec)),
+        // None when the device cannot use PyroWave; the index into
+        // codec_options when it can. The UI blocks Auto for that codec.
+        pyrowave_index: client_codecs().position(|c| c == CodecPreference::PyroWave).map(|i| i as i32),
         audio: index(AUDIO_LAYOUTS.iter().position(|&a| a == s.audio)),
         video_range: index(VideoRange::ALL.iter().position(|&mode| mode == s.video_range)),
         hdr_game_mapping: s.hdr_game_mapping,
@@ -261,6 +264,20 @@ pub fn settings_form(s: &StreamSettings, native: Option<(u32, u32, u32)>) -> Set
     }
 }
 
+/// The provisional fixed rate for a PyroWave session that would otherwise be
+/// adaptive. PyroWave has no measured bpp band (intra-only), so the settings
+/// UI blocks Auto for it; switching to it while adaptive lands here instead.
+/// One bit per pixel per second of geometry — sized for at least a gigabit or
+/// WiFi 6 link, PyroWave's assumed home (the codec's author works at 100+
+/// Mbit/s with ~1.5 bpp as "hard to tell artifacts"): ~31 Mbps at 1080p60,
+/// ~55 at 1440p60, ~124 at 4K60. Replace with a measured band once one
+/// exists; the metered cap still applies downstream in fixed mode.
+fn pyrowave_fallback_kbps(width: u32, height: u32, fps: u32) -> u32 {
+    const PYROWAVE_FALLBACK_BPP: f64 = 1.0;
+    let kbps = f64::from(width) * f64::from(height) * f64::from(fps) * PYROWAVE_FALLBACK_BPP / 1000.0;
+    ((kbps / 100.0).round() * 100.0) as u32
+}
+
 /// The settings `form` describes, over `base` (fields the form lacks).
 pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamSettings {
     let pick = |i: i32, len: usize| (i.max(0) as usize).min(len - 1);
@@ -278,17 +295,24 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
         [f, ..] if f > 0 => f,
         _ => base.fps,
     };
+    let codec = client_codecs().nth(form.codec.max(0) as usize).unwrap_or_default();
+    let mut bitrate_kbps = if form.bitrate_mbps > 0.0 {
+        bitrate_from_mbps(form.bitrate_mbps)
+    } else {
+        0
+    };
+    // PyroWave has no adaptive band, and the UI blocks Auto for it: a session
+    // reaching here with the adaptive marker lands on a provisional rate.
+    if codec == CodecPreference::PyroWave && bitrate_kbps == 0 {
+        bitrate_kbps = pyrowave_fallback_kbps(width, height, fps).max(MIN_BITRATE_KBPS);
+    }
     StreamSettings {
         width,
         height,
         fps,
         // Zero is the adaptive marker: the form's "0.0 Mbps" (the slider's
         // left end, or the editor's Adaptive button) must survive the clamp.
-        bitrate_kbps: if form.bitrate_mbps > 0.0 {
-            bitrate_from_mbps(form.bitrate_mbps)
-        } else {
-            0
-        },
+        bitrate_kbps,
         metered_bitrate_kbps: if form.metered_bitrate_mbps > 0.0 {
             bitrate_from_mbps(form.metered_bitrate_mbps)
         } else {
@@ -296,7 +320,7 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
         },
         preset: Preset::ALL[pick(form.preset, Preset::ALL.len())],
         video_scale: VIDEO_SCALES[pick(form.video_scale, VIDEO_SCALES.len())],
-        codec: client_codecs().nth(form.codec.max(0) as usize).unwrap_or_default(),
+        codec,
         audio: AUDIO_LAYOUTS[pick(form.audio, AUDIO_LAYOUTS.len())],
         video_range: VideoRange::ALL
             .get(form.video_range as usize)
@@ -469,5 +493,30 @@ mod mode_tests {
         assert_eq!(bitrate_from_mbps(0.0), 500);
         assert_eq!(bitrate_from_mbps(3_000.0), 3_000_000);
         assert_eq!(bitrate_from_mbps(3_000.5), 3_000_000);
+    }
+
+    #[test]
+    fn pyrowave_selection_lands_adaptive_on_a_fallback_rate() {
+        // PyroWave has no adaptive band: the adaptive marker (0 kbps) cannot
+        // survive a form that selects it, and lands on the provisional
+        // format-aware rate instead. The codec list is device-dependent, so
+        // the test skips where PyroWave is not offered.
+        let Some(pyrowave_index) = client_codecs().position(|c| c == CodecPreference::PyroWave) else {
+            return;
+        };
+        let base = StreamSettings::default();
+        let mut form = settings_form(&base, None);
+        form.codec = pyrowave_index as i32;
+        form.bitrate_mbps = 0.0; // the adaptive marker
+        let s = settings_from_form(&form, &base);
+        assert_eq!(s.codec, CodecPreference::PyroWave);
+        assert_eq!(s.bitrate_kbps, pyrowave_fallback_kbps(base.width, base.height, base.fps));
+        assert_ne!(s.bitrate_kbps, 0, "the marker must not survive a PyroWave selection");
+        // A fixed rate is untouched, and other codecs keep the marker.
+        form.bitrate_mbps = 15.0;
+        assert_eq!(settings_from_form(&form, &base).bitrate_kbps, 15_000);
+        form.codec = 0; // Auto
+        form.bitrate_mbps = 0.0;
+        assert_eq!(settings_from_form(&form, &base).bitrate_kbps, 0);
     }
 }

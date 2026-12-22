@@ -712,6 +712,7 @@ impl Listener {
                 Bottleneck::None => None,
                 other => Some(other.label()),
             },
+            target_kbps: now.stats.target_kbps,
         };
         Some((sample, verdict))
     }
@@ -735,10 +736,16 @@ fn format_stats(label: &str, sample: &StatsSample, layout: StatsLayout) -> Strin
         Some(fps) => format!("{:.0} in / {fps:.0} released fps", sample.fps),
         None => format!("{:.0} fps", sample.decoded_fps.unwrap_or(sample.fps)),
     };
+    // The measured rate next to what the session is steering toward: an
+    // adaptation's effect is visible live, not only after the fact.
+    let mbps = match sample.target_kbps {
+        Some(target) => format!("{:.1} Mbps (target {:.1})", sample.mbps, target as f64 / 1000.0),
+        None => format!("{:.1} Mbps", sample.mbps),
+    };
     let metrics = [
         Some(label.to_owned()),
         Some(rates),
-        Some(format!("{:.1} Mbps", sample.mbps)),
+        Some(mbps),
         Some(format!("RTT {} ms", sample.rtt_ms)),
         Some(format!("decode {:.1} ms", sample.decode_ms.unwrap_or(0.0))),
         sample.host_ms.map(|ms| format!("host {ms:.1} ms")),
