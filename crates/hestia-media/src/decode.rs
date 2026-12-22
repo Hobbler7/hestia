@@ -449,6 +449,19 @@ const HELD_CEILING: Duration = Duration::from_millis(100);
 /// whose pipeline is simply that deep gains nothing from another
 /// keyframe.
 const HELD_FIRST_JUDGMENT: u64 = 90;
+/// A learned tail is a memory, not a promise: once HELD_TAIL_DECAY has
+/// passed without a new spike, the learned bar decays by half, so one
+/// startup catch-up cannot keep it high for a whole session — a hold that
+/// forms later deserves the base bar again.
+const HELD_TAIL_DECAY: Duration = Duration::from_secs(60);
+/// Sustained-hold backstop: the rolling codec-latency mean over this
+/// window of pictures. The tail ratchet lifts only the per-picture bar;
+/// a hold that settles just under it stays unjudged — a 23 s hold at
+/// 89-99 ms ran under a 100 ms bar learned from one 80 ms spike. The
+/// mean ignores the learned tail entirely: this long above the base
+/// threshold is a hold at any bar, and flushes for a keyframe like the
+/// streak does.
+const HELD_SUSTAINED_WINDOW: Duration = Duration::from_secs(4);
 /// In-flight pictures the decoder may hold before its output is judged
 /// stuck: a hundred ms of video, at least four pictures so low frame
 /// rates do not set the bar below one pipeline's natural depth. The held
@@ -728,6 +741,19 @@ fn decode_loop(
     let mut frames_since_flush = 0u64;
     let mut proved_fast = false;
     let mut ever_flushed = false;
+    // When the learned tail was last lifted by a new spike (see
+    // HELD_TAIL_DECAY): elapsed() is wall time, so a decoder that keeps
+    // emitting decays its own bar even while it is held.
+    let mut tail_peak_at: Option<Instant> = None;
+    // Sustained-mean watch (see HELD_SUSTAINED_WINDOW): the rolling
+    // codec-latency mean the learned tail cannot mask.
+    let sustained_window = ((HELD_SUSTAINED_WINDOW.as_micros() as u64 * u64::from(fps.max(1))))
+        .div_ceil(1_000_000)
+        .max(4) as usize;
+    let mut sustained_ring = vec![0u64; sustained_window];
+    let mut sustained_sum = 0u64;
+    let mut sustained_valid = 0usize;
+    let mut sustained_idx = 0usize;
     // In-flight cap watch (see IN_FLIGHT_* constants): counts the pictures
     // handed to the decoder whose output has not arrived. The held streak
     // can only judge pictures that come out, so a decoder that stops
@@ -909,6 +935,15 @@ fn decode_loop(
                     .duration_since(timing.codec_input_at)
                     .as_micros() as u64;
                 frames_since_flush += 1;
+                // A tail learned long ago stops protecting the session:
+                // decay it every HELD_TAIL_DECAY of quiet so one startup
+                // spike cannot keep the bar high indefinitely.
+                if tail_peak_us > 0
+                    && tail_peak_at.is_some_and(|at| at.elapsed() >= HELD_TAIL_DECAY)
+                {
+                    tail_peak_us /= 2;
+                    tail_peak_at = Some(Instant::now());
+                }
                 let threshold_us = held_threshold_us.max(match tail_peak_us {
                     0 => 0,
                     _ => (tail_peak_us * HELD_TAIL_MARGIN_NUM / HELD_TAIL_MARGIN_DEN)
@@ -919,8 +954,12 @@ fn decode_loop(
                     if over_streak > 0 {
                         // The run self-recovered: it was a catch-up burst,
                         // not a held pipeline, and its peak is this
-                        // decoder's tail noise. Remember it.
-                        tail_peak_us = tail_peak_us.max(episode_peak_us);
+                        // decoder's tail noise. Remember it — a new spike
+                        // re-arms the decay timer.
+                        if episode_peak_us > tail_peak_us {
+                            tail_peak_us = episode_peak_us;
+                            tail_peak_at = Some(Instant::now());
+                        }
                         over_streak = 0;
                         episode_peak_us = 0;
                     }
@@ -933,13 +972,24 @@ fn decode_loop(
                 } else {
                     proved_fast || frames_since_flush >= HELD_FIRST_JUDGMENT
                 };
+                // Rolling mean over the last HELD_SUSTAINED_WINDOW of
+                // pictures, this one included.
+                if sustained_valid == sustained_window {
+                    sustained_sum -= sustained_ring[sustained_idx];
+                } else {
+                    sustained_valid += 1;
+                }
+                sustained_ring[sustained_idx] = codec_us;
+                sustained_sum += codec_us;
+                sustained_idx = (sustained_idx + 1) % sustained_window;
+                let sustained_mean_us = sustained_sum / sustained_valid.max(1) as u64;
                 if std::env::var_os("HESTIA_HELD_DEBUG").is_some() {
                     let (inflight_dbg, qlen_dbg) = {
                         let q = shared.queue();
                         (decoder.in_flight(), q.frames.len())
                     };
                     eprintln!(
-                        "HELD dbg: frame {} codec_us={codec_us} threshold={threshold_us} streak={over_streak} tail={tail_peak_us} fast={proved_fast} since_flush={frames_since_flush} can_judge={can_judge} inflight={inflight_dbg} qlen={qlen_dbg}",
+                        "HELD dbg: frame {} codec_us={codec_us} threshold={threshold_us} streak={over_streak} tail={tail_peak_us} fast={proved_fast} since_flush={frames_since_flush} can_judge={can_judge} inflight={inflight_dbg} qlen={qlen_dbg} sustained_mean={sustained_mean_us}",
                         picture.frame_number,
                     );
                 }
@@ -962,6 +1012,42 @@ fn decode_loop(
                     frames_since_flush = 0;
                     proved_fast = false;
                     ever_flushed = true;
+                    // The window describes the pre-flush decoder: start it
+                    // clean so its stale samples cannot re-trigger at once.
+                    sustained_sum = 0;
+                    sustained_valid = 0;
+                    sustained_idx = 0;
+                }
+                // Sustained-mean backstop (see HELD_SUSTAINED_WINDOW): the
+                // tail ratchet lifts only the per-picture bar, so a hold
+                // that settles under it stays unjudged picture by picture.
+                // The rolling mean ignores the learned tail: this long
+                // above the base threshold is a hold at any bar. A streak
+                // flush above cleared the window, so one picture cannot
+                // trip both in the same turn.
+                if can_judge
+                    && sustained_valid == sustained_window
+                    && sustained_mean_us > held_threshold_us
+                {
+                    let dropped = shared.queue().invalidate();
+                    shared.dropped_backlog(dropped);
+                    warn!(
+                        "decoder holding {} ms per picture on average for {} s: dropping {} frames for a keyframe",
+                        sustained_mean_us as f64 / 1_000.0,
+                        HELD_SUSTAINED_WINDOW.as_secs(),
+                        dropped
+                    );
+                    if let Some(r) = &requester {
+                        r.request();
+                    }
+                    over_streak = 0;
+                    episode_peak_us = 0;
+                    frames_since_flush = 0;
+                    proved_fast = false;
+                    ever_flushed = true;
+                    sustained_sum = 0;
+                    sustained_valid = 0;
+                    sustained_idx = 0;
                 }
             }
             Ok(None) => {
@@ -1020,6 +1106,9 @@ fn decode_loop(
             frames_since_flush = 0;
             proved_fast = false;
             ever_flushed = true;
+            sustained_sum = 0;
+            sustained_valid = 0;
+            sustained_idx = 0;
         }
     }
 }
@@ -1453,6 +1542,44 @@ mod tests {
         }
     }
 
+    /// Codec latency is a function of the picture number: pictures in
+    /// `slow` run `slow_ms`, pictures in `sustained` run `sustained_ms`,
+    /// everything else is fast. The latencies are fabricated on the timing
+    /// stamps, so the test measures the watch logic, not the clock.
+    struct SustainedHold {
+        slow: Vec<u32>,
+        slow_ms: u64,
+        sustained: Vec<u32>,
+        sustained_ms: u64,
+    }
+
+    impl FrameDecoder for SustainedHold {
+        fn name(&self) -> &'static str {
+            "sustained-hold"
+        }
+        fn supports(&self, _: VideoFormat) -> bool {
+            true
+        }
+        fn decode(&mut self, _: &EncodedFrame, _: &mut DecodedFrame) -> Result<bool, String> {
+            unreachable!("the worker uses the timed API")
+        }
+        fn decode_timed(
+            &mut self,
+            frame: &EncodedFrame,
+            out: &mut DecodedFrame,
+            mut timing: FrameTiming,
+        ) -> Result<Option<FrameTiming>, String> {
+            out.reshape(2, 1)[0] = frame.frame_number as u8;
+            if self.slow.contains(&frame.frame_number) {
+                timing.codec_output_at = timing.codec_input_at + Duration::from_millis(self.slow_ms);
+            } else if self.sustained.contains(&frame.frame_number) {
+                timing.codec_output_at =
+                    timing.codec_input_at + Duration::from_millis(self.sustained_ms);
+            }
+            Ok(Some(timing))
+        }
+    }
+
     /// A decoder that stops emitting entirely is invisible to the held
     /// streak — there are no pictures to judge — so the in-flight cap
     /// flushes it on the count alone, and the recovery keyframe decodes
@@ -1734,6 +1861,75 @@ mod tests {
         assert_eq!(*shown.lock().unwrap(), (1..=49).collect::<Vec<_>>());
         assert!(request.try_recv().is_err(), "one flush per genuine hold");
         assert_eq!(sink.stats().dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// The Gitrebase7 masking: a spike lifts the per-picture bar to the
+    /// ceiling, then a hold settles just under it — the streak stays
+    /// silent picture by picture, but the rolling mean sits far above the
+    /// base threshold and flushes anyway.
+    #[test]
+    fn a_sustained_hold_under_the_learned_ceiling_is_still_flushed() {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let (requested, request) = mpsc::channel();
+        let s = shown.clone();
+        let mut sink = DecodingSink::new(
+            Box::new(SustainedHold {
+                slow: (11..=13).collect(),
+                slow_ms: 90,
+                sustained: (15..=240).collect(),
+                sustained_ms: 95,
+            }),
+            Box::new(move |f: &DecodedFrame| s.lock().unwrap().push(f.rgba().unwrap()[0] as u32)),
+        );
+        sink.attach_keyframe_requester(KeyframeRequester::new(move || {
+            requested.send(()).unwrap();
+        }));
+        sink.setup(H264, 2, 1, 60).unwrap();
+
+        // Ten fast pictures prove the codec can run fast.
+        sink.submit(frame(1, true));
+        for n in 2..=10 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 10);
+        // A three-picture 90 ms spike self-recovers: its peak lifts the
+        // per-picture bar to the 100 ms ceiling (90 × 5/4 = 112.5, capped).
+        for n in 11..=14 {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(&shown, 14);
+        assert!(
+            request.try_recv().is_err(),
+            "a three-picture spike is not a held pipeline"
+        );
+        // 95 ms sustained: under the 100 ms per-picture bar, so the streak
+        // never builds — but the window (240 pictures at 60 fps) fills on
+        // picture 240 with a mean far above the 50 ms base. Batches stay
+        // under the queue depth so the worker drains each one.
+        for (batch, presented) in [
+            (15..=54, 54),
+            (55..=94, 94),
+            (95..=134, 134),
+            (135..=174, 174),
+            (175..=214, 214),
+            (215..=240, 240),
+        ] {
+            for n in batch {
+                sink.submit(frame(n, false));
+            }
+            wait_for_presented(&shown, presented);
+        }
+        request.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The recovery keyframe decodes after a reset.
+        sink.submit(frame(241, true));
+        wait_for_presented(&shown, 241);
+        sink.cleanup();
+
+        assert_eq!(*shown.lock().unwrap(), (1..=240).chain([241]).collect::<Vec<_>>());
+        assert!(request.try_recv().is_err(), "the flush asked for one keyframe");
+        let stats = sink.stats();
+        assert_eq!(stats.decoded.load(Ordering::Relaxed), 241);
+        assert_eq!(stats.dropped.load(Ordering::Relaxed), 0);
     }
 
     /// After a flush, a fast picture re-arms the judgment: a decoder that
