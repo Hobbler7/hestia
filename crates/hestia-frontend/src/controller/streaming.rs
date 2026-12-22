@@ -544,6 +544,7 @@ impl Listener {
             decode_ms: (!decoder_paused).then_some(window.decode_ms),
             dropped: Some(now.decoder_dropped + now.superseded + now.direct_superseded),
             host_ms,
+            input_rtt_ms: (now.stats.input_rtt_us > 0).then(|| now.stats.input_rtt_us as f64 / 1000.0),
             verdict: match verdict.bottleneck {
                 Bottleneck::None => None,
                 other => Some(other.label()),
@@ -578,6 +579,9 @@ fn format_stats(label: &str, sample: &StatsSample, layout: StatsLayout) -> Strin
         Some(format!("RTT {} ms", sample.rtt_ms)),
         Some(format!("decode {:.1} ms", sample.decode_ms.unwrap_or(0.0))),
         sample.host_ms.map(|ms| format!("host {ms:.1} ms")),
+        sample
+            .input_rtt_ms
+            .map(|ms| format!("input RTT {ms:.1} ms")),
         Some(format!("FEC {}", sample.fec_recovered)),
         Some(format!("lost {}", sample.lost_frames)),
         Some(format!("IDR skips {}", sample.dropped_waiting_idr)),
@@ -1108,6 +1112,7 @@ impl Controller {
                 audio,
                 microphone,
                 radio,
+                input,
                 ..
             } = active;
             drop(microphone);
@@ -1149,6 +1154,25 @@ impl Controller {
                 }
                 for (label, value) in radio.totals() {
                     r.field("Radio", label, value);
+                }
+                // Where the picture was actually drawn, in the stream view.
+                // A border outside this is the client's; a border inside the
+                // reported size arrived in the stream itself. The view is in
+                // logical pixels, hence the window's ratio to the real ones.
+                let video = input.video();
+                if video.size.0 > 0.0 && video.size.1 > 0.0 {
+                    r.field(
+                        "Stream",
+                        "picture drawn",
+                        format!(
+                            "{}x{} at {},{} in the view, x{} to the window's pixels",
+                            video.size.0,
+                            video.size.1,
+                            video.origin.0,
+                            video.origin.1,
+                            input.scale()
+                        ),
+                    );
                 }
                 r.decoder_totals(
                     decode.decoded.load(Ordering::Relaxed),
@@ -1594,7 +1618,7 @@ impl Controller {
             return;
         };
         if input.captured()
-            && let Some(event) = input.relative_motion(dx, dy)
+            && let Some(event) = input.relative_motion(dx, dy, Instant::now())
         {
             out.send(&event);
         }
@@ -1884,6 +1908,19 @@ impl Controller {
     pub(super) fn stream_motion(&self, index: u8, sensor: MotionSensor, value: [f32; 3]) {
         if let Some(active) = self.active_stream().as_ref().filter(|a| a.input.focused) {
             active.out.send(&InputEvent::GamepadMotion { index, sensor, value });
+        }
+    }
+
+    /// The stream view laid the picture out at this place: its position and
+    /// size, in the view's logical pixels. The stream report repeats it, which
+    /// tells a black border the client left around the picture apart from one
+    /// that came inside the stream.
+    pub fn stream_view_geometry(self: &Shared, x: f32, y: f32, width: f32, height: f32) {
+        if let Some(active) = self.active_stream().as_mut() {
+            active.input.set_video(VideoRect {
+                origin: (x, y),
+                size: (width, height),
+            });
         }
     }
 

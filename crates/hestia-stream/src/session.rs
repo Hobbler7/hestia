@@ -11,6 +11,7 @@ use log::{info, warn};
 
 use crate::audio::{AudioConfig, AudioCounters, AudioReceiver};
 use crate::control::{ControlEvent, ControlStream, TERMINATION_GRACEFUL};
+use crate::enet::Delivery;
 use crate::input::{self, InputEvent};
 use crate::microphone::MicrophoneSender;
 use crate::rtsp::{self, HandshakeConfig, Negotiated};
@@ -187,9 +188,14 @@ impl StreamSession {
 
         stage(StreamStage::Input);
         // Wiggle the mouse to wake the host display, like Moonlight does.
+        // Deliberate one-shot events: send them reliable even though the
+        // encoder classifies moves as latest-wins, so the wake can't be lost.
         for (dx, dy) in [(1, 1), (-1, -1)] {
             for p in input::encode(&InputEvent::MouseMove { dx, dy }) {
-                let _ = control.send_input(&p);
+                let _ = control.send_input(&input::EncodedInput {
+                    delivery: Delivery::Reliable,
+                    ..p
+                });
             }
         }
 
@@ -203,7 +209,11 @@ impl StreamSession {
                 .name("hestia-session".into())
                 .spawn(move || {
                     let mut last_loss_sent = None;
+                    let mut last_lost_reported = 0u64;
                     let mut last_stats = Instant::now();
+                    // Latest input-echo round trip (chain-audit P8), microseconds.
+                    // Updated from the control-event arm below, read on the stats tick.
+                    let mut input_rtt_us = 0u64;
                     while !stop.load(Ordering::Relaxed) {
                         let wait = STATS_INTERVAL.saturating_sub(last_stats.elapsed());
                         let event = events.recv_timeout(wait);
@@ -289,6 +299,10 @@ impl StreamSession {
                                 listener.on_event(StreamEvent::HdrMode(enabled));
                                 (None, false)
                             }
+                            Ok(SessionFeedback::Control(ControlEvent::InputRtt { rtt_us })) => {
+                                input_rtt_us = rtt_us;
+                                (None, false)
+                            }
                             Ok(SessionFeedback::Control(ControlEvent::TriggerRumble { .. }))
                             | Err(RecvTimeoutError::Timeout) => (None, false),
                             Ok(SessionFeedback::Stop) | Err(RecvTimeoutError::Disconnected) => return,
@@ -298,7 +312,29 @@ impl StreamSession {
                             return;
                         }
                         if last_stats.elapsed() >= STATS_INTERVAL {
+                            let interval_ms = last_stats.elapsed().as_millis() as u32;
                             last_stats = Instant::now();
+                            // FEC status reports say nothing about frames that
+                            // never reached us at all, which is what a socket
+                            // overflow looks like. The host needs this to size
+                            // its parity; report what we counted lost, scaled
+                            // to packets by what a frame costs us on average.
+                            let frames = counters.frames.load(Ordering::Relaxed);
+                            let lost = counters.lost_frames.load(Ordering::Relaxed);
+                            let lost_delta = lost.wrapping_sub(last_lost_reported);
+                            last_lost_reported = lost;
+                            let packets = counters.packets.load(Ordering::Relaxed);
+                            let per_frame = if frames > 0 { packets / frames.max(1) } else { 0 };
+                            if lost_delta > 0 {
+                                let count = lost_delta.saturating_mul(per_frame.max(1)) as u32;
+                                if let Err(e) =
+                                    control.report_loss_stats(count, interval_ms, counters.last_good_frame.load(Ordering::Relaxed))
+                                {
+                                    warn!("could not report video loss: {e}");
+                                } else {
+                                    counters.loss_stats_sent.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
                             // The video loop times keyframe requests from it.
                             if let Some((rtt, variance)) = control.measured_round_trip() {
                                 round_trip.set(rtt, variance);
@@ -314,6 +350,7 @@ impl StreamSession {
                                 idr_requests: counters.recovery.requests(),
                                 rtt_ms: rtt,
                                 rtt_variance_ms: rtt_var,
+                                input_rtt_us,
                                 host_latency_us: counters.host_latency_us.load(Ordering::Relaxed),
                                 host_latency_frames: counters.host_latency_frames.load(Ordering::Relaxed),
                             }));

@@ -132,6 +132,9 @@ pub struct StreamStats {
     pub idr_requests: u64,
     pub rtt_ms: u32,
     pub rtt_variance_ms: u32,
+    /// Most recent client-measured input-direction round trip, in microseconds,
+    /// from the input-echo packet (chain-audit P8). 0 until the first reply lands.
+    pub input_rtt_us: u64,
     /// Running totals of host-reported frame processing latency.
     pub host_latency_us: u64,
     pub host_latency_frames: u64,

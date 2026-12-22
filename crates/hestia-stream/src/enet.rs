@@ -45,6 +45,11 @@ const THROTTLE_ACCELERATION: u32 = 2;
 const THROTTLE_DECELERATION: u32 = 2;
 const DEFAULT_RTT: u32 = 500;
 const PING_INTERVAL: u32 = 500;
+/// Datagrams one [`EnetClient::poll`] pass reads. The receive loop and the
+/// thread's sends share one lock with the input path, so a burst cannot keep
+/// an input packet waiting behind the socket; what is left over is read on the
+/// next pass, which the deadline below already promises to come soon.
+const MAX_DATAGRAMS_PER_POLL: usize = 16;
 /// Moonlight sets the peer timeout to 10 s (`enet_peer_timeout(peer, 2, 10000, 10000)`).
 const TIMEOUT_LIMIT: u32 = 2;
 const TIMEOUT_MINIMUM: u32 = 10_000;
@@ -471,7 +476,7 @@ impl EnetClient {
 
     /// Receives everything pending, sends acks, retransmits, pings. Never blocks.
     pub fn poll(&mut self) -> io::Result<Vec<Event>> {
-        loop {
+        for _ in 0..MAX_DATAGRAMS_PER_POLL {
             match self.socket.recv_from(&mut self.recv_buf) {
                 Ok((len, from)) => {
                     if from != self.remote && !(from.ip() == self.remote.ip() && from.port() == self.remote.port()) {
