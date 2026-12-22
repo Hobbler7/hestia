@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hestia_crypto::stream::cbc_decrypt_pkcs7;
+use hestia_crypto::stream::cbc_decrypt_pkcs7_into;
 use log::{info, warn};
 
 use crate::sink::{AudioFormat, AudioSink};
@@ -34,8 +34,15 @@ const MAX_OUTAGE: u16 = 2000;
 /// The most packets concealed for one gap. A longer outage is left to the
 /// playback buffer, which plays silence and buffers more afterwards.
 const MAX_CONCEALED: usize = 16;
-/// How often waiting packets are checked while nothing arrives.
-const POLL: Duration = Duration::from_millis(5);
+/// How many packet buffers the receive loop keeps for reuse. A few is all the
+/// reorder window plus the released packets ever hold.
+const FREE_SLOTS: usize = 8;
+/// How often waiting packets are checked while nothing arrives. This is only
+/// a safety net: an arrival wakes the socket by itself and releases what has
+/// become inorder, so at the old 5 ms the thread woke 200 times a second to
+/// find nothing, exactly the rate the host sends audio at. It stays under
+/// [`REORDER_WAIT`] so a gap is still given up on close to when it should be.
+const POLL: Duration = Duration::from_millis(20);
 /// A silence between packets long enough to log (packets come every 5 ms
 /// while the host sends audio).
 const QUIET_SPELL: Duration = Duration::from_millis(100);
@@ -74,11 +81,24 @@ pub struct AudioReceiver {
     pub counters: Arc<AudioCounters>,
 }
 
-/// Decrypts one Opus payload. The IV is `be32(rikeyid + seq)` followed by zeros.
+/// Decrypts one Opus payload into `out`. The IV is `be32(rikeyid + seq)`
+/// followed by zeros.
 pub fn decrypt_payload(key: &[u8; 16], key_id: u32, seq: u16, payload: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(payload.len());
+    decrypt_payload_into(key, key_id, seq, payload, &mut out)?;
+    Some(out)
+}
+
+pub fn decrypt_payload_into(
+    key: &[u8; 16],
+    key_id: u32,
+    seq: u16,
+    payload: &[u8],
+    out: &mut Vec<u8>,
+) -> Option<()> {
     let mut iv = [0u8; 16];
     iv[..4].copy_from_slice(&key_id.wrapping_add(seq as u32).to_be_bytes());
-    cbc_decrypt_pkcs7(key, &iv, payload)
+    cbc_decrypt_pkcs7_into(key, &iv, payload, out)
 }
 
 impl AudioReceiver {
@@ -154,6 +174,10 @@ fn receive_loop(
     let mut buf = [0u8; 2048];
     let mut reorder = Reorder::default();
     let mut released = Vec::new();
+    // Packets are copied into one of these instead of allocating per packet:
+    // an Opus packet every 5 ms is 200 allocations a second that all last a
+    // few milliseconds.
+    let mut free: Vec<Vec<u8>> = Vec::with_capacity(FREE_SLOTS);
     let mut last_arrival: Option<Instant> = None;
     let mut quiet_spells = 0u64;
     let mut first = true;
@@ -194,10 +218,18 @@ fn receive_loop(
                 let seq = u16::from_be_bytes([buf[2], buf[3]]);
                 let payload = &buf[RTP_HEADER_LEN..len];
                 // A packet that doesn't decrypt is played as a lost one.
-                let opus = match &cfg.decrypt {
-                    Some((key, key_id)) => decrypt_payload(key, *key_id, seq, payload).unwrap_or_default(),
-                    None => payload.to_vec(),
+                let mut opus = free.pop().unwrap_or_default();
+                let ok = match &cfg.decrypt {
+                    Some((key, key_id)) => decrypt_payload_into(key, *key_id, seq, payload, &mut opus).is_some(),
+                    None => {
+                        opus.clear();
+                        opus.extend_from_slice(payload);
+                        true
+                    }
                 };
+                if !ok {
+                    opus.clear();
+                }
                 reorder.push(seq, opus, now, &mut released);
             }
             Some(_) => continue,
@@ -205,6 +237,11 @@ fn receive_loop(
         }
         for packet in released.drain(..) {
             sink.submit(packet.as_deref().unwrap_or_default());
+            if let Some(packet) = packet {
+                if free.len() < FREE_SLOTS {
+                    free.push(packet);
+                }
+            }
         }
         let s = &reorder.stats;
         counters.lost.store(s.lost, Ordering::Relaxed);
