@@ -245,6 +245,10 @@ impl CustomApplicationHandler for Handler {
                 _ => {}
             }
         }
+        #[cfg(target_os = "linux")]
+        if let (WindowEvent::Resized(_), Some(window)) = (event, _winit_window) {
+            crate::wl_inhibit::set_fullscreen(window.fullscreen().is_some());
+        }
         let Some(controller) = CONTROLLER.get() else {
             return EventResult::Propagate;
         };
@@ -252,6 +256,8 @@ impl CustomApplicationHandler for Handler {
             WindowEvent::KeyboardInput {
                 event, is_synthetic, ..
             } => {
+                #[cfg(target_os = "linux")]
+                crate::wl_inhibit::log_answers();
                 if *is_synthetic {
                     // Keys already held when the window gets the focus back
                     // (the Alt of an Alt+Tab): not pressed in the stream.

@@ -190,6 +190,7 @@ pub struct SettingsForm {
     pub gpu_video: bool,
     pub direct_video: bool,
     pub allow_tearing: bool,
+    pub system_keys: bool,
     pub frame_pacing: i32,
     pub controller_model: i32,
     pub device_motion: bool,
@@ -355,11 +356,17 @@ pub trait View {
     /// (off). While locked, the shell feeds relative motion to
     /// `Controller::stream_mouse_motion`.
     fn set_pointer_capture(&self, on: bool) -> bool;
+    /// Keeps the screen on (`awake`), and sends the desktop's own key
+    /// combinations to the window while it is in full screen
+    /// (`system_keys`). Android's `set_stream_mode` does the first.
+    fn set_stream_guard(&self, awake: bool, system_keys: bool) {
+        let _ = (awake, system_keys);
+    }
 
     // Settings -----------------------------------------------------------
     fn set_settings_host_name(&self, name: String);
     fn set_physical_keyboard(&self, on: bool);
-    fn set_shortcut_labels(&self, labels: [String; 3]);
+    fn set_shortcut_labels(&self, labels: [String; 4]);
     fn set_gamepad_shortcut_labels(&self, labels: [String; 4]);
     /// Close the matching recorder. False if the user already cancelled.
     fn finish_gamepad_recording(&self, which: i32) -> bool;

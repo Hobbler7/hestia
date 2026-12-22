@@ -392,6 +392,9 @@ pub struct StreamSettings {
     /// where the compositor allows it (KWin's "Allow tearing in full
     /// screen"). Pictures can tear; each one shows up to a refresh sooner.
     pub allow_tearing: bool,
+    /// Desktop on Wayland: in full screen, the desktop's own key combinations
+    /// (Alt+Tab, Super) go to the host.
+    pub system_keys: bool,
     pub frame_pacing: FramePacing,
     /// Experimental: when a frame is lost, keep decoding the frames after
     /// it while the keyframe that repairs the picture is on its way. The
@@ -464,6 +467,7 @@ impl Default for StreamSettings {
             gpu_video: true,
             direct_video: true,
             allow_tearing: false,
+            system_keys: true,
             frame_pacing: FramePacing::default(),
             show_video_through_loss: false,
             strict_gpu_only: false,
@@ -561,6 +565,15 @@ impl StreamSettings {
                 "Settings",
                 "tearing",
                 if self.allow_tearing { "allowed" } else { "off" },
+            );
+            r.field(
+                "Settings",
+                "system keys in full screen",
+                if self.system_keys {
+                    "to the host"
+                } else {
+                    "to this desktop"
+                },
             );
         }
     }

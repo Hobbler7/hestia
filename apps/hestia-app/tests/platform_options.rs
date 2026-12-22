@@ -916,6 +916,56 @@ fn linux_controller_source_can_be_changed_with_a_gamepad_and_saved() {
 }
 
 #[test]
+fn system_keys_follow_the_keyboard_shortcuts_on_the_desktop_only() {
+    use slint::platform::{Key, WindowEvent};
+    use std::time::Duration;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_starting(false);
+    ui.set_cfg_physical_keyboard(true);
+    ui.set_screen(3);
+    ui.show().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 6000.0));
+    ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let press = |key: Key| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
+        slint::platform::update_timers_and_animations();
+    };
+    row(&ui, "Open the stream menu", true);
+    row(&ui, "Send system keys to the host", true);
+    assert!(ui.get_cfg_system_keys());
+
+    // To Keyboard shortcuts, then past its four fields.
+    press(Key::DownArrow);
+    for _ in 0..7 {
+        press(Key::PageDown);
+    }
+    for _ in 0..4 {
+        press(Key::DownArrow);
+    }
+    press(Key::Return);
+    assert!(!ui.get_cfg_system_keys());
+    // The controller shortcuts are next, by arrow and by page.
+    press(Key::DownArrow);
+    press(Key::UpArrow);
+    press(Key::Return);
+    assert!(ui.get_cfg_system_keys());
+    press(Key::PageDown);
+    press(Key::UpArrow);
+    press(Key::Return);
+    assert!(!ui.get_cfg_system_keys());
+
+    // Android's system keys cannot be handed over.
+    ui.set_is_android(true);
+    row(&ui, "Open the stream menu", true);
+    row(&ui, "Send system keys to the host", false);
+}
+
+#[test]
 fn the_microphone_is_off_until_turned_on_and_reachable_with_a_gamepad() {
     use slint::platform::{Key, WindowEvent};
     use std::time::Duration;

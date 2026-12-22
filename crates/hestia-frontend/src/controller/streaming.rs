@@ -67,6 +67,8 @@ pub(super) struct ActiveStream {
     input: StreamInput,
     controller_mouse: ControllerMouse,
     pad_shortcuts: [ShortcutState; MAX_CONTROLLERS],
+    /// Full screen takes the desktop's own key combinations.
+    system_keys: bool,
     report: SharedReport,
     decode: Arc<DecodeStats>,
     present: Arc<Presentation>,
@@ -936,6 +938,7 @@ impl Controller {
             input,
             controller_mouse: ControllerMouse::default(),
             pad_shortcuts: Default::default(),
+            system_keys: launched.settings.system_keys,
             report: session_report,
             decode,
             present,
@@ -989,6 +992,7 @@ impl Controller {
             ui.set_session_lines(vec!["Waiting for the first video frame…".into()]);
             c.await_launch_picture(ui, generation, connected);
         });
+        self.apply_stream_guard();
         if pad && view.0 > 0.0 {
             self.push_pad_view();
         }
@@ -1379,6 +1383,7 @@ impl Controller {
                 ui.set_stream_mouse_capture(false);
                 ui.set_stream_microphone(None);
             });
+            c.apply_stream_guard();
             c.drop_ended_stream_notes();
             if let Some(reason) = reason {
                 c.toast(reason);
@@ -1485,6 +1490,8 @@ impl Controller {
             ShortcutAction::Disconnect => self.end_stream(None, None, false),
             ShortcutAction::Stats => self.ui(|ui| ui.set_stream_show_stats(!ui.stream_show_stats())),
             ShortcutAction::MouseCapture => self.toggle_mouse_capture(),
+            // Escape closes it, like the menu's other keys once it is open.
+            ShortcutAction::Menu => self.ui(|ui| ui.set_stream_menu_open(true)),
         }
     }
 
@@ -1520,6 +1527,22 @@ impl Controller {
         if capture {
             self.apply_mouse_capture(false);
         }
+        self.apply_stream_guard();
+    }
+
+    /// Asks the shell for what the stream needs from the desktop now: the
+    /// screen on while there is one, and in full screen the desktop's own key
+    /// combinations while it has the keyboard.
+    fn apply_stream_guard(self: &Shared) {
+        let c = self.clone();
+        self.ui(move |ui| {
+            // Read here: requests may wait in the UI queue.
+            let (awake, system_keys) = c
+                .active_stream()
+                .as_ref()
+                .map_or((false, false), |a| (true, a.system_keys && a.input.focused));
+            ui.set_stream_guard(awake, system_keys);
+        });
     }
 
     /// Returns Android controllers to neutral while the stream is in PiP.
@@ -2024,10 +2047,19 @@ impl Controller {
     }
 
     pub fn toggle_fullscreen(self: &Shared) {
-        self.ui(|ui| {
+        let menu = self
+            .active_stream()
+            .as_ref()
+            .map(|a| a.out.shortcuts.get(ShortcutAction::Menu).label());
+        let c = self.clone();
+        self.ui(move |ui| {
             let on = !ui.stream_fullscreen();
             ui.set_window_fullscreen(on);
             ui.set_stream_fullscreen(on);
+            // The way back: the host gets every other key.
+            if let (true, Some(menu)) = (on, menu) {
+                c.toast(format!("Full screen. {menu} opens the menu."));
+            }
         });
     }
 
@@ -2164,6 +2196,23 @@ mod tests {
         assert_eq!(route_key(&keys, &mut swallowed, q, false, NONE), KeyRoute::Swallow);
         assert_eq!(route_key(&keys, &mut swallowed, q, true, NONE), KeyRoute::Host);
         assert_eq!(route_key(&keys, &mut swallowed, q, false, NONE), KeyRoute::Host);
+    }
+
+    #[test]
+    fn the_menu_has_a_shortcut_of_its_own() {
+        use hestia_core::stream::input::vk;
+        let keys = Shortcuts::default();
+        let mut swallowed = HashSet::new();
+        let m = b'M' as u16;
+        assert_eq!(
+            route_key(&keys, &mut swallowed, m, true, ALL),
+            KeyRoute::Run(ShortcutAction::Menu)
+        );
+        assert_eq!(route_key(&keys, &mut swallowed, m, false, NONE), KeyRoute::Swallow);
+        // Keys the desktop hands over are the host's like any other.
+        for key in [vk::TAB, vk::LWIN, vk::ESCAPE] {
+            assert_eq!(route_key(&keys, &mut swallowed, key, true, NONE), KeyRoute::Host);
+        }
     }
 
     #[test]

@@ -549,11 +549,17 @@ impl View for SlintView<'_> {
     fn set_physical_keyboard(&self, on: bool) {
         self.0.set_cfg_physical_keyboard(on);
     }
-    fn set_shortcut_labels(&self, labels: [String; 3]) {
-        let [disconnect, stats, capture] = labels;
+    #[cfg(target_os = "linux")]
+    fn set_stream_guard(&self, awake: bool, system_keys: bool) {
+        crate::wl_inhibit::set(self.0.window(), awake, system_keys);
+    }
+
+    fn set_shortcut_labels(&self, labels: [String; 4]) {
+        let [disconnect, stats, capture, menu] = labels;
         self.0.set_cfg_shortcut_disconnect(disconnect.into());
         self.0.set_cfg_shortcut_stats(stats.into());
         self.0.set_cfg_shortcut_capture(capture.into());
+        self.0.set_cfg_shortcut_menu(menu.into());
     }
     fn set_gamepad_shortcut_labels(&self, labels: [String; 4]) {
         self.0.set_cfg_gamepad_shortcuts(strings(labels.into()));
@@ -599,6 +605,7 @@ impl View for SlintView<'_> {
         w.set_cfg_gpu_video(form.gpu_video);
         w.set_cfg_direct_video(form.direct_video);
         w.set_cfg_allow_tearing(form.allow_tearing);
+        w.set_cfg_system_keys(form.system_keys);
         w.set_cfg_controller_model(form.controller_model);
         w.set_cfg_device_motion(form.device_motion);
         w.set_cfg_frame_pacing(form.frame_pacing);
@@ -643,6 +650,7 @@ impl View for SlintView<'_> {
             gpu_video: w.get_cfg_gpu_video(),
             direct_video: w.get_cfg_direct_video(),
             allow_tearing: w.get_cfg_allow_tearing(),
+            system_keys: w.get_cfg_system_keys(),
             controller_model: w.get_cfg_controller_model(),
             device_motion: w.get_cfg_device_motion(),
             frame_pacing: w.get_cfg_frame_pacing(),
