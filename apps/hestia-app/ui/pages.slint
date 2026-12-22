@@ -1558,6 +1558,7 @@ export component SettingsPage inherits Page {
     in-out property <bool> navigation-sounds;
     in property <bool> theme-save-failed;
     in-out property <bool> allow-tearing;
+    in-out property <bool> system-keys;
     in-out property <int> controller-model;
     in-out property <bool> device-motion;
     in-out property <int> frame-pacing;
@@ -1571,6 +1572,7 @@ export component SettingsPage inherits Page {
     in-out property <string> shortcut-disconnect;
     in-out property <string> shortcut-stats;
     in-out property <string> shortcut-capture;
+    in-out property <string> shortcut-menu;
     callback update-shortcut(int, string);
     in property <[string]> gamepad-shortcuts;
     in property <bool> desktop-gamepads;
@@ -1587,8 +1589,8 @@ export component SettingsPage inherits Page {
     in property <bool> mouse-capture-available;
     callback clear-gamepad(int);
     private property <[string]> gamepad-actions: root.mouse-capture-available
-        ? ["Disconnect", "Toggle statistics", "Toggle controller mouse", "Toggle mouse capture"]
-        : ["Disconnect", "Toggle statistics", "Toggle controller mouse"];
+        ? ["Disconnect", "Toggle statistics", "Toggle controller mouse", "Open the stream menu", "Toggle mouse capture"]
+        : ["Disconnect", "Toggle statistics", "Toggle controller mouse", "Open the stream menu"];
     private property <int> gamepad-row: 50;
     in property <bool> touch-controls;
     // The PyroWave decoder renders planar frames, including on Android.
@@ -1656,6 +1658,9 @@ export component SettingsPage inherits Page {
     property <int> hdr-game-mapping-row: 43;
     property <int> media-encryption-row: 44;
     property <int> microphone-row: 29;
+    property <int> menu-shortcut-row: 30;
+    // Above the rows counted from gamepad-row, below the profiles' (100…).
+    property <int> system-keys-row: 90;
     property <[string]> media-encryption-names: ["Automatic", "Host requirements only", "Prefer encryption", "Require encryption"];
     property <string> custom-text;
     property <string> profile-text;
@@ -1670,7 +1675,7 @@ export component SettingsPage inherits Page {
     // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28),
     // Strict GPU-only (48), Vulkan Video decoding (49, desktop), 9…14,
     // Vulkan Video (47), Host audio (16), Microphone (29), Media encryption (44), Optimize (17), 18,
-    // saved profiles (100…), keyboard shortcuts (25…27), controller shortcuts, tester, deadzones and source (50…56), Report (20),
+    // saved profiles (100…), keyboard shortcuts (25…27, 30, 90), controller shortcuts, tester, deadzones and source (50…56), Report (20),
     // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33) once unlocked.
     property <int> nav: -1;
     focus-first => {
@@ -1753,6 +1758,10 @@ export component SettingsPage inherits Page {
             && i != 15;
     }
     pure function step(from: int, dir: int) -> int {
+        if (from == 27 && dir > 0) { return root.menu-shortcut-row; }
+        if (from == root.menu-shortcut-row) { return dir < 0 ? 27 : root.android ? root.gamepad-row : root.system-keys-row; }
+        if (from == root.system-keys-row) { return dir < 0 ? root.menu-shortcut-row : root.gamepad-row; }
+        if (from == root.gamepad-row && dir < 0 && root.physical-keyboard) { return root.android ? root.menu-shortcut-row : root.system-keys-row; }
         if (from == root.vulkan-video-row) { return dir > 0 ? 16 : 14; }
         if ((from == 14 && dir > 0) || (from == 16 && dir < 0)) { return root.vulkan-video-row; }
         if (from == root.microphone-row) { return dir > 0 ? root.media-encryption-row : 16; }
@@ -1819,9 +1828,9 @@ export component SettingsPage inherits Page {
         if (from == 18 || from >= 100) { return forward ? root.theme-row : -3; }
         if (from == root.theme-row || from == root.sounds-row) { return forward ? root.launch-row : first == 18 ? 18 : -3; }
         if (from == root.launch-row || from == root.preview-row) { return forward ? 0 : root.theme-row; }
+        if ((from >= 25 && from <= 27) || from == root.menu-shortcut-row || from == root.system-keys-row) { return forward ? root.gamepad-row : 16; }
         if (from >= root.controller-tester-row) { return forward ? 20 : root.gamepad-row; }
         if (from >= root.gamepad-row) { return forward ? (root.tester-available ? root.controller-tester-row : 20) : root.physical-keyboard ? 25 : 16; }
-        if (from >= 25 && from <= 27) { return forward ? root.gamepad-row : 16; }
         if (from == 16 || from == 17 || from == root.microphone-row || from == root.media-encryption-row) { return forward ? shortcuts : 12; }
         if ((from >= 12 && from <= 14) || from == root.vulkan-video-row) { return forward ? 16 : 9; }
         if (from >= 9 && from <= 11) { return forward ? 12 : 7; }
@@ -2390,7 +2399,7 @@ export component SettingsPage inherits Page {
                         SwitchRow {
                             label: "Menu button";
                             hint: root.android ? (root.touch-controls ? "Back opens the menu. A 3-finger tap opens the keyboard" : "Back opens the menu")
-                                : "Escape opens the stream menu";
+                                : root.shortcut-menu + " opens the stream menu";
                             checked <=> root.show-menu-button;
                             want-focus: root.at(11);
                             nav(k) => {
@@ -2562,6 +2571,24 @@ export component SettingsPage inherits Page {
                             submit(t) => {
                                 root.update-shortcut(2, t);
                             }
+                        }
+                        FieldRow {
+                            label: "Open the stream menu";
+                            placeholder: "Ctrl+Alt+Shift+M";
+                            action: "Apply";
+                            text <=> root.shortcut-menu;
+                            want-focus: root.at(root.menu-shortcut-row);
+                            nav(k) => { return root.move(root.menu-shortcut-row, k); }
+                            entered => { root.nav = root.menu-shortcut-row; }
+                            submit(t) => { root.update-shortcut(3, t); }
+                        }
+                        if !root.android: SwitchRow {
+                            label: "Send system keys to the host";
+                            hint: "In full screen on Wayland, Alt+Tab, Super and other desktop shortcuts go to the host. Opening the stream menu gives them back";
+                            checked <=> root.system-keys;
+                            want-focus: root.at(root.system-keys-row);
+                            nav(k) => { return root.move(root.system-keys-row, k); }
+                            entered => { root.nav = root.system-keys-row; }
                         }
                     }
 
