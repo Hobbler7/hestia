@@ -169,11 +169,15 @@ pub struct SettingsForm {
     pub bitrate_mbps: f32,
     pub metered_bitrate_mbps: f32,
     pub codec: i32,
-    /// Which `codec_options` entry is PyroWave, or `None` when the device
-    /// cannot use it. The settings UI blocks the adaptive bitrate for
-    /// PyroWave (no measured band): `codec == pyrowave_index` means the live
-    /// selection is the one codec Auto must not apply to.
+    /// Which `codec_options` entry is PyroWave, or `None` when the list
+    /// carries no PyroWave entry at all. The settings UI blocks the adaptive
+    /// bitrate for PyroWave (no measured band): `codec == pyrowave_index`
+    /// means the live selection is the one codec Auto must not apply to.
     pub pyrowave_index: Option<i32>,
+    /// Whether the runtime probe found a usable PyroWave decode device. When
+    /// false the list keeps the entry but marks it unsupported (a greyed
+    /// "PyroWave (unsupported)" label) and selection of it is blocked.
+    pub pyrowave_supported: bool,
     pub audio: i32,
     pub video_range: i32,
     pub hdr_game_mapping: bool,

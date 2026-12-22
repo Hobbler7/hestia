@@ -584,6 +584,7 @@ impl View for SlintView<'_> {
         w.set_cfg_metered_bitrate(form.metered_bitrate_mbps);
         w.set_cfg_codec(form.codec);
         w.set_cfg_pyrowave_index(form.pyrowave_index.unwrap_or(-1));
+        w.set_cfg_pyrowave_supported(form.pyrowave_supported);
         w.set_cfg_audio(form.audio);
         w.set_cfg_video_range(form.video_range);
         w.set_cfg_hdr_game_mapping(form.hdr_game_mapping);
@@ -630,6 +631,7 @@ impl View for SlintView<'_> {
             metered_bitrate_mbps: w.get_cfg_metered_bitrate(),
             codec: w.get_cfg_codec(),
             pyrowave_index: (w.get_cfg_pyrowave_index() >= 0).then(|| w.get_cfg_pyrowave_index()),
+            pyrowave_supported: w.get_cfg_pyrowave_supported(),
             audio: w.get_cfg_audio(),
             video_range: w.get_cfg_video_range(),
             hdr_game_mapping: w.get_cfg_hdr_game_mapping(),

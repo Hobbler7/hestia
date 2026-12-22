@@ -133,6 +133,9 @@ export component ChoiceRow inherits RowBase {
     in property <[string]> options;
     in-out property <int> index;
     in property <string> empty-value;
+    /// An option that must not be chosen: greyed out, and left/right steps
+    /// jump over it. -1 (the default) disables nothing.
+    in property <int> disabled-index: -1;
     private property <string> value: root.index >= 0 && root.index < root.options.length ? root.options[root.index] : root.empty-value;
     // The user stepped to another value with left / right.
     callback picked(int);
@@ -147,13 +150,20 @@ export component ChoiceRow inherits RowBase {
     }
     key(k) => {
         if (k == Key.LeftArrow && root.index > 0) {
-            root.index -= 1;
-            root.picked(root.index);
+            // Step over the disabled entry, if the neighbour is it.
+            let next = root.index - 1 == root.disabled-index ? root.index - 2 : root.index - 1;
+            if (next >= 0) {
+                root.index = next;
+                root.picked(next);
+            }
             return true;
         }
         if (k == Key.RightArrow && root.index < root.options.length - 1) {
-            root.index += 1;
-            root.picked(root.index);
+            let next = root.index + 1 == root.disabled-index ? root.index + 2 : root.index + 1;
+            if (next < root.options.length) {
+                root.index = next;
+                root.picked(next);
+            }
             return true;
         }
         return k == Key.LeftArrow || k == Key.RightArrow;
@@ -184,7 +194,7 @@ export component ChoiceRow inherits RowBase {
                 min-width: min(root.value-min-width, self.max-width);
                 max-width: root.width * 0.42;
                 text: root.value;
-                color: Theme.text;
+                color: root.index == root.disabled-index ? Theme.muted : Theme.text;
                 font-size: Theme.body-size;
                 font-weight: 600;
                 vertical-alignment: center;
@@ -216,9 +226,9 @@ export component BitrateRow inherits RowBase {
     /// high end (the maximum rate). Empty means no caption on that end.
     in property <string> low-label: "";
     in property <string> high-label: "";
-    /// Whether the low end accepts the zero marker (Auto). PyroWave has no
-    /// adaptive band, so its selection sets this false and the low end stays
-    /// a plain minimum.
+    /// Whether the low end accepts the zero marker — the main row's Auto,
+    /// the metered row's Off. PyroWave has no adaptive band, so its selection
+    /// sets this false and the low end stays a plain minimum.
     in property <bool> auto-enabled: true;
     in-out property <float> value;
     callback moved(float);
@@ -737,12 +747,15 @@ export component ProfileRow inherits RowBase {
 component OptionItem inherits Focusable {
     in property <string> text;
     in property <bool> selected;
+    /// Unselectable: muted text, no hover feedback, clicks ignored.
+    in property <bool> disabled;
 
     accessible-role: button;
     accessible-label: root.text;
     height: Theme.control-height + 4px;
     border-radius: Theme.radius-sm;
-    background: root.pressed ? Theme.border : (root.focused || root.hovered ? Theme.card-hover : Theme.card.transparentize(1));
+    background: root.disabled ? transparent
+        : root.pressed ? Theme.border : (root.focused || root.hovered ? Theme.card-hover : Theme.card.transparentize(1));
     border-width: root.focused ? 2px : 0px;
     border-color: Theme.accent;
     drop-shadow-blur: 14px;
@@ -755,7 +768,7 @@ component OptionItem inherits Focusable {
         Text {
             horizontal-stretch: 1;
             text: root.text;
-            color: root.selected ? Theme.accent : Theme.text;
+            color: root.disabled ? Theme.muted : root.selected ? Theme.accent : Theme.text;
             font-size: Theme.body-size + 1px;
             font-weight: root.selected ? 700 : 500;
             vertical-alignment: center;
@@ -779,6 +792,9 @@ export component OptionSheet inherits Rectangle {
     in property <string> description;
     in property <[string]> options;
     in property <int> current;
+    /// An option that must not be chosen: muted, jumped over by the arrow
+    /// keys, and inert to taps and Return. -1 (the default) disables nothing.
+    in property <int> disabled-index: -1;
     callback picked(int);
     callback dismissed();
 
@@ -816,15 +832,23 @@ export component OptionSheet inherits Rectangle {
                 for option[i] in root.options: OptionItem {
                     text: option;
                     back-action: i == root.cancel-index;
+                    disabled: i == root.disabled-index;
                     selected: i == root.current;
                     want-focus: i == root.hi;
                     nav(k) => {
                         if (k == Key.UpArrow && i > 0) {
-                            root.hi = i - 1;
+                            // Step over the disabled entry, if the neighbour is it.
+                            let prev = i - 1 == root.disabled-index ? i - 2 : i - 1;
+                            if (prev >= 0) {
+                                root.hi = prev;
+                            }
                             return true;
                         }
                         if (k == Key.DownArrow && i < root.options.length - 1) {
-                            root.hi = i + 1;
+                            let next = i + 1 == root.disabled-index ? i + 2 : i + 1;
+                            if (next < root.options.length) {
+                                root.hi = next;
+                            }
                             return true;
                         }
                         if (k == Key.Back || k == Key.Escape) {
@@ -837,7 +861,9 @@ export component OptionSheet inherits Rectangle {
                         root.hi = i;
                     }
                     clicked => {
-                        root.picked(i);
+                        if (i != root.disabled-index) {
+                            root.picked(i);
+                        }
                     }
                 }
             }

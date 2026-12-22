@@ -331,9 +331,13 @@ export component AppWindow inherits Window {
     in-out property <float> cfg-bitrate: 20;
     in-out property <float> cfg-metered-bitrate: 0;
     in property <[string]> cfg-codec-options;
-    /// Which cfg-codec-options entry is PyroWave, or -1 when the device
-    /// cannot use it. The settings UI blocks the adaptive bitrate for it.
+    /// Which cfg-codec-options entry is PyroWave, or -1 when the list
+    /// carries no PyroWave entry. The settings UI blocks the adaptive
+    /// bitrate for it and greys the entry out when unsupported.
     in property <int> cfg-pyrowave-index: -1;
+    /// Whether the runtime probe found a usable PyroWave decode device. When
+    /// false the PyroWave entry stays listed but greyed and unselectable.
+    in property <bool> cfg-pyrowave-supported: true;
     in-out property <int> cfg-codec: 0;
     in-out property <int> cfg-audio: 0;
     in-out property <int> cfg-video-range;
@@ -957,6 +961,7 @@ export component AppWindow inherits Window {
             fps-options: root.cfg-fps-options;
             codec-names: root.cfg-codec-options;
             pyrowave-index: root.cfg-pyrowave-index;
+            pyrowave-supported: root.cfg-pyrowave-supported;
             preset <=> root.cfg-preset;
             preset-hint: root.cfg-preset-hint;
             video-scale <=> root.cfg-video-scale;

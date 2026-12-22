@@ -1634,11 +1634,20 @@ export component SettingsPage inherits Page {
 
     property <[string]> preset-names: ["Custom", "Fast", "Balanced", "Quality", "Battery saver"];
     in property <[string]> codec-names;
-    /// Which codec-names entry is PyroWave, or -1 when unsupported. PyroWave
-    /// has no adaptive band, so the live selection being PyroWave blocks the
-    /// adaptive bitrate (see the Bitrate row and its editor).
+    /// Which codec-names entry is PyroWave, or -1 when the list carries no
+    /// PyroWave entry. PyroWave has no adaptive band, so the live selection
+    /// being PyroWave blocks the adaptive bitrate (see the Bitrate row and
+    /// its editor).
     in property <int> pyrowave-index;
+    /// Whether the runtime probe found a usable PyroWave decode device. When
+    /// false the entry stays listed but greyed out and unselectable.
+    in property <bool> pyrowave-supported;
     private property <bool> codec-is-pyrowave: root.pyrowave-index >= 0 && root.codec == root.pyrowave-index;
+    /// The codec-names index OptionSheet and ChoiceRow must grey out and
+    /// refuse: the unsupported PyroWave entry, when the list has one.
+    private property <int> disabled-codec-index: root.pyrowave-supported || root.pyrowave-index < 0
+        ? -1
+        : root.pyrowave-index;
     property <[string]> scale-names: ["Fit", "Fill", "Stretch"];
     property <[string]> controller-models: ["Automatic", "Generic", "Xbox 360", "Xbox One", "Xbox Series", "DualShock 4", "DualSense", "Switch Pro"];
     property <[string]> pacing-names: ["Prefer lowest latency", "Balanced", "Smoothest"];
@@ -1890,6 +1899,9 @@ export component SettingsPage inherits Page {
             root.fps = i;
             root.preset = 0;
         } else if (id == 5) {
+            if (i == root.disabled-codec-index) {
+                return; // an unsupported entry can never become the selection
+            }
             root.codec = i;
         } else if (id == 9) {
             root.video-scale = i;
@@ -2207,6 +2219,11 @@ export component SettingsPage inherits Page {
                         if root.android: BitrateRow {
                             label: "Metered bitrate";
                             hint: "Lower the video bitrate request on metered networks";
+                            zero-label: "Off";
+                            low-label: "Off";
+                            high-label: root.maximum-bitrate >= 1000
+                                ? (root.maximum-bitrate / 1000) + " Gbps"
+                                : root.maximum-bitrate + " Mbps";
                             minimum: root.minimum-bitrate;
                             maximum: root.maximum-bitrate;
                             key-step: 0.5;
@@ -2220,6 +2237,7 @@ export component SettingsPage inherits Page {
                             label: "Codec";
                             hint: "Auto picks the best one both sides support";
                             options: root.codec-names;
+                            disabled-index: root.disabled-codec-index;
                             index <=> root.codec;
                             want-focus: root.at(5);
                             nav(k) => {
@@ -2931,6 +2949,7 @@ export component SettingsPage inherits Page {
             : root.sheet == root.media-encryption-row ? root.media-encryption-names
             : root.sheet == root.stats-layout-row ? root.stats-layout-names : root.sheet == root.stats-position-row ? root.stats-position-names
             : root.sheet == 5 ? root.codec-names : root.sheet == 9 ? root.scale-names : root.sheet == 10 ? root.orientation-names : root.sheet == 35 ? root.pacing-names : root.speaker-names;
+        disabled-index: root.sheet == 5 ? root.disabled-codec-index : -1;
         current: root.sheet == root.theme-row ? root.theme : root.sheet == root.launch-row ? root.launch-style
             : root.sheet == 0 ? root.preset : root.sheet == 1 ? root.resolution : root.sheet == 3 ? root.fps
             : root.sheet == root.media-encryption-row ? root.media-encryption
