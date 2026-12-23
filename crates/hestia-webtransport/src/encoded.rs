@@ -424,6 +424,7 @@ async fn send_reliable_track(
     };
     let mut last_keyframe_request = None;
     let mut next_video_sequence = None;
+    let mut needs_keyframe = false;
     tokio::time::timeout(RELIABLE_WRITE_TIMEOUT, stream.write_all(&[tag])).await??;
 
     while let Some(packet) = queue.recv().await {
@@ -433,11 +434,15 @@ async fn send_reliable_track(
             let expired = age >= LIVE_VIDEO_MAX_AGE;
             let gap = next_video_sequence.is_some_and(|expected| expected != packet.sequence);
             next_video_sequence = Some(packet.sequence.wrapping_add(1));
-            if (expired || gap)
+            needs_keyframe |= expired || gap;
+            // A loss during the cooldown is requested when the cooldown ends.
+            // The WebSocket client cannot ask for a keyframe itself.
+            if needs_keyframe
                 && last_keyframe_request.is_none_or(|last| started.duration_since(last) >= EXPIRY_KEYFRAME_INTERVAL)
             {
                 keyframe_requested.store(true, Ordering::Relaxed);
                 last_keyframe_request = Some(started);
+                needs_keyframe = false;
             }
             if expired {
                 counters.expired_video_units.fetch_add(1, Ordering::Relaxed);
@@ -588,6 +593,27 @@ mod tests {
         assert_eq!(video.bytes, b"V");
         assert_eq!(sent.video.submitted, 0);
         assert_eq!(counters.expired_video_units.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn reliable_video_loss_during_the_cooldown_still_requests_a_keyframe() {
+        let (source, sender) = encoded_channel();
+        let producer = async move {
+            let send = async |sequence| {
+                source.try_video(sequence, 0, [1]).unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                source.take_keyframe_request()
+            };
+            assert!(send(0).await, "requested on attach");
+            assert!(send(2).await, "requested after the first gap");
+            let during_cooldown = send(4).await;
+            tokio::time::sleep(EXPIRY_KEYFRAME_INTERVAL).await;
+            let after_cooldown = send(5).await;
+            assert!(during_cooldown || after_cooldown);
+        };
+        let (mut video, mut opus) = (TestStream::default(), TestStream::default());
+        let ((), sent) = tokio::join!(producer, sender.send_reliable(&mut video, &mut opus, || true));
+        sent.unwrap();
     }
 
     #[tokio::test]
