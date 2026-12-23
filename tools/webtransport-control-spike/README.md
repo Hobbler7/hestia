@@ -482,7 +482,11 @@ sampling window.
 Add `--playout` to the sample command to decode the arriving H.264 and
 stereo Opus with WebCodecs. The probe draws video to a canvas and schedules
 audio on a silent Web Audio sink. Both tracks use the source timestamps
-and the same Web Audio clock. The report includes decoder output counts
+and the same Web Audio clock. Chromium's Opus decoder numbers its output
+continuously across missing packets, so each decoded block takes the source
+time of the packet it came from. Opus packets whose start time has already
+passed are skipped before decoding, and the report counts them as
+`audioExpiredBeforeDecode`. The report also includes decoder output counts
 and timing, canvas draws and drops, audio blocks scheduled or missed, and
 audio onset relative to the first canvas draw. The timing ends at the
 canvas and silent Web Audio sink. Encoded-arrival counters remain available
@@ -498,13 +502,9 @@ Add `--audio-worklet` with `--playout` to send decoded PCM to an
 AudioWorklet on the browser's audio rendering thread. The worklet keeps
 source timestamps, preserves gaps, drops blocks whose deadlines have
 passed, and renders the usable tail of partially late blocks. The
-transfer and worklet queue share a 128-block limit. This mode skips
-encoded packets that are at least 120 ms past their source time on the
-playout clock. Even the longest Opus packet would have ended by then.
-The report distinguishes those skips from decoder queue drops and
-render misses. It also records trimmed sample frames and signal onset
-measured in the worklet. Without the flag the probe uses Web Audio
-buffer sources.
+transfer and worklet queue share a 128-block limit. The report also records
+trimmed sample frames and signal onset measured in the worklet. Without the
+flag the probe uses Web Audio buffer sources.
 
 ## Sample a browser controller
 
