@@ -517,6 +517,10 @@ jobs:
       - name: Browser playout and input tests
         run: node --test tools/webtransport-control-spike/browser/*.test.mjs
 
+      - name: Paired browser sampler checks
+        working-directory: tools/webtransport-control-spike/browser
+        run: python3 -m unittest test_paired
+
   # Every push to main replaces the "nightly" pre-release with fresh builds.
   nightly:
     name: Nightly release
