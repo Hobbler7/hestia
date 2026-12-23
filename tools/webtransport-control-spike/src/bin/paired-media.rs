@@ -455,7 +455,12 @@ impl Mirror {
                                 self.opus_decoder.record(&packet);
                             }
                         }
-                        AudioPlayout::Gap { .. } => self.opus_gaps += 1,
+                        AudioPlayout::Gap { .. } => {
+                            self.opus_gaps += 1;
+                            if let Some(playback) = &self.playback {
+                                playback.opus(Route::WebTransport, &[]);
+                            }
+                        }
                     }
                 }
             }

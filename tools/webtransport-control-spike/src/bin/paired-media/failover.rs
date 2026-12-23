@@ -82,6 +82,17 @@ impl VideoHandoff {
     }
 }
 
+impl Media {
+    fn play_opus(&mut self, route: Route, packet: &[u8]) {
+        if packet.is_empty() {
+            return;
+        }
+        self.mirror_opus_units += u64::from(route == Route::WebTransport);
+        self.opus_units += 1;
+        self.opus.record(packet);
+    }
+}
+
 impl Playback {
     pub(super) fn new(mut video: Box<dyn VideoSink>, has_offer: bool) -> Result<Self, String> {
         let requester = Arc::new(Mutex::new(None::<KeyframeRequester>));
@@ -141,7 +152,7 @@ impl Playback {
     pub(super) fn video(&self, route: Route, mut frame: EncodedFrame) -> SubmitResult {
         let mut media = self.lock();
         let now = Instant::now();
-        match media.state.select(route, frame.keyframe, now) {
+        match media.state.select(route, &frame, now) {
             FrameAction::Skip => return SubmitResult::Ok,
             FrameAction::RequestKeyframe => {
                 media.fallback_started.get_or_insert(now);
@@ -169,29 +180,25 @@ impl Playback {
     pub(super) fn opus(&self, route: Route, packet: &[u8]) {
         let mut media = self.lock();
         let now = Instant::now();
-        if !media
-            .audio_handoff
-            .accepts(media.state, media.mirror_video_units != 0, route, now)
-        {
-            return;
-        }
-        match route {
-            Route::WebTransport => {
-                // Opus is selected only after the first complete mirror picture.
-                if media.mirror_opus_units == 0 {
-                    let _ = self.mirror_ready.set(now);
-                }
-                media.mirror_opus_units += 1;
-                media.audio_handoff.note_mirror_packet(now);
-            }
-            Route::GameStream => {
-                if media.audio_handoff.start_game_stream(now) {
-                    media.opus.reset();
+        let video = media.state;
+        // An empty packet is a mirror loss. It only keeps the routes lined up.
+        if media.audio_handoff.accepts(video, route, now) && !packet.is_empty() {
+            match route {
+                Route::WebTransport => media.audio_handoff.note_mirror_packet(now),
+                Route::GameStream => {
+                    if media.audio_handoff.start_game_stream(now) {
+                        media.opus.reset();
+                    }
                 }
             }
+            media.play_opus(route, packet);
         }
-        media.opus_units += 1;
-        media.opus.record(packet);
+        for packet in media.audio_handoff.join_mirror(video, route, packet, now) {
+            media.play_opus(Route::WebTransport, &packet);
+        }
+        if media.audio_handoff.on_mirror() {
+            let _ = self.mirror_ready.set(now);
+        }
     }
 
     pub(super) fn finish(&self) {
