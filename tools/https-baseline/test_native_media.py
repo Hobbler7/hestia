@@ -51,7 +51,8 @@ MIRROR = """== Media route
   GameStream pictures submitted        0
   WebTransport Opus packets submitted  199
   GameStream Opus packets submitted    0
-  first GameStream Opus submitted      1000.00 ms
+  first routed Opus submitted          40.00 ms
+  GameStream Opus resumed              1000.00 ms
   Opus switch gap                      251.25 ms
   Opus resumed before GameStream video  42.50 ms
 """
@@ -64,12 +65,19 @@ class NativeMediaTests(unittest.TestCase):
         self.assertEqual(candidate["video_route"], "webtransport")
         self.assertEqual(candidate["audio_route"], "webtransport")
         self.assertEqual(candidate["audio_skipped_ms"], 16)
-        self.assertEqual(candidate["first_gamestream_opus_ms"], 1000)
+        self.assertEqual(candidate["first_opus_ms"], 40)
+        self.assertEqual(candidate["gamestream_opus_resumed_ms"], 1000)
         self.assertEqual(candidate["opus_switch_gap_ms"], 251.25)
         self.assertEqual(candidate["audio_lead_at_video_handoff_ms"], 42.5)
         self.assertIsNone(baseline["opus_switch_gap_ms"])
         self.assertNotIn("192.0.2.17", json.dumps(candidate))
         self.assertIsNone(pair_error({"gamestream": baseline, "webtransport": candidate}, False, True))
+
+    def test_a_gamestream_start_is_not_a_fallback(self):
+        started = MIRROR.replace("submitted        0", "submitted        2").replace("submitted    0", "submitted    9")
+        started += "  GameStream pictures at the start     2\n  GameStream Opus packets at the start  9\n"
+        candidate = read_report(REPORT.replace("== Log", started + "== Log"))
+        self.assertEqual((candidate["video_route"], candidate["audio_route"]), ("webtransport", "webtransport"))
 
     def test_mixed_routes_are_retained_only_in_fallback_comparison(self):
         baseline = read_report(REPORT)

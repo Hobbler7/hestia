@@ -383,10 +383,12 @@ decoder work disabled.
 
 ### Exercise one decoder pair with GameStream fallback
 
-Add `--failover` to the native software-decode invocation. Once WebTransport
-delivers a keyframe, the probe feeds its H.264 and stereo Opus into one decoder
-pair. During an unavailable offer or a 250 ms video stall, it takes the next
-GameStream keyframe. Once mirrored video has played and fallback begins,
+Add `--failover` to the native software-decode invocation. GameStream feeds
+one H.264 and stereo Opus decoder pair from the start. Once WebTransport
+delivers a keyframe and is at most two pictures behind, it takes over video at
+the next picture, then audio at the next packet. The probe matches the routes
+by their encoded bytes, because each numbers its media separately. During a
+250 ms video stall, it takes the next GameStream keyframe. Once mirrored video has played and fallback begins,
 healthy WebTransport Opus can continue while video waits. If mirror Opus has
 been silent for at least 120 ms, the next GameStream Opus packet switches
 audio early and resets the decoder. Each track keeps GameStream once it

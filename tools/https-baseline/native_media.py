@@ -44,9 +44,10 @@ def milliseconds(fields, name):
     return value if value is not None and math.isfinite(value) else None
 
 
-def track_route(game, mirror):
+def track_route(game, mirror, start=None):
+    # Every stream starts on GameStream. Only what it played later is a fallback.
     if mirror:
-        return "mixed" if game else "webtransport"
+        return "mixed" if game != (start or 0) else "webtransport"
     return "gamestream" if game else "none"
 
 
@@ -101,8 +102,10 @@ def read_report(text):
         "configuration": configuration,
         # False when Hermes had no WebTransport listener, None for a sample that didn't ask.
         "webtransport_offered": offer != "GameStream" if offer else None,
-        "video_route": track_route(game_frames, mirror_frames),
-        "audio_route": track_route(game_packets, mirror_packets),
+        "video_route": track_route(game_frames, mirror_frames, numeric(media, "GameStream pictures at the start")),
+        "audio_route": track_route(
+            game_packets, mirror_packets, numeric(media, "GameStream Opus packets at the start"),
+        ),
         "gamestream_pictures": game_frames,
         "webtransport_pictures": mirror_frames,
         "gamestream_opus_packets": game_packets,
@@ -112,7 +115,8 @@ def read_report(text):
         "decoder_errors": numeric(decoder, "errors"),
         "decoded_opus_packets": numeric(playback, "packets decoded"),
         "audio_decode_errors": numeric(playback, "decode errors"),
-        "first_gamestream_opus_ms": milliseconds(media, "first GameStream Opus submitted"),
+        "first_opus_ms": milliseconds(media, "first routed Opus submitted"),
+        "gamestream_opus_resumed_ms": milliseconds(media, "GameStream Opus resumed"),
         "opus_switch_gap_ms": milliseconds(media, "Opus switch gap"),
         "audio_lead_at_video_handoff_ms": milliseconds(media, "Opus resumed before GameStream video"),
         "audio_underrun_ms": numeric(playback, "buffer underruns", r"[0-9]+ \(([0-9]+) ms of silence\)"),

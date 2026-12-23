@@ -119,9 +119,11 @@ over WebTransport. Use `--expect-fallback` for a blocked UDP run and block
 only the `hestia_webtransport_port` UDP port, since GameStream media also
 uses UDP. That comparison requires a WebTransport offer from the host and
 GameStream delivery in the candidate, and groups partial and full fallback
-by the observed video and audio routes. The sample includes the first
-GameStream Opus submission from launch, the gap from the last WebTransport
-Opus packet to that first GameStream packet, and audio's lead over the
+by the observed video and audio routes. Pictures and packets GameStream
+plays before WebTransport takes over do not count as a fallback. The sample
+includes the first Opus submission from launch, the time GameStream Opus
+resumed, the gap from the last WebTransport Opus packet to that packet, and
+audio's lead over the
 GameStream video handoff when the CLI measures those timings. The command
 exits with status 1 when any pair fails its checks.
 
