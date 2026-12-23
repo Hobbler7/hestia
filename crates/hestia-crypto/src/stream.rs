@@ -83,12 +83,7 @@ pub fn cbc_decrypt_pkcs7(key: &[u8; 16], iv: &[u8; 16], ciphertext: &[u8]) -> Op
 /// The same, writing into a buffer the caller owns so the audio path can
 /// reuse one per packet instead of allocating one per packet. `out` is
 /// cleared first.
-pub fn cbc_decrypt_pkcs7_into(
-    key: &[u8; 16],
-    iv: &[u8; 16],
-    ciphertext: &[u8],
-    out: &mut Vec<u8>,
-) -> Option<()> {
+pub fn cbc_decrypt_pkcs7_into(key: &[u8; 16], iv: &[u8; 16], ciphertext: &[u8], out: &mut Vec<u8>) -> Option<()> {
     if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
         return None;
     }

@@ -278,7 +278,10 @@ impl StreamInput {
     /// sample: at most one interval of lag, never a lost delta.
     pub(crate) fn relative_motion(&mut self, dx: f64, dy: f64, now: Instant) -> Option<InputEvent> {
         self.collect_motion(dx, dy);
-        if self.last_motion.is_some_and(|sent| now.duration_since(sent) < MOTION_INTERVAL) {
+        if self
+            .last_motion
+            .is_some_and(|sent| now.duration_since(sent) < MOTION_INTERVAL)
+        {
             return None;
         }
         self.take_motion(now)
@@ -933,7 +936,10 @@ mod tests {
         let now = Instant::now();
         // The first sample goes at once; the ones inside the interval wait and
         // arrive together with it once the interval has passed.
-        assert_eq!(input.relative_motion(2.0, 0.0, now), Some(InputEvent::MouseMove { dx: 2, dy: 0 }));
+        assert_eq!(
+            input.relative_motion(2.0, 0.0, now),
+            Some(InputEvent::MouseMove { dx: 2, dy: 0 })
+        );
         assert_eq!(input.relative_motion(1.0, 0.0, now), None);
         assert_eq!(input.relative_motion(0.5, 3.0, now), None);
         assert_eq!(

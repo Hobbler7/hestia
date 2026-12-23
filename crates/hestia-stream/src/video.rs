@@ -1342,7 +1342,10 @@ impl KeyframeGate {
 enum Datagram {
     /// `slot` indexes this receiver's own buffers, so the caller can decrypt
     /// in place before reading the bytes back.
-    Packet { slot: usize, len: usize },
+    Packet {
+        slot: usize,
+        len: usize,
+    },
     Idle,
     Error(io::Error),
 }
@@ -1491,7 +1494,10 @@ struct DatagramReader {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 impl DatagramReader {
     fn new(socket: UdpSocket, size: usize) -> Self {
-        Self { socket, slot: vec![0u8; size] }
+        Self {
+            socket,
+            slot: vec![0u8; size],
+        }
     }
 
     fn slot(&mut self, _index: usize) -> &mut [u8] {
@@ -1629,7 +1635,9 @@ fn receive_loop(
         // loop runs once per datagram.
         let outputs = {
             let mut outputs = assembler.expire(now);
-            if let Some((packet, info)) = packet.and_then(|packet| assembler.packet_info(packet).map(|info| (packet, info))) {
+            if let Some((packet, info)) =
+                packet.and_then(|packet| assembler.packet_info(packet).map(|info| (packet, info)))
+            {
                 activity.received(now);
                 outputs.extend(assembler.add_shard(packet, info, now));
             }

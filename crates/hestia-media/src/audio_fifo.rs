@@ -322,17 +322,13 @@ pub fn fill<T: Copy>(
         if played < wanted {
             let dry = (wanted - played) as u64;
             if fifo.ending {
-                fifo.stats
-                    .ending_silence_frames
-                    .fetch_add(dry, Relaxed);
+                fifo.stats.ending_silence_frames.fetch_add(dry, Relaxed);
             } else {
                 if !fifo.priming {
                     fifo.priming = true;
                     fifo.underrun();
                 }
-                fifo.stats
-                    .underrun_silence_frames
-                    .fetch_add(dry, Relaxed);
+                fifo.stats.underrun_silence_frames.fetch_add(dry, Relaxed);
             }
             out[played * channels..].fill(silence);
         }

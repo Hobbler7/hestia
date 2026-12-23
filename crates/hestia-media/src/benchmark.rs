@@ -494,10 +494,7 @@ fn measure(
                 // poll step is well below a frame period so the wait for an
                 // output is not quantized upward by a millisecond at a time.
                 let next = if input < target { due } else { drain_until };
-                thread::sleep(
-                    next.saturating_duration_since(Instant::now())
-                        .min(POLL_STEP),
-                );
+                thread::sleep(next.saturating_duration_since(Instant::now()).min(POLL_STEP));
             }
             drained
         };

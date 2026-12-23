@@ -239,7 +239,9 @@ fn settings_form_with(s: &StreamSettings, native: Option<(u32, u32, u32)>, pyrow
         }),
         // Always the index into codec_options now; the UI blocks Auto for
         // that codec and greys the entry out when unsupported.
-        pyrowave_index: client_codecs().position(|c| c == CodecPreference::PyroWave).map(|i| i as i32),
+        pyrowave_index: client_codecs()
+            .position(|c| c == CodecPreference::PyroWave)
+            .map(|i| i as i32),
         pyrowave_supported,
         audio: index(AUDIO_LAYOUTS.iter().position(|&a| a == s.audio)),
         video_range: index(VideoRange::ALL.iter().position(|&mode| mode == s.video_range)),
@@ -532,7 +534,10 @@ mod mode_tests {
         form.bitrate_mbps = 0.0; // the adaptive marker
         let s = settings_from_form(&form, &base);
         assert_eq!(s.codec, CodecPreference::PyroWave);
-        assert_eq!(s.bitrate_kbps, pyrowave_fallback_kbps(base.width, base.height, base.fps));
+        assert_eq!(
+            s.bitrate_kbps,
+            pyrowave_fallback_kbps(base.width, base.height, base.fps)
+        );
         assert_ne!(s.bitrate_kbps, 0, "the marker must not survive a PyroWave selection");
         // A fixed rate is untouched, and other codecs keep the marker.
         form.bitrate_mbps = 15.0;

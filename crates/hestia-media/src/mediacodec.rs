@@ -774,8 +774,7 @@ impl Running {
         // SAFETY: MaybeUninit<u8> and u8 have the same size and alignment, the
         // destination is writable memory owned by the codec input buffer, and
         // `data.len()` bytes of it are checked to exist just above.
-        unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), data.len()) }
-            .copy_from_slice(data);
+        unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), data.len()) }.copy_from_slice(data);
         self.pts_us += self.frame_us;
         self.codec
             .queue_input_buffer(input, 0, data.len(), self.pts_us, 0)
@@ -999,12 +998,7 @@ impl Running {
                         .flatten();
                     let Some(mut timing) = timing else {
                         if !is_config {
-                            Self::note_unmatched_output(
-                                &mut self.pending,
-                                &mut self.unmatched_logged,
-                                pts,
-                                stats,
-                            );
+                            Self::note_unmatched_output(&mut self.pending, &mut self.unmatched_logged, pts, stats);
                         }
                         self.codec
                             .release_output_buffer(buffer, false)
@@ -1131,12 +1125,7 @@ impl Running {
                         .flatten();
                     let Some(mut timing) = timing else {
                         if !is_config {
-                            Self::note_unmatched_output(
-                                &mut self.pending,
-                                &mut self.unmatched_logged,
-                                pts,
-                                stats,
-                            );
+                            Self::note_unmatched_output(&mut self.pending, &mut self.unmatched_logged, pts, stats);
                         }
                         self.codec
                             .release_output_buffer(buffer, false)

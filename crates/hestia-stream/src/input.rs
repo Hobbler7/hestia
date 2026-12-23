@@ -511,12 +511,11 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
             // button transitions by XOR against its last applied state, so a
             // lost release clears on the next pen packet or on the reliable
             // phase change, but a lost press would not self-heal.
-            let delivery =
-                if matches!(phase, TouchPhase::Move | TouchPhase::Hover) && *buttons == 0 {
-                    Delivery::Unsequenced
-                } else {
-                    Delivery::Reliable
-                };
+            let delivery = if matches!(phase, TouchPhase::Move | TouchPhase::Hover) && *buttons == 0 {
+                Delivery::Unsequenced
+            } else {
+                Delivery::Reliable
+            };
             one(CHANNEL_PEN, packet(SS_PEN, &body), delivery)
         }
         InputEvent::GamepadArrival { index, info } => {

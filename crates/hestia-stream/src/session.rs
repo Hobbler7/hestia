@@ -224,7 +224,11 @@ impl StreamSession {
         // sessions report the controller's current value instead; a band-less
         // codec in adaptive mode reports nothing (the host's default, which
         // the client never learns).
-        let launch_target_kbps = if config.bitrate_kbps > 0 { Some(config.bitrate_kbps) } else { None };
+        let launch_target_kbps = if config.bitrate_kbps > 0 {
+            Some(config.bitrate_kbps)
+        } else {
+            None
+        };
         let supervisor = {
             let control = control.clone();
             let stop = stop.clone();
@@ -375,9 +379,11 @@ impl StreamSession {
                             let per_frame = if frames > 0 { packets / frames.max(1) } else { 0 };
                             if lost_delta > 0 {
                                 let count = lost_delta.saturating_mul(per_frame.max(1)) as u32;
-                                if let Err(e) =
-                                    control.report_loss_stats(count, interval_ms, counters.last_good_frame.load(Ordering::Relaxed))
-                                {
+                                if let Err(e) = control.report_loss_stats(
+                                    count,
+                                    interval_ms,
+                                    counters.last_good_frame.load(Ordering::Relaxed),
+                                ) {
                                     warn!("could not report video loss: {e}");
                                 } else {
                                     counters.loss_stats_sent.fetch_add(1, Ordering::Relaxed);
@@ -419,7 +425,10 @@ impl StreamSession {
                                     if let Some(change) = controller.tick(&sample) {
                                         info!(
                                             "adaptive bitrate: {} -> {} kbps ({}, rtt {} ms)",
-                                            change.from_kbps, change.to_kbps, change.trigger.as_str(), change.rtt_ms
+                                            change.from_kbps,
+                                            change.to_kbps,
+                                            change.trigger.as_str(),
+                                            change.rtt_ms
                                         );
                                         if let Err(e) = control.report_bitrate(change.to_kbps) {
                                             warn!("could not send the recommended bitrate: {e}");

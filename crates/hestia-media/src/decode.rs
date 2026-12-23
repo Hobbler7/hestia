@@ -731,8 +731,8 @@ fn decode_loop(
     // pictures inside itself keeps its input buffers full, so the queue-age
     // watchdog only sees the backlog after tens of seconds. Codec latency
     // shows it within a few pictures of forming.
-    let held_threshold_us = (HELD_FRAMETIME_BUDGET as u64 * 1_000_000 / u64::from(fps.max(1)))
-        .max(HELD_FLOOR.as_micros() as u64);
+    let held_threshold_us =
+        (HELD_FRAMETIME_BUDGET as u64 * 1_000_000 / u64::from(fps.max(1))).max(HELD_FLOOR.as_micros() as u64);
     let mut over_streak = 0u32;
     // Peak latency of the current over-threshold run, and the session's
     // largest peak from runs that self-recovered (see HELD_TAIL_MARGIN_*).
@@ -747,7 +747,7 @@ fn decode_loop(
     let mut tail_peak_at: Option<Instant> = None;
     // Sustained-mean watch (see HELD_SUSTAINED_WINDOW): the rolling
     // codec-latency mean the learned tail cannot mask.
-    let sustained_window = ((HELD_SUSTAINED_WINDOW.as_micros() as u64 * u64::from(fps.max(1))))
+    let sustained_window = (HELD_SUSTAINED_WINDOW.as_micros() as u64 * u64::from(fps.max(1)))
         .div_ceil(1_000_000)
         .max(4) as usize;
     let mut sustained_ring = vec![0u64; sustained_window];
@@ -758,7 +758,7 @@ fn decode_loop(
     // handed to the decoder whose output has not arrived. The held streak
     // can only judge pictures that come out, so a decoder that stops
     // emitting entirely is invisible to it; this counts what is in.
-    let in_flight_cap = ((IN_FLIGHT_BUDGET.as_micros() as u64 * u64::from(fps.max(1))))
+    let in_flight_cap = (IN_FLIGHT_BUDGET.as_micros() as u64 * u64::from(fps.max(1)))
         .div_ceil(1_000_000)
         .max(4) as usize;
     let mut stuck_checks = 0u32;
@@ -767,7 +767,13 @@ fn decode_loop(
         let queue = shared.queue();
         let wait_for_input = |q: &mut Queue| q.frames.is_empty() && !q.closed;
         let poll = (queue.frames.is_empty() && queue.generation == decoder_generation)
-            .then(|| if follow_up { Some(Duration::ZERO) } else { decoder.output_poll_interval() })
+            .then(|| {
+                if follow_up {
+                    Some(Duration::ZERO)
+                } else {
+                    decoder.output_poll_interval()
+                }
+            })
             .flatten();
         let mut queue = if let Some(interval) = poll {
             shared
@@ -930,17 +936,12 @@ fn decode_loop(
                 // never ran fast is simply deep: it is judged once after
                 // HELD_FIRST_JUDGMENT frames, then left alone until a fast
                 // picture proves the codec can run fast again.
-                let codec_us = timing
-                    .codec_output_at
-                    .duration_since(timing.codec_input_at)
-                    .as_micros() as u64;
+                let codec_us = timing.codec_output_at.duration_since(timing.codec_input_at).as_micros() as u64;
                 frames_since_flush += 1;
                 // A tail learned long ago stops protecting the session:
                 // decay it every HELD_TAIL_DECAY of quiet so one startup
                 // spike cannot keep the bar high indefinitely.
-                if tail_peak_us > 0
-                    && tail_peak_at.is_some_and(|at| at.elapsed() >= HELD_TAIL_DECAY)
-                {
+                if tail_peak_us > 0 && tail_peak_at.is_some_and(|at| at.elapsed() >= HELD_TAIL_DECAY) {
                     tail_peak_us /= 2;
                     tail_peak_at = Some(Instant::now());
                 }
@@ -1025,10 +1026,7 @@ fn decode_loop(
                 // above the base threshold is a hold at any bar. A streak
                 // flush above cleared the window, so one picture cannot
                 // trip both in the same turn.
-                if can_judge
-                    && sustained_valid == sustained_window
-                    && sustained_mean_us > held_threshold_us
-                {
+                if can_judge && sustained_valid == sustained_window && sustained_mean_us > held_threshold_us {
                     let dropped = shared.queue().invalidate();
                     shared.dropped_backlog(dropped);
                     warn!(
@@ -1175,10 +1173,7 @@ mod tests {
             if len >= n {
                 return;
             }
-            assert!(
-                Instant::now() < deadline,
-                "only {len} pictures presented, wanted {n}"
-            );
+            assert!(Instant::now() < deadline, "only {len} pictures presented, wanted {n}");
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -1459,8 +1454,7 @@ mod tests {
             if self.slow.contains(&frame.frame_number) {
                 timing.codec_output_at = timing.codec_input_at + Duration::from_millis(150);
             } else if self.noisy.contains(&frame.frame_number) {
-                timing.codec_output_at =
-                    timing.codec_input_at + Duration::from_millis(self.noisy_ms);
+                timing.codec_output_at = timing.codec_input_at + Duration::from_millis(self.noisy_ms);
             }
             Ok(Some(timing))
         }
@@ -1573,8 +1567,7 @@ mod tests {
             if self.slow.contains(&frame.frame_number) {
                 timing.codec_output_at = timing.codec_input_at + Duration::from_millis(self.slow_ms);
             } else if self.sustained.contains(&frame.frame_number) {
-                timing.codec_output_at =
-                    timing.codec_input_at + Duration::from_millis(self.sustained_ms);
+                timing.codec_output_at = timing.codec_input_at + Duration::from_millis(self.sustained_ms);
             }
             Ok(Some(timing))
         }
@@ -1780,7 +1773,9 @@ mod tests {
         let (requested, request) = mpsc::channel();
         let s = shown.clone();
         let mut sink = DecodingSink::new(
-            Box::new(Bursts { slow: vec![21, 31, 22, 32] }),
+            Box::new(Bursts {
+                slow: vec![21, 31, 22, 32],
+            }),
             Box::new(move |f: &DecodedFrame| s.lock().unwrap().push(f.rgba().unwrap()[0] as u32)),
         );
         sink.attach_keyframe_requester(KeyframeRequester::new(move || {
@@ -1848,7 +1843,10 @@ mod tests {
             sink.submit(frame(n, false));
         }
         wait_for_presented(&shown, 39);
-        assert!(request.try_recv().is_err(), "catch-up bursts pass the learned threshold");
+        assert!(
+            request.try_recv().is_err(),
+            "catch-up bursts pass the learned threshold"
+        );
         // A genuine hold sits far above any learned bar and still flushes.
         for n in 40..=48 {
             sink.submit(frame(n, false));

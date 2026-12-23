@@ -1069,7 +1069,11 @@ impl Controller {
                     // bitrate_kbps below; the adaptive controller clamps its
                     // start and ceiling to metered_cap_kbps via the stream
                     // config (zero = the network is not metered, or no cap set).
-                    settings.metered_cap_kbps = if metered == Some(true) { settings.metered_bitrate_kbps } else { 0 };
+                    settings.metered_cap_kbps = if metered == Some(true) {
+                        settings.metered_bitrate_kbps
+                    } else {
+                        0
+                    };
                     let mut report = report::lock(&session_report);
                     report.field("Settings", "normal bitrate", format!("{} kbps", settings.bitrate_kbps));
                     report.field(

@@ -393,12 +393,9 @@ impl ControlStream {
                                     since_echo = 0;
                                     let ts = echo_epoch().elapsed().as_micros() as u64;
                                     let echo_payload = ts.to_le_bytes();
-                                    if let Err(e) = guard.send(
-                                        PT_INPUT_ECHO,
-                                        &echo_payload,
-                                        CHANNEL_GENERIC,
-                                        Delivery::Reliable,
-                                    ) {
+                                    if let Err(e) =
+                                        guard.send(PT_INPUT_ECHO, &echo_payload, CHANNEL_GENERIC, Delivery::Reliable)
+                                    {
                                         debug!("input echo failed: {e}");
                                     }
                                 }

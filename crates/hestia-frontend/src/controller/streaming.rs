@@ -444,8 +444,7 @@ impl CursorShared {
                 "cursor: host state #1 (x {x}, y {y} of {width}x{height}, visible {visible}, position valid {position_valid})"
             );
         }
-        let driven_locally =
-            self.local_at.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+        let driven_locally = self.local_at.lock().unwrap_or_else(|p| p.into_inner()).is_some();
         // A degenerate dimension means nothing sane to normalize against;
         // ignore the position, keep the keepalive.
         if !driven_locally && width >= 1 && height >= 1 {
@@ -758,9 +757,7 @@ fn format_stats(label: &str, sample: &StatsSample, layout: StatsLayout) -> Strin
         Some(format!("RTT {} ms", sample.rtt_ms)),
         Some(format!("decode {:.1} ms", sample.decode_ms.unwrap_or(0.0))),
         sample.host_ms.map(|ms| format!("host {ms:.1} ms")),
-        sample
-            .input_rtt_ms
-            .map(|ms| format!("input RTT {ms:.1} ms")),
+        sample.input_rtt_ms.map(|ms| format!("input RTT {ms:.1} ms")),
         Some(format!("FEC {}", sample.fec_recovered)),
         Some(format!("lost {}", sample.lost_frames)),
         Some(format!("IDR skips {}", sample.dropped_waiting_idr)),
@@ -867,9 +864,7 @@ impl SessionListener for Listener {
                 // Flight recorder: every adaptive rate change lands in the
                 // report's event timeline with its justification, so an
                 // on-device run shows exactly what the controller did and why.
-                let message = format!(
-                    "adaptive bitrate: {from_kbps} -> {to_kbps} kbps ({trigger}, rtt {rtt_ms} ms)"
-                );
+                let message = format!("adaptive bitrate: {from_kbps} -> {to_kbps} kbps ({trigger}, rtt {rtt_ms} ms)");
                 info!("{message}");
                 report::lock(&self.report).event(message);
             }

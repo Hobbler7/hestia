@@ -85,11 +85,7 @@ pub fn auto_band(format: &VideoFormat, width: u32, height: u32, fps: u32) -> Opt
     if pixels_per_second <= 0.0 {
         return None;
     }
-    let bump = if format.ten_bit {
-        TEN_BIT_BUMP
-    } else {
-        1.0
-    } * if format.yuv444 { YUV444_BUMP } else { 1.0 };
+    let bump = if format.ten_bit { TEN_BIT_BUMP } else { 1.0 } * if format.yuv444 { YUV444_BUMP } else { 1.0 };
 
     let kbps = |bpp: f64| round_to_kbps(pixels_per_second * bpp * bump / 1000.0);
     Some(AutoBand {
@@ -303,8 +299,7 @@ impl BitrateController {
             })
         } else if !rtt_elevated && self.loss_streak == 0 {
             self.clean_streak += 1;
-            if self.clean_streak < CLEAN_TICKS || !cooldown_ok || self.current_kbps >= self.ceiling_kbps
-            {
+            if self.clean_streak < CLEAN_TICKS || !cooldown_ok || self.current_kbps >= self.ceiling_kbps {
                 return None;
             }
             let target = f64::from(self.current_kbps) * UP_FACTOR;
@@ -372,9 +367,18 @@ mod tests {
         assert_eq!(band.floor_kbps, 6_600);
 
         // 4K60 HEVC starts near 35 Mbps; 1080p60 H.264 near 13.7.
-        assert_eq!(auto_band(&format(VideoCodec::Hevc), 3840, 2160, 60).unwrap().start_kbps, 34_800);
-        assert_eq!(auto_band(&format(VideoCodec::H264), 1920, 1080, 60).unwrap().start_kbps, 13_700);
-        assert_eq!(auto_band(&format(VideoCodec::Av1), 1920, 1080, 60).unwrap().start_kbps, 7_500);
+        assert_eq!(
+            auto_band(&format(VideoCodec::Hevc), 3840, 2160, 60).unwrap().start_kbps,
+            34_800
+        );
+        assert_eq!(
+            auto_band(&format(VideoCodec::H264), 1920, 1080, 60).unwrap().start_kbps,
+            13_700
+        );
+        assert_eq!(
+            auto_band(&format(VideoCodec::Av1), 1920, 1080, 60).unwrap().start_kbps,
+            7_500
+        );
     }
 
     #[test]
@@ -415,7 +419,10 @@ mod tests {
         assert!(auto_band(&format(VideoCodec::PyroWave), 2560, 1440, 60).is_none());
         // Zero asks the host for its own default rate — capped or not.
         assert_eq!(auto_start(&format(VideoCodec::PyroWave), 2560, 1440, 60), 0);
-        assert_eq!(auto_start_capped(&format(VideoCodec::PyroWave), 2560, 1440, 60, 8_000), 0);
+        assert_eq!(
+            auto_start_capped(&format(VideoCodec::PyroWave), 2560, 1440, 60, 8_000),
+            0
+        );
         assert!(BitrateController::new(&format(VideoCodec::PyroWave), 2560, 1440, 60, 0).is_none());
     }
 
@@ -455,7 +462,10 @@ mod tests {
         assert_eq!(ctl.current_kbps(), 12_000);
         // The announce start must match the controller's starting rate, so
         // the first recommendation continues from what the host was asked for.
-        assert_eq!(auto_start_capped(&format(VideoCodec::Hevc), 2560, 1440, 60, 12_000), 12_000);
+        assert_eq!(
+            auto_start_capped(&format(VideoCodec::Hevc), 2560, 1440, 60, 12_000),
+            12_000
+        );
         // At the cap, clean ticks change nothing — the cap is the ceiling now.
         for _ in 0..10 {
             assert!(ctl.tick(&clean(3)).is_none());
@@ -465,7 +475,10 @@ mod tests {
         // toward it but never past.
         let mut dropped = false;
         for _ in 0..4 {
-            if let Some(change) = ctl.tick(&BitrateSample { rtt_ms: 60, ..Default::default() }) {
+            if let Some(change) = ctl.tick(&BitrateSample {
+                rtt_ms: 60,
+                ..Default::default()
+            }) {
                 assert!(change.to_kbps < 12_000);
                 dropped = true;
             }
@@ -489,11 +502,21 @@ mod tests {
         let mut ctl = controller_capped(VideoCodec::Hevc, 2560, 1440, 60, 3_000);
         let band = auto_band(&format(VideoCodec::Hevc), 2560, 1440, 60).unwrap();
         assert_eq!(ctl.current_kbps(), band.floor_kbps);
-        assert_eq!(auto_start_capped(&format(VideoCodec::Hevc), 2560, 1440, 60, 3_000), band.floor_kbps);
+        assert_eq!(
+            auto_start_capped(&format(VideoCodec::Hevc), 2560, 1440, 60, 3_000),
+            band.floor_kbps
+        );
         // Nothing can move: up hits the (equal) ceiling, down hits the floor.
         for _ in 0..10 {
             assert!(ctl.tick(&clean(3)).is_none());
-            assert!(ctl.tick(&BitrateSample { rtt_ms: 200, lost_frames_delta: 20, ..Default::default() }).is_none());
+            assert!(
+                ctl.tick(&BitrateSample {
+                    rtt_ms: 200,
+                    lost_frames_delta: 20,
+                    ..Default::default()
+                })
+                .is_none()
+            );
         }
         assert_eq!(ctl.current_kbps(), band.floor_kbps);
     }
@@ -505,7 +528,10 @@ mod tests {
         assert_eq!(plain.current_kbps(), uncapped.current_kbps());
         let above = controller_capped(VideoCodec::Hevc, 2560, 1440, 60, 30_000);
         assert_eq!(plain.current_kbps(), above.current_kbps());
-        assert_eq!(auto_start_capped(&format(VideoCodec::Hevc), 2560, 1440, 60, 0), plain.current_kbps());
+        assert_eq!(
+            auto_start_capped(&format(VideoCodec::Hevc), 2560, 1440, 60, 0),
+            plain.current_kbps()
+        );
     }
 
     #[test]
@@ -513,11 +539,13 @@ mod tests {
         let mut ctl = controller(VideoCodec::Hevc, 2560, 1440, 60);
         ctl.tick(&clean(3)); // seed the baseline
         // The 2.4 GHz run's worst control round trip: one 552 ms sample.
-        assert!(ctl.tick(&BitrateSample {
-            rtt_ms: 552,
-            ..Default::default()
-        })
-        .is_none());
+        assert!(
+            ctl.tick(&BitrateSample {
+                rtt_ms: 552,
+                ..Default::default()
+            })
+            .is_none()
+        );
         assert!(ctl.tick(&clean(3)).is_none());
         assert!(ctl.tick(&clean(4)).is_none());
         assert_eq!(ctl.current_kbps(), 15_500);
@@ -544,13 +572,14 @@ mod tests {
         // every one of them; seven lossy seconds on a clean round trip change
         // nothing…
         for _ in 0..7 {
-            assert!(ctl
-                .tick(&BitrateSample {
+            assert!(
+                ctl.tick(&BitrateSample {
                     rtt_ms: 3,
                     lost_frames_delta: 2,
                     ..Default::default()
                 })
-                .is_none());
+                .is_none()
+            );
         }
         // …but eight consecutive seconds of loss is no longer a burst.
         let change = ctl
@@ -569,13 +598,14 @@ mod tests {
         let mut ctl = controller(VideoCodec::Hevc, 2560, 1440, 60);
         ctl.tick(&clean(3));
         for _ in 0..2 {
-            assert!(ctl
-                .tick(&BitrateSample {
+            assert!(
+                ctl.tick(&BitrateSample {
                     rtt_ms: 3,
                     lost_frames_delta: 1,
                     ..Default::default()
                 })
-                .is_none());
+                .is_none()
+            );
         }
         // Three lossy ticks plus one elevated round trip: congestion, sooner.
         let change = ctl
@@ -639,7 +669,9 @@ mod tests {
         // A cellular session idles near 60 ms: that is not congestion. The
         // climb to the ceiling happens first, then the rate holds.
         let mut ctl = controller(VideoCodec::Hevc, 2560, 1440, 60);
-        let ceiling = auto_band(&format(VideoCodec::Hevc), 2560, 1440, 60).unwrap().ceiling_kbps;
+        let ceiling = auto_band(&format(VideoCodec::Hevc), 2560, 1440, 60)
+            .unwrap()
+            .ceiling_kbps;
         for _ in 0..20 {
             let _ = ctl.tick(&clean(60));
         }
@@ -651,7 +683,11 @@ mod tests {
         for _ in 0..10 {
             assert!(ctl.tick(&clean(120)).is_none());
         }
-        assert!((ctl.baseline_rtt - 60.0).abs() < 0.01, "baseline drifted to {}", ctl.baseline_rtt);
+        assert!(
+            (ctl.baseline_rtt - 60.0).abs() < 0.01,
+            "baseline drifted to {}",
+            ctl.baseline_rtt
+        );
 
         // 200 ms sustained: congestion, against the stable 60 ms baseline.
         for _ in 0..100 {
@@ -670,13 +706,14 @@ mod tests {
         let mut ctl = controller(VideoCodec::Hevc, 2560, 1440, 60);
         // Even an extreme first sample cannot trip anything: there is no
         // baseline to compare it with yet.
-        assert!(ctl
-            .tick(&BitrateSample {
+        assert!(
+            ctl.tick(&BitrateSample {
                 rtt_ms: 552,
                 lost_frames_delta: 10,
                 ..Default::default()
             })
-            .is_none());
+            .is_none()
+        );
         assert_eq!(ctl.baseline_rtt, 552.0);
     }
 }

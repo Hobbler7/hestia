@@ -200,7 +200,9 @@ pub fn reconstruct(
 
         scratch.matrix.clear();
         for &(j, _) in &available {
-            scratch.matrix.extend(missing.iter().map(|&i| cauchy(parity_shards, j, i)));
+            scratch
+                .matrix
+                .extend(missing.iter().map(|&i| cauchy(parity_shards, j, i)));
         }
 
         scratch.inverse.clear();

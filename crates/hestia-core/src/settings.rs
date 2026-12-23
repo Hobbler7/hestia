@@ -571,7 +571,11 @@ impl StreamSettings {
                 if self.vulkan_decode { "on" } else { "off" },
             );
         }
-        r.field("Settings", "host cursor", if self.draw_host_cursor { "on" } else { "off" });
+        r.field(
+            "Settings",
+            "host cursor",
+            if self.draw_host_cursor { "on" } else { "off" },
+        );
         let on = if self.gpu_video { "on" } else { "off" };
         if cfg!(target_os = "android") {
             r.field("Settings", "zero-copy video", on);

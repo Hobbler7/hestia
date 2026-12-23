@@ -79,8 +79,7 @@ impl ReleaseSchedule {
         let mut timestamp_ns = refresh_ns - period / 2;
         match self.last {
             Some(last) if last.timestamp_ns <= now + period => {
-                while refresh_ns - last.refresh_ns < last.period_ns.min(period) / 2
-                    || timestamp_ns <= last.timestamp_ns
+                while refresh_ns - last.refresh_ns < last.period_ns.min(period) / 2 || timestamp_ns <= last.timestamp_ns
                 {
                     refresh_ns += period;
                     timestamp_ns = refresh_ns - period / 2;

@@ -95,13 +95,7 @@ pub fn decrypt_payload(key: &[u8; 16], key_id: u32, seq: u16, payload: &[u8]) ->
     Some(out)
 }
 
-pub fn decrypt_payload_into(
-    key: &[u8; 16],
-    key_id: u32,
-    seq: u16,
-    payload: &[u8],
-    out: &mut Vec<u8>,
-) -> Option<()> {
+pub fn decrypt_payload_into(key: &[u8; 16], key_id: u32, seq: u16, payload: &[u8], out: &mut Vec<u8>) -> Option<()> {
     let mut iv = [0u8; 16];
     iv[..4].copy_from_slice(&key_id.wrapping_add(seq as u32).to_be_bytes());
     cbc_decrypt_pkcs7_into(key, &iv, payload, out)
@@ -281,11 +275,7 @@ fn receive_loop(
 /// Submits the released packets to the sink -- the Opus decode and the FIFO
 /// write -- off the socket thread. When the receive loop's sender drops
 /// (stop, socket error), the queue drains and this thread ends the sink.
-fn decode_loop(
-    rx: mpsc::Receiver<Option<Vec<u8>>>,
-    mut sink: Box<dyn AudioSink>,
-    free: Arc<Mutex<Vec<Vec<u8>>>>,
-) {
+fn decode_loop(rx: mpsc::Receiver<Option<Vec<u8>>>, mut sink: Box<dyn AudioSink>, free: Arc<Mutex<Vec<Vec<u8>>>>) {
     crate::thread_priority::raise_current("hestia-audio-decode", crate::thread_priority::Role::Audio);
     while let Ok(packet) = rx.recv() {
         sink.submit(packet.as_deref().unwrap_or_default());
