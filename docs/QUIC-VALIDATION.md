@@ -820,5 +820,23 @@ still supplies the RTSP URL.
 The launch and resume parsing tests cover optional WSS alongside pinned
 HTTPS and the existing HTTP/1.1 reuse checks. The existing Chromium
 fallback fixture and the linked Hermes startup fixture exercise the
-transport separately. Motions and audio from a live paired game over the
-two advertised endpoints still require end-to-end validation.
+transport separately.
+
+### Paired browser fallback against a real host
+
+The paired browser probe opens QUIC and starts WSS after 150 ms if QUIC
+is not ready. Only the first ready session receives the key proof and ticket.
+
+Hermes 63626c5, built with `browser-websocket`, captured Xvfb through its
+software encoder. Chromium 159 ran on the same machine. A packet filter
+dropped every datagram to the browser's QUIC port for the blocked rows.
+
+| Probe | UDP | Trials | Selected transport | Decoded video and Opus |
+| --- | --- | ---: | --- | --- |
+| Before | blocked | 2 | none | none |
+| With fallback | blocked | 3 | WebSocket | both, in every trial |
+| With fallback | open | 3 | QUIC | both, in every trial |
+| With fallback, untrusted WSS certificate | blocked | 1 | none | none |
+
+These loopback runs show which route delivers media. They do not measure
+latency or frame rate. A physical LAN and internet comparison is still open.
