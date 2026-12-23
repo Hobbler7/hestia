@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use bytes::Bytes;
 use futures_util::{FutureExt, pin_mut, select_biased};
 use hestia_webtransport::browser_auth::CERTIFICATE_HASH_LEN;
 use hestia_webtransport::gamepad::{GamepadState, open_gamepad};
@@ -63,14 +64,26 @@ pub async fn browser_receive_media(
     let result = {
         let receive = async {
             sign_challenge(&session, &sign, public_key, &certificate_hash).await?;
-            if !attach_media_with_video_repair(&session, MediaTicket::from_bytes(ticket))
-                .await
-                .map_err(|error| JsValue::from_str(&error.to_string()))?
-            {
+            // Media can arrive before the attach reply. Chromium keeps only the newest
+            // unread datagram by default, so read while waiting for the reply.
+            let mut early = Vec::new();
+            let attached = {
+                let attach = attach_media_with_video_repair(&session, MediaTicket::from_bytes(ticket)).fuse();
+                pin_mut!(attach);
+                loop {
+                    select_biased! {
+                        reply = attach => break reply.map_err(|error| JsValue::from_str(&error.to_string()))?,
+                        datagram = session.recv_datagram().fuse() => {
+                            early.push(datagram.map_err(|error| JsValue::from_str(&error.to_string()))?);
+                        }
+                    }
+                }
+            };
+            if !attached {
                 return Err(JsValue::from_str("browser media offer denied"));
             }
             on_ready.call0(&JsValue::UNDEFINED)?;
-            let media = receive_media(&session, &on_video, &on_audio).fuse();
+            let media = receive_media(&session, early, &on_video, &on_audio).fuse();
             let Some(gamepad) = gamepad else { return media.await };
             let input = drive_gamepad(&session, &gamepad).fuse();
             pin_mut!(media, input);
@@ -148,7 +161,13 @@ fn gamepad_state(value: JsValue) -> Result<GamepadState, JsValue> {
     })
 }
 
-async fn receive_media(session: &web_transport::Session, video: &Function, audio: &Function) -> Result<(), JsValue> {
+async fn receive_media(
+    session: &web_transport::Session,
+    early: Vec<Bytes>,
+    video: &Function,
+    audio: &Function,
+) -> Result<(), JsValue> {
+    let mut early = early.into_iter();
     let mut assembler = VideoFrameAssembler::waiting_for_keyframe();
     let mut audio_buffer = OpusReorderBuffer::for_live_stream();
     let mut reordered = 0u32;
@@ -157,10 +176,13 @@ async fn receive_media(session: &web_transport::Session, video: &Function, audio
     let request_pending = Rc::new(Cell::new(false));
     let is_keyframe = |frame: &[u8]| FixtureCodec::H264.is_keyframe(frame);
     loop {
-        let datagram = session
-            .recv_datagram()
-            .await
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let datagram = match early.next() {
+            Some(datagram) => datagram,
+            None => session
+                .recv_datagram()
+                .await
+                .map_err(|error| JsValue::from_str(&error.to_string()))?,
+        };
         match datagram.first() {
             Some(&VIDEO_DATAGRAM | &VIDEO_REPAIR_DATAGRAM) => {
                 assembler
