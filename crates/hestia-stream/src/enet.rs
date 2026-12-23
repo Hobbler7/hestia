@@ -355,6 +355,13 @@ impl EnetClient {
                 "control packet larger than the ENet MTU",
             ));
         }
+        // The receiver drops an unreliable packet whose number is not above the
+        // last one, and the number has 16 bits. A reliable command starts the
+        // count again, so C ENet sends one here too.
+        let delivery = match delivery {
+            Delivery::Unreliable if self.channels[channel as usize].out_unreliable == u16::MAX => Delivery::Reliable,
+            other => other,
+        };
         let mut cmd = Vec::with_capacity(8 + data.len());
         match delivery {
             Delivery::Reliable => {
@@ -982,6 +989,58 @@ mod tests {
         assert!(
             message.contains(&format!("first unexpected source {unexpected}")),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn unreliable_packets_go_on_after_65535() {
+        const CHANNEL: u8 = 3;
+        let host = UdpSocket::bind("127.0.0.1:0").unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let peer = host.local_addr().unwrap();
+        let responder = std::thread::spawn(move || {
+            let mut request = [0; 128];
+            let (_, client) = host.recv_from(&mut request).unwrap();
+            let mut verify = request[..48].to_vec();
+            verify[..4].copy_from_slice(&[0x80, 0, 0, 1]);
+            verify[4] = CMD_VERIFY_CONNECT | FLAG_ACKNOWLEDGE;
+            verify[10..12].fill(0); // The host picks the session ids.
+            host.send_to(&verify, client).unwrap();
+            host
+        });
+        let mut client = EnetClient::connect(peer, 4, 0, Duration::from_secs(2)).unwrap();
+        let host = responder.join().unwrap();
+
+        client.channels[CHANNEL as usize].out_unreliable = u16::MAX - 1;
+        for reading in [b"a", b"b", b"c"] {
+            client.send(CHANNEL, reading, Delivery::Unreliable).unwrap();
+        }
+        // (command, reliable number, unreliable number, data) as the host sees them.
+        let mut sent = Vec::new();
+        let mut datagram = [0; 256];
+        while sent.len() < 3 {
+            let (len, _) = host.recv_from(&mut datagram).unwrap();
+            let mut command = &datagram[if datagram[0] & 0x80 != 0 { 4 } else { 2 }..len];
+            // The handshake's acknowledgement can share the first datagram.
+            while command.first().is_some_and(|c| c & CMD_MASK == CMD_ACKNOWLEDGE) {
+                command = &command[command_size(CMD_ACKNOWLEDGE)..];
+            }
+            if command.is_empty() {
+                continue;
+            }
+            let kind = command[0] & CMD_MASK;
+            let unreliable = (kind == CMD_SEND_UNRELIABLE).then(|| be16(command, 4));
+            sent.push((kind, be16(command, 2), unreliable, *command.last().unwrap()));
+        }
+        // The host drops an unreliable number that is not above the last one,
+        // so none may follow 65535 until a reliable packet restarts the count.
+        assert_eq!(
+            sent,
+            [
+                (CMD_SEND_UNRELIABLE, 0, Some(u16::MAX), b'a'),
+                (CMD_SEND_RELIABLE, 1, None, b'b'),
+                (CMD_SEND_UNRELIABLE, 1, Some(1), b'c'),
+            ]
         );
     }
 
