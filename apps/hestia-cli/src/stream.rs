@@ -228,7 +228,7 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
         config.height,
         config.fps,
         config.bitrate_kbps,
-        config.session_url.raw
+        config.session_url.address()
     );
 
     let fps = config.fps;

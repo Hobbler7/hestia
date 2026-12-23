@@ -21,6 +21,8 @@ pub struct MockHost {
     pub rtsp_addr: SocketAddr,
     pub announce: Arc<Mutex<Option<String>>>,
     pub control_messages: ControlLog,
+    /// The `Host` header of each RTSP request.
+    pub host_headers: Arc<Mutex<Vec<String>>>,
     /// Offered with protected media only.
     pub microphone: UdpSocket,
     stop: Arc<AtomicBool>,
@@ -78,6 +80,7 @@ impl MockHost {
         let stop = Arc::new(AtomicBool::new(false));
         let announce = Arc::new(Mutex::new(None));
         let control_messages = Arc::new(Mutex::new(Vec::new()));
+        let host_headers = Arc::new(Mutex::new(Vec::new()));
 
         let video = UdpSocket::bind((addr, 0)).unwrap();
         let audio = UdpSocket::bind((addr, 0)).unwrap();
@@ -96,6 +99,7 @@ impl MockHost {
         // RTSP
         {
             let announce = announce.clone();
+            let host_headers = host_headers.clone();
             std::thread::spawn(move || {
                 for stream in rtsp.incoming() {
                     let Ok(mut s) = stream else { break };
@@ -121,6 +125,8 @@ impl MockHost {
                     }
                     let req = Message::parse(&buf).unwrap();
                     let (method, target) = req.request_line.clone().unwrap();
+                    let named = req.get("Host").unwrap_or_default().to_owned();
+                    host_headers.lock().unwrap().push(named);
                     let seq = req.get("CSeq").unwrap_or("0").to_owned();
                     let mut resp = Message {
                         status: 200,
@@ -359,6 +365,7 @@ impl MockHost {
             rtsp_addr,
             announce,
             control_messages,
+            host_headers,
             microphone,
             stop,
         }

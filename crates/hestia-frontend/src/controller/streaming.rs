@@ -23,6 +23,7 @@ use super::{Controller, Shared, spawn};
 use crate::controller_mouse::{self, ControllerMouse};
 use crate::gamepad::{MAX_CONTROLLERS, ShortcutState};
 use crate::input::{PointerPhase, RawPointer};
+use crate::pad_menu::{self, PadMenu};
 use crate::presentation::{Presentation, UiPresenter};
 use crate::stream_input::{self, GestureAction, Held, ImeEvent, Picture, StreamInput, VideoRect};
 use crate::ui::{Screen, View};
@@ -67,6 +68,9 @@ pub(super) struct ActiveStream {
     input: StreamInput,
     controller_mouse: ControllerMouse,
     pad_shortcuts: [ShortcutState; MAX_CONTROLLERS],
+    pad_menu: PadMenu,
+    /// Full screen takes the desktop's own key combinations.
+    system_keys: bool,
     report: SharedReport,
     decode: Arc<DecodeStats>,
     present: Arc<Presentation>,
@@ -241,6 +245,11 @@ enum KeyRoute {
 impl Output {
     fn held(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A release the host has no press for: the menu took that one.
+    fn stray(&self, key: u16, pressed: bool) -> bool {
+        !pressed && !self.held().holds(key)
     }
 
     fn send(&self, event: &InputEvent) {
@@ -1056,6 +1065,7 @@ impl Controller {
         }
         let (width, height) = (config.width, config.height);
         let scale = launched.settings.video_scale;
+        let show_menu_button = launched.settings.show_menu_button;
         let show_stats_overlay = launched.settings.show_stats_overlay;
         let stats_position = launched.settings.stats_position;
         if direct {
@@ -1070,6 +1080,7 @@ impl Controller {
             ui.set_stream_direct_video(direct);
             ui.set_stream_source_size(width, height);
             ui.set_stream_video_scale(scale.index());
+            ui.set_stream_show_menu_button(show_menu_button);
             ui.set_stream_show_stats(show_stats_overlay);
             ui.set_stream_stats_position(stats_position as i32);
             ui.set_stream_status("Waiting for video…".into());
@@ -1184,6 +1195,8 @@ impl Controller {
             input,
             controller_mouse: ControllerMouse::default(),
             pad_shortcuts: Default::default(),
+            pad_menu: PadMenu::default(),
+            system_keys: launched.settings.system_keys,
             report: session_report,
             decode,
             present,
@@ -1238,6 +1251,7 @@ impl Controller {
             ui.set_session_lines(vec!["Waiting for the first video frame…".into()]);
             c.await_launch_picture(ui, generation, connected);
         });
+        self.apply_stream_guard();
         if pad && view.0 > 0.0 {
             self.push_pad_view();
         }
@@ -1683,6 +1697,7 @@ impl Controller {
                 ui.set_stream_mouse_capture(false);
                 ui.set_stream_microphone(None);
             });
+            c.apply_stream_guard();
             c.drop_ended_stream_notes();
             if let Some(reason) = reason {
                 c.toast(reason);
@@ -1735,6 +1750,10 @@ impl Controller {
                 KeyRoute::Swallow => return,
                 KeyRoute::Run(action) => return self.run_shortcut(action),
             }
+            let stray = |active: &ActiveStream| active.out.stray(*key, pressed);
+            if self.active_stream().as_ref().is_some_and(stray) {
+                return;
+            }
         }
         self.send_input(event);
     }
@@ -1759,7 +1778,7 @@ impl Controller {
                 return true;
             }
             let route = active.out.route_key(key, pressed, active.out.modifiers());
-            if route == KeyRoute::Host {
+            if route == KeyRoute::Host && !active.out.stray(key, pressed) {
                 active.out.send_key(key, pressed);
             }
             route
@@ -1789,6 +1808,8 @@ impl Controller {
             ShortcutAction::Disconnect => self.end_stream(None, None, false),
             ShortcutAction::Stats => self.ui(|ui| ui.set_stream_show_stats(!ui.stream_show_stats())),
             ShortcutAction::MouseCapture => self.toggle_mouse_capture(),
+            // Escape closes it: once it is open, keys go to the menu.
+            ShortcutAction::Menu => self.ui(|ui| ui.set_stream_menu_open(true)),
         }
     }
 
@@ -1824,6 +1845,22 @@ impl Controller {
         if capture {
             self.apply_mouse_capture(false);
         }
+        self.apply_stream_guard();
+    }
+
+    /// Asks the shell for what the stream needs from the desktop now: the
+    /// screen on while there is one, and in full screen the desktop's own key
+    /// combinations while it has the keyboard.
+    fn apply_stream_guard(self: &Shared) {
+        let c = self.clone();
+        self.ui(move |ui| {
+            // Read here: requests may wait in the UI queue.
+            let (awake, system_keys) = c
+                .active_stream()
+                .as_ref()
+                .map_or((false, false), |a| (true, a.system_keys && a.input.focused));
+            ui.set_stream_guard(awake, system_keys);
+        });
     }
 
     /// Returns Android controllers to neutral while the stream is in PiP.
@@ -2235,6 +2272,7 @@ impl Controller {
         let (action, toggled, timer) = {
             let mut guard = self.active_stream();
             let Some(active) = guard.as_mut() else { return };
+            let now = Instant::now();
             if let Some(mut info) = arrival {
                 info.model = active.out.controller_model.or(info.model);
                 active.out.send(&InputEvent::GamepadArrival {
@@ -2244,13 +2282,19 @@ impl Controller {
             }
             let pad = &mut active.pad_shortcuts[usize::from(state.index)];
             let focused = active.input.focused;
+            let send = |event| active.out.send(&event);
+            if active.pad_menu.is_open() {
+                let button = active.pad_menu.route(state, now, send);
+                let action = pad.route(&mut state, active.out.shortcuts.gamepad, true);
+                let timer = active.pad_menu.schedule().then_some(active.generation);
+                drop(guard);
+                return self.pad_in_menu(action, button, timer);
+            }
+            active.pad_menu.note(state);
             let action = pad.route(&mut state, active.out.shortcuts.gamepad, focused);
             let mouse = &mut active.controller_mouse;
-            let send = |event| active.out.send(&event);
             let toggled = (action == Some(GamepadAction::ControllerMouse)).then(|| mouse.toggle(state, send));
-            let timer = mouse
-                .route(state, focused, Instant::now(), send)
-                .then_some(active.generation);
+            let timer = mouse.route(state, focused, now, send).then_some(active.generation);
             (action, toggled, timer)
         };
         if let Some(generation) = timer {
@@ -2267,6 +2311,67 @@ impl Controller {
         if let Some(GamepadAction::Shortcut(action)) = action {
             self.run_shortcut(action);
         }
+    }
+
+    /// The stream's menu opened or closed: the controllers go to it, or back
+    /// to the host.
+    pub fn stream_menu_changed(self: &Shared, open: bool) {
+        let timer = {
+            let mut guard = self.active_stream();
+            let Some(active) = guard.as_mut() else { return };
+            let send = |event| active.out.send(&event);
+            if open {
+                active.pad_menu.open(send);
+                return;
+            }
+            let mut timer = false;
+            for mut state in active.pad_menu.close() {
+                // The press that closed the menu is not for the host.
+                let pad = &mut active.pad_shortcuts[usize::from(state.index)];
+                pad.hold_back();
+                pad.route(&mut state, active.out.shortcuts.gamepad, false);
+                timer |= active
+                    .controller_mouse
+                    .route(state, active.input.focused, Instant::now(), send);
+            }
+            timer.then_some(active.generation)
+        };
+        if let Some(generation) = timer {
+            self.schedule_controller_mouse(generation);
+        }
+    }
+
+    /// What a controller did while the menu was open.
+    fn pad_in_menu(self: &Shared, action: Option<GamepadAction>, button: Option<u32>, timer: Option<u64>) {
+        // The combination that opens the menu closes it too, whatever its
+        // buttons do in there. The others are for the stream.
+        if action == Some(GamepadAction::Shortcut(ShortcutAction::Menu)) {
+            self.ui(|ui| ui.set_stream_menu_open(false));
+        } else if let Some(button) = button {
+            self.ui(move |ui| ui.press_stream_menu(button, false));
+        }
+        if let Some(generation) = timer {
+            self.schedule_pad_menu(generation);
+        }
+    }
+
+    fn schedule_pad_menu(self: &Shared, generation: u64) {
+        let c = self.clone();
+        self.ui_after(pad_menu::INTERVAL, move |ui| {
+            let (held, again) = {
+                let mut guard = c.active_stream();
+                let Some(active) = guard.as_mut().filter(|a| a.generation == generation) else {
+                    return;
+                };
+                (active.pad_menu.tick(Instant::now()), active.pad_menu.schedule())
+            };
+            for button in held {
+                ui.press_stream_menu(button, true);
+            }
+            if again {
+                c.schedule_pad_menu(generation);
+            }
+        });
     }
 
     fn schedule_controller_mouse(self: &Shared, generation: u64) {
@@ -2367,10 +2472,19 @@ impl Controller {
     }
 
     pub fn toggle_fullscreen(self: &Shared) {
-        self.ui(|ui| {
+        let menu = self
+            .active_stream()
+            .as_ref()
+            .map(|a| a.out.shortcuts.get(ShortcutAction::Menu).label());
+        let c = self.clone();
+        self.ui(move |ui| {
             let on = !ui.stream_fullscreen();
             ui.set_window_fullscreen(on);
             ui.set_stream_fullscreen(on);
+            // The way back: the host gets every other key.
+            if let (true, Some(menu)) = (on, menu) {
+                c.toast(format!("Full screen. {menu} opens the menu."));
+            }
         });
     }
 
@@ -2507,6 +2621,23 @@ mod tests {
         assert_eq!(route_key(&keys, &mut swallowed, q, false, NONE), KeyRoute::Swallow);
         assert_eq!(route_key(&keys, &mut swallowed, q, true, NONE), KeyRoute::Host);
         assert_eq!(route_key(&keys, &mut swallowed, q, false, NONE), KeyRoute::Host);
+    }
+
+    #[test]
+    fn the_menu_has_a_shortcut_of_its_own() {
+        use hestia_core::stream::input::vk;
+        let keys = Shortcuts::default();
+        let mut swallowed = HashSet::new();
+        let m = b'M' as u16;
+        assert_eq!(
+            route_key(&keys, &mut swallowed, m, true, ALL),
+            KeyRoute::Run(ShortcutAction::Menu)
+        );
+        assert_eq!(route_key(&keys, &mut swallowed, m, false, NONE), KeyRoute::Swallow);
+        // Keys the desktop hands over are the host's like any other.
+        for key in [vk::TAB, vk::LWIN, vk::ESCAPE] {
+            assert_eq!(route_key(&keys, &mut swallowed, key, true, NONE), KeyRoute::Host);
+        }
     }
 
     #[test]

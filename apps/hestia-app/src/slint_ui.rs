@@ -161,6 +161,44 @@ pub(crate) fn pad_control(control: ui::PadControl) -> PadControl {
     }
 }
 
+/// The key a keyboard or TV remote has for a controller button in a menu,
+/// so that all of them share the focus order and activation.
+pub(crate) fn menu_key(button: u32) -> Option<slint::platform::Key> {
+    use hestia_core::stream::input::buttons;
+    use slint::platform::Key;
+
+    Some(match button {
+        buttons::UP => Key::UpArrow,
+        buttons::DOWN => Key::DownArrow,
+        buttons::LEFT => Key::LeftArrow,
+        buttons::RIGHT => Key::RightArrow,
+        buttons::A => Key::Return,
+        buttons::B => Key::Escape,
+        buttons::X => Key::Menu,
+        buttons::LB => Key::PageUp,
+        buttons::RB => Key::PageDown,
+        _ => return None,
+    })
+}
+
+pub(crate) fn tap_key(ui: &AppWindow, key: slint::platform::Key) {
+    use slint::platform::WindowEvent;
+
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+}
+
+/// A controller's button in the stream's menu, if it is still open.
+pub(crate) fn press_stream_menu(ui: &AppWindow, button: u32) {
+    if ui.get_stream_menu_open()
+        && Screen::from_index(ui.get_screen()) == Screen::Stream
+        && let Some(key) = menu_key(button)
+    {
+        tap_key(ui, key);
+    }
+}
+
 /// The port's view of the window, on the UI thread.
 pub(crate) struct SlintView<'a>(pub(crate) &'a AppWindow);
 
@@ -480,6 +518,16 @@ impl View for SlintView<'_> {
     fn set_stream_menu_open(&self, on: bool) {
         self.0.set_stream_menu_open(on);
     }
+    fn press_stream_menu(&self, button: u32, repeat: bool) {
+        // Linux hears controllers whichever window is in front.
+        #[cfg(target_os = "linux")]
+        if !crate::desktop_input::menu_hears_pad(self.0, button, repeat) {
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = repeat;
+        press_stream_menu(self.0, button);
+    }
     fn set_has_touch_input(&self, on: bool) {
         self.0.set_has_touch_input(on);
     }
@@ -554,13 +602,19 @@ impl View for SlintView<'_> {
     fn set_physical_keyboard(&self, on: bool) {
         self.0.set_cfg_physical_keyboard(on);
     }
-    fn set_shortcut_labels(&self, labels: [String; 3]) {
-        let [disconnect, stats, capture] = labels;
+    #[cfg(target_os = "linux")]
+    fn set_stream_guard(&self, awake: bool, system_keys: bool) {
+        crate::wl_inhibit::set(self.0.window(), awake, system_keys);
+    }
+
+    fn set_shortcut_labels(&self, labels: [String; 4]) {
+        let [disconnect, stats, capture, menu] = labels;
         self.0.set_cfg_shortcut_disconnect(disconnect.into());
         self.0.set_cfg_shortcut_stats(stats.into());
         self.0.set_cfg_shortcut_capture(capture.into());
+        self.0.set_cfg_shortcut_menu(menu.into());
     }
-    fn set_gamepad_shortcut_labels(&self, labels: [String; 4]) {
+    fn set_gamepad_shortcut_labels(&self, labels: [String; 5]) {
         self.0.set_cfg_gamepad_shortcuts(strings(labels.into()));
     }
     fn finish_gamepad_recording(&self, which: i32) -> bool {
@@ -606,6 +660,7 @@ impl View for SlintView<'_> {
         w.set_cfg_gpu_video(form.gpu_video);
         w.set_cfg_direct_video(form.direct_video);
         w.set_cfg_allow_tearing(form.allow_tearing);
+        w.set_cfg_system_keys(form.system_keys);
         w.set_cfg_controller_model(form.controller_model);
         w.set_cfg_device_motion(form.device_motion);
         w.set_cfg_frame_pacing(form.frame_pacing);
@@ -653,6 +708,7 @@ impl View for SlintView<'_> {
             gpu_video: w.get_cfg_gpu_video(),
             direct_video: w.get_cfg_direct_video(),
             allow_tearing: w.get_cfg_allow_tearing(),
+            system_keys: w.get_cfg_system_keys(),
             controller_model: w.get_cfg_controller_model(),
             device_motion: w.get_cfg_device_motion(),
             frame_pacing: w.get_cfg_frame_pacing(),
@@ -812,6 +868,8 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     ui.on_stream_view_geometry(move |x, y, w, h| c.stream_view_geometry(x, y, w, h));
     let c = controller.clone();
     ui.on_stream_input_focus(move |on| c.stream_input_focus(on));
+    let c = controller.clone();
+    ui.on_stream_menu_changed(move |open| c.stream_menu_changed(open));
     let c = controller.clone();
     ui.on_stream_toggle_mouse_capture(move || c.toggle_mouse_capture());
     let c = controller.clone();

@@ -318,6 +318,7 @@ export component AppWindow inherits Window {
     callback stream-toggle-microphone();
     // The stream view has the keyboard and mouse (window focused, menu closed).
     callback stream-input-focus(bool);
+    callback stream-menu-changed(bool);
 
     // Settings
     in-out property <[string]> cfg-resolution-options: ["1280 × 720", "1920 × 1080", "2560 × 1440", "3840 × 2160"];
@@ -359,6 +360,7 @@ export component AppWindow inherits Window {
     in-out property <bool> cfg-gpu-video: true;
     in-out property <bool> cfg-direct-video: true;
     in-out property <bool> cfg-allow-tearing: false;
+    in-out property <bool> cfg-system-keys: true;
     in-out property <int> cfg-controller-model;
     in-out property <bool> cfg-device-motion;
     in-out property <int> cfg-frame-pacing;
@@ -383,8 +385,9 @@ export component AppWindow inherits Window {
     in-out property <string> cfg-shortcut-disconnect: "Ctrl+Alt+Shift+Q";
     in-out property <string> cfg-shortcut-stats: "Ctrl+Alt+Shift+S";
     in-out property <string> cfg-shortcut-capture: "Ctrl+Alt+Shift+Z";
+    in-out property <string> cfg-shortcut-menu: "Ctrl+Alt+Shift+M";
     callback settings-update-shortcut(int, string);
-    in property <[string]> cfg-gamepad-shortcuts: ["", "", "", ""];
+    in property <[string]> cfg-gamepad-shortcuts: ["", "", "", "", ""];
     in-out property <int> gamepad-recording: -1;
     callback settings-record-gamepad(int);
     callback settings-clear-gamepad(int);
@@ -854,6 +857,9 @@ export component AppWindow inherits Window {
             input-focus(on) => {
                 root.stream-input-focus(on);
             }
+            menu-changed(open) => {
+                root.stream-menu-changed(open);
+            }
         }
 
         if root.screen == 7 || (root.screen == 4 && root.retain-launch && Theme.launch-motion && root.saved-launch-style != 3 && !root.stream-picture-in-picture): SessionLaunch {
@@ -996,6 +1002,7 @@ export component AppWindow inherits Window {
             gpu-video <=> root.cfg-gpu-video;
             direct-video <=> root.cfg-direct-video;
             allow-tearing <=> root.cfg-allow-tearing;
+            system-keys <=> root.cfg-system-keys;
             controller-model <=> root.cfg-controller-model;
             device-motion <=> root.cfg-device-motion;
             frame-pacing <=> root.cfg-frame-pacing;
@@ -1023,6 +1030,7 @@ export component AppWindow inherits Window {
             shortcut-disconnect <=> root.cfg-shortcut-disconnect;
             shortcut-stats <=> root.cfg-shortcut-stats;
             shortcut-capture <=> root.cfg-shortcut-capture;
+            shortcut-menu <=> root.cfg-shortcut-menu;
             update-shortcut(which, value) => { root.settings-update-shortcut(which, value); }
             gamepad-shortcuts: root.cfg-gamepad-shortcuts;
             desktop-gamepads: root.desktop-gamepads && !root.is-android;

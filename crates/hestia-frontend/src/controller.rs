@@ -133,7 +133,7 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
 }
 
 /// The shortcut editor's labels, in [`ShortcutAction::ALL`] order.
-fn shortcut_labels(shortcuts: Shortcuts) -> [String; 3] {
+fn shortcut_labels(shortcuts: Shortcuts) -> [String; 4] {
     ShortcutAction::ALL.map(|action| shortcuts.get(action).label())
 }
 

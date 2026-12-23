@@ -159,7 +159,12 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   Wayland, confined to the window on X11, and the host gets relative
   motion. If the compositor refuses, the mouse stays absolute. Buttons and
   scroll. `Ctrl+Alt+Shift+Q` disconnects, `Ctrl+Alt+Shift+S` toggles
-  statistics; Settings changes the shortcuts.
+  statistics, `Ctrl+Alt+Shift+M` opens the stream menu; Settings changes the
+  shortcuts.
+- **System keys** (Wayland): in full screen, Alt+Tab, Super and the desktop's
+  other shortcuts go to the host. Open the stream menu to get them back. GNOME
+  asks for permission first, and Super+Esc takes them back there. **Settings →
+  Keyboard shortcuts → Send system keys to the host** turns this off.
 - On **Linux touchscreens**, tap a host or app to open it. Drag to browse
   the grid or hold a host to open its options.
 - In **Steam's game mode** (gamescope), Hestia fills the screen and sizes
@@ -230,10 +235,13 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   press on the same controller still works immediately.
 - **Controller shortcuts** are off by default. In **Settings → Controller
   shortcuts**, select Disconnect, Toggle statistics, Toggle controller
-  mouse or (on desktop) Toggle mouse capture. Hold two or more buttons
-  on one controller, then release to save. Press B alone to cancel. Choose
-  Edit to change or disable a combination. Keyboard shortcuts keep working
-  alongside them.
+  mouse, Open the stream menu or (on desktop) Toggle mouse capture. Hold two
+  or more buttons on one controller, then release to save. Press B alone to
+  cancel. Choose Edit to change or disable a combination. Keyboard shortcuts
+  keep working alongside them.
+- **The stream menu works with a controller.** The D-pad or left stick moves,
+  A selects, and B or the combination that opened it closes it. The host sees
+  every controller at rest until then.
 - To use a controller as a **mouse during a stream**, assign a combination
   such as Back + R3 to **Toggle controller mouse**. Press it to switch that
   pad between gameplay and mouse control. The left stick moves the cursor,
@@ -247,10 +255,13 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
 
 - Picture scale (fit, fill or stretch), pinch zoom up to 4× with two-finger
   pan, full screen, orientation (Android: landscape, portrait or the
-  device's), an optional menu button.
+  device's), an optional menu button (without it, Back opens the menu on
+  Android and `Ctrl+Alt+Shift+M` on Linux, or a controller shortcut on both).
 - On supported Android phones and tablets, going Home while streaming opens
   a picture-in-picture window with video and audio. Expanding it returns to
   the same stream. Closing it disconnects and leaves the game running on the host.
+- The screen stays on while a stream runs, also when you only use a controller
+  (Android, and Linux on Wayland).
 - Statistics overlay, "Fix picture" (asks for a fresh keyframe), disconnect
   or quit the app.
 - Android asks before a stream when Bluetooth is on and the Wi-Fi is on

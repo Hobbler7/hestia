@@ -270,6 +270,7 @@ impl Renderer {
                     let (matrix, offset) = picture.colorimetry.gpu_conversion();
                     pass.draw_nv12(&Nv12Images {
                         images: imported.images,
+                        v: imported.v,
                         width: size.0,
                         height: size.1,
                         scale: coded_scale(picture),
@@ -277,7 +278,17 @@ impl Renderer {
                         offset,
                     })
                 });
-                Some(drawn.map(|drawn| (size, drawn)).map_err(|e| (e, true)))
+                match drawn {
+                    Err(e) if picture.split_planes().is_some() => {
+                        // Only PyroWave makes these: it copies its pictures
+                        // from now on and this one is dropped. The GPU may
+                        // have sampled part of it: wait before it goes.
+                        pass.finish();
+                        self.gpu.status.planar_dmabuf_failed(e);
+                        None
+                    }
+                    drawn => Some(drawn.map(|drawn| (size, drawn)).map_err(|e| (e, true))),
+                }
             }
             #[cfg(target_os = "linux")]
             FrameBuffer::Native(NativePicture::P010(picture)) => {
@@ -402,6 +413,7 @@ impl Renderer {
         let (matrix, offset) = picture.colorimetry.gpu_conversion_at(10);
         let images = Nv12Images {
             images: imported.images,
+            v: imported.v,
             width: size.0,
             height: size.1,
             scale: coded_scale(picture),

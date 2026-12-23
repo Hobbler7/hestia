@@ -242,6 +242,7 @@ export component StreamView inherits Rectangle {
     // The view has the keyboard and mouse: its window is focused and the
     // menu is closed. Losing them lets go of whatever the host holds.
     callback input-focus(bool);
+    callback menu-changed(bool);
 
     // text, pressed, repeat, ctrl, alt, shift, meta
     callback key-event(string, bool, bool, bool, bool, bool, bool);
@@ -320,6 +321,7 @@ export component StreamView inherits Rectangle {
             focus.focus();
         }
         root.input-focus(!root.picture-in-picture && !root.menu-open && focus.has-focus);
+        root.menu-changed(root.menu-open);
     }
     changed picture-in-picture => {
         root.input-focus(!root.picture-in-picture && !root.menu-open && focus.has-focus);
@@ -388,8 +390,14 @@ export component StreamView inherits Rectangle {
                 }
                 return accept;
             }
-            // Menu open: the first arrow key focuses Disconnect.
-            if (root.menu-open && (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
+            // Menu open: Escape closes it. The first arrow key (or Return,
+            // which has nothing to press yet) focuses Disconnect.
+            if (root.menu-open && event.text == Key.Escape) {
+                Nav.activated(true);
+                root.menu-open = false;
+                return accept;
+            }
+            if (root.menu-open && (event.text == Key.Return || event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
                 root.menu-focus = 1;
                 Nav.moved();
                 return accept;
