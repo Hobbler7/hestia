@@ -680,7 +680,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn encoded(frame_number: u32) -> EncodedFrame {
         EncodedFrame {
-            data: include_bytes!("../tests/data/luma-bars-128x96.pw").to_vec(),
+            data: include_bytes!("../tests/data/luma-bars-128x96.pw").to_vec().into(),
             frame_number,
             keyframe: true,
             received_at: Instant::now(),
