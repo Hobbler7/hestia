@@ -1666,10 +1666,8 @@ export component SettingsPage inherits Page {
     property <int> vulkan-video-row: 47;
     property <int> strict-gpu-row: 48;
     property <int> vulkan-decode-row: 49;
-    // Draw host cursor. Its own index: 36 is the Theme row's, and a shared
-    // index made both rows grab focus on open and made Up from the cursor
-    // row wrap straight to Save.
-    property <int> cursor-row: 30;
+    // Keep clear of shortcuts, controller rows and profiles (100+).
+    property <int> cursor-row: 91;
     property <[string]> stats-layout-names: ["Horizontal", "Vertical"];
     property <[string]> stats-position-names: ["Top left", "Top center", "Top right", "Middle left", "Center", "Middle right", "Bottom left", "Bottom center", "Bottom right"];
     property <int> hdr10plus-row: 41;
@@ -1811,8 +1809,7 @@ export component SettingsPage inherits Page {
         if (from == 15) { return dir > 0 ? 7 : root.android ? root.hdr-game-mapping-row : 6; }
         if (from == 7 && dir < 0) { return 15; }
         if (from == 19) { return dir > 0 ? 8 : 7; }
-        // 36 closes the Decoding group, after 28, which follows 8 when that
-        // row is shown and 34 on the desktop.
+        // The cursor row closes the Decoding group on both platforms.
         if (from == 34) { return dir > 0 ? 28 : root.valid(8) ? 8 : 7; }
         if (from == 28) { return dir > 0 ? root.strict-gpu-row : !root.android ? 34 : root.valid(8) ? 8 : 7; }
         if (from == root.strict-gpu-row) { return dir > 0 ? (root.android ? root.cursor-row : root.vulkan-decode-row) : 28; }
@@ -1844,6 +1841,7 @@ export component SettingsPage inherits Page {
     pure function section(from: int, forward: bool) -> int {
         let first = root.host-name == "" ? root.theme-row : 18;
         let shortcuts = root.physical-keyboard ? 25 : root.gamepad-row;
+        if (from == root.cursor-row) { return forward ? 9 : 0; }
         if (from < 0) { return forward ? first : -3; }
         if (from == 18 || from >= 100) { return forward ? root.theme-row : -3; }
         if (from == root.theme-row || from == root.sounds-row) { return forward ? root.launch-row : first == 18 ? 18 : -3; }
@@ -1854,7 +1852,7 @@ export component SettingsPage inherits Page {
         if (from == 16 || from == 17 || from == root.microphone-row || from == root.media-encryption-row) { return forward ? shortcuts : 12; }
         if ((from >= 12 && from <= 14) || from == root.vulkan-video-row) { return forward ? 16 : 9; }
         if (from >= 9 && from <= 11) { return forward ? 12 : 7; }
-        if (from == 7 || from == 8 || from == 19 || from == 28 || from == 34 || from == root.strict-gpu-row || from == root.vulkan-decode-row || from == root.cursor-row) {
+        if (from == 7 || from == 8 || from == 19 || from == 28 || from == 34 || from == root.strict-gpu-row || from == root.vulkan-decode-row) {
             return forward ? 9 : 0;
         }
         if (from == 23 || (from >= 31 && from <= 33)) { return forward ? -3 : 20; }
