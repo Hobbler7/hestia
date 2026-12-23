@@ -236,7 +236,7 @@ mod tests {
         let mut frame = EncodedFrame {
             frame_number: 10,
             keyframe: true,
-            data: vec![],
+            data: vec![].into(),
             received_at: at(310),
             idr_requested_at: Some(at(270)),
             loss_detected_at: None,

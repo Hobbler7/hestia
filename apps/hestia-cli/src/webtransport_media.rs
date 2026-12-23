@@ -459,7 +459,7 @@ async fn receive(
                     let frame = EncodedFrame {
                         frame_number: picture.number,
                         keyframe: is_keyframe,
-                        data: picture.bytes,
+                        data: picture.bytes.into(),
                         received_at: Instant::now(),
                         idr_requested_at: None,
                         loss_detected_at: None,
@@ -539,7 +539,7 @@ mod tests {
             EncodedFrame {
                 frame_number: 1,
                 keyframe: true,
-                data: Vec::new(),
+                data: Vec::new().into(),
                 received_at: Instant::now(),
                 idr_requested_at: None,
                 loss_detected_at: None,

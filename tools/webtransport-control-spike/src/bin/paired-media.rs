@@ -410,7 +410,7 @@ impl Mirror {
                             let frame = EncodedFrame {
                                 frame_number: frame.number,
                                 keyframe,
-                                data: frame.bytes,
+                                data: frame.bytes.into(),
                                 received_at: Instant::now(),
                                 idr_requested_at: None,
                                 loss_detected_at: None,
