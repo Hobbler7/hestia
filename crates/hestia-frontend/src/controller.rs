@@ -1065,6 +1065,15 @@ impl Controller {
                         platform::route_for(&std::net::SocketAddr::new(ip, host.http_port));
                     }
                     let metered = platform::stream_network_metered();
+                    // Resolve this launch's cap once. Fixed mode bakes it into
+                    // bitrate_kbps below; the adaptive controller clamps its
+                    // start and ceiling to metered_cap_kbps via the stream
+                    // config (zero = the network is not metered, or no cap set).
+                    settings.metered_cap_kbps = if metered == Some(true) {
+                        settings.metered_bitrate_kbps
+                    } else {
+                        0
+                    };
                     let mut report = report::lock(&session_report);
                     report.field("Settings", "normal bitrate", format!("{} kbps", settings.bitrate_kbps));
                     report.field(
@@ -1077,8 +1086,31 @@ impl Controller {
                         "metered network",
                         metered.map_or("unknown", |v| if v { "yes" } else { "no" }),
                     );
+                    if settings.bitrate_kbps == 0 {
+                        report.field(
+                            "Settings",
+                            "auto bitrate cap",
+                            if settings.metered_cap_kbps > 0 {
+                                format!("{} kbps", settings.metered_cap_kbps)
+                            } else {
+                                "none (not metered)".to_string()
+                            },
+                        );
+                    }
                     settings.bitrate_kbps = settings.bitrate_for_network(metered == Some(true));
                 }
+                // The rate request the session launches with: a fixed number,
+                // or adaptive — the controller then starts from the negotiated
+                // format's band and steers it (see hestia-stream::bitrate).
+                report::lock(&session_report).field(
+                    "Settings",
+                    "video bitrate request",
+                    if settings.bitrate_kbps == 0 {
+                        "adaptive (auto)".to_string()
+                    } else {
+                        format!("{} kbps", settings.bitrate_kbps)
+                    },
+                );
                 if let Some(name) = profile {
                     info!("launching with stream profile “{name}”");
                     report::lock(&session_report).field("Settings", "profile", name);

@@ -405,7 +405,7 @@ mod tests {
         let frame = EncodedFrame {
             frame_number: 1,
             keyframe: true,
-            data,
+            data: data.into(),
             received_at: Instant::now(),
             idr_requested_at: None,
             loss_detected_at: None,

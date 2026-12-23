@@ -169,6 +169,15 @@ pub struct SettingsForm {
     pub bitrate_mbps: f32,
     pub metered_bitrate_mbps: f32,
     pub codec: i32,
+    /// Which `codec_options` entry is PyroWave, or `None` when the list
+    /// carries no PyroWave entry at all. The settings UI blocks the adaptive
+    /// bitrate for PyroWave (no measured band): `codec == pyrowave_index`
+    /// means the live selection is the one codec Auto must not apply to.
+    pub pyrowave_index: Option<i32>,
+    /// Whether the runtime probe found a usable PyroWave decode device. When
+    /// false the list keeps the entry but marks it unsupported (a greyed
+    /// "PyroWave (unsupported)" label) and selection of it is blocked.
+    pub pyrowave_supported: bool,
     pub audio: i32,
     pub video_range: i32,
     pub hdr_game_mapping: bool,
@@ -197,6 +206,7 @@ pub struct SettingsForm {
     pub show_video_through_loss: bool,
     pub strict_gpu_only: bool,
     pub vulkan_decode: bool,
+    pub draw_host_cursor: bool,
     pub orientation: i32,
 }
 
@@ -315,6 +325,10 @@ pub trait View {
     fn set_stream_stats(&self, text: String);
     fn set_stream_stats_position(&self, position: i32);
     fn set_stream_status(&self, text: String);
+    /// Cursor mode: the host-cursor overlay's visibility and position. `nx`,
+    /// `ny` are normalized (0..1) against the captured output, so the view can
+    /// place the overlay against the frame it shows at any size.
+    fn set_stream_cursor(&self, _visible: bool, _nx: f32, _ny: f32) {}
     /// The stream's picture is on the direct video surface behind the
     /// window: the stream view leaves its area clear.
     fn set_stream_direct_video(&self, _on: bool) {}

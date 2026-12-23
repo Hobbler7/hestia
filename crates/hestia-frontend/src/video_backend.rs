@@ -34,7 +34,7 @@ impl StreamVideo {
         deadline: std::time::Instant,
     ) -> Option<hestia_media::benchmark::Benchmark> {
         use hestia_core::nvhttp::codecs::{SCM_MASK_AV1, SCM_MASK_HEVC};
-        use hestia_media::VideoCodec;
+        use hestia_media::{LiveOutput, VideoCodec};
         if settings.codec != hestia_core::CodecPreference::Auto {
             return None;
         }
@@ -50,11 +50,20 @@ impl StreamVideo {
                 VideoCodec::PyroWave => false,
             })
             .collect::<Vec<_>>();
+        // What the stream will do with the decoder's pictures, so the trial
+        // decodes the same way the stream will.
+        let live = if settings.direct_video {
+            LiveOutput::Surface
+        } else if settings.gpu_video {
+            LiveOutput::Texture
+        } else {
+            LiveOutput::Cpu
+        };
         let settings = settings.clone();
         hestia_media::benchmark::Benchmark::start(
             &formats,
             (settings.width, settings.height, settings.fps),
-            settings.direct_video || settings.gpu_video,
+            live,
             deadline,
             move || Self::select(&settings, &window).map(|video| video.decoder.0),
         )

@@ -181,7 +181,9 @@ mod tests {
         let frame = EncodedFrame {
             frame_number: 1,
             keyframe: true,
-            data: crate::benchmark::reference_access_units(VideoCodec::H264, 1280, 720).unwrap()[0].to_vec(),
+            data: crate::benchmark::reference_access_units(VideoCodec::H264, 1280, 720).unwrap()[0]
+                .to_vec()
+                .into(),
             received_at: Instant::now(),
             idr_requested_at: None,
             loss_detected_at: None,

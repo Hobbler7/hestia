@@ -488,6 +488,11 @@ impl View for SlintView<'_> {
     fn set_stream_status(&self, text: String) {
         self.0.set_stream_status(text.into());
     }
+    fn set_stream_cursor(&self, visible: bool, nx: f32, ny: f32) {
+        self.0.set_cursor_visible(visible);
+        self.0.set_cursor_nx(nx);
+        self.0.set_cursor_ny(ny);
+    }
     fn set_stream_direct_video(&self, on: bool) {
         self.0.set_stream_direct_video(on);
     }
@@ -632,6 +637,8 @@ impl View for SlintView<'_> {
         w.set_cfg_bitrate(form.bitrate_mbps);
         w.set_cfg_metered_bitrate(form.metered_bitrate_mbps);
         w.set_cfg_codec(form.codec);
+        w.set_cfg_pyrowave_index(form.pyrowave_index.unwrap_or(-1));
+        w.set_cfg_pyrowave_supported(form.pyrowave_supported);
         w.set_cfg_audio(form.audio);
         w.set_cfg_video_range(form.video_range);
         w.set_cfg_hdr_game_mapping(form.hdr_game_mapping);
@@ -660,6 +667,7 @@ impl View for SlintView<'_> {
         w.set_cfg_show_video_through_loss(form.show_video_through_loss);
         w.set_cfg_strict_gpu_only(form.strict_gpu_only);
         w.set_cfg_vulkan_decode(form.vulkan_decode);
+        w.set_cfg_draw_host_cursor(form.draw_host_cursor);
         w.set_cfg_orientation(form.orientation);
     }
     fn settings_form(&self) -> SettingsForm {
@@ -677,6 +685,8 @@ impl View for SlintView<'_> {
             bitrate_mbps: w.get_cfg_bitrate(),
             metered_bitrate_mbps: w.get_cfg_metered_bitrate(),
             codec: w.get_cfg_codec(),
+            pyrowave_index: (w.get_cfg_pyrowave_index() >= 0).then(|| w.get_cfg_pyrowave_index()),
+            pyrowave_supported: w.get_cfg_pyrowave_supported(),
             audio: w.get_cfg_audio(),
             video_range: w.get_cfg_video_range(),
             hdr_game_mapping: w.get_cfg_hdr_game_mapping(),
@@ -705,6 +715,7 @@ impl View for SlintView<'_> {
             show_video_through_loss: w.get_cfg_show_video_through_loss(),
             strict_gpu_only: w.get_cfg_strict_gpu_only(),
             vulkan_decode: w.get_cfg_vulkan_decode(),
+            draw_host_cursor: w.get_cfg_draw_host_cursor(),
             orientation: w.get_cfg_orientation(),
         }
     }
@@ -853,6 +864,8 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
         let scale = window.upgrade().map_or(1.0, |ui| ui.window().scale_factor());
         c.stream_view_size(w, h, scale)
     });
+    let c = controller.clone();
+    ui.on_stream_view_geometry(move |x, y, w, h| c.stream_view_geometry(x, y, w, h));
     let c = controller.clone();
     ui.on_stream_input_focus(move |on| c.stream_input_focus(on));
     let c = controller.clone();

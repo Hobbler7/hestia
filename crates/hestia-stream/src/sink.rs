@@ -96,7 +96,9 @@ pub struct EncodedFrame {
     pub frame_number: u32,
     pub keyframe: bool,
     /// Annex B bitstream (H.264/HEVC) or OBU stream (AV1), or a complete opaque PyroWave packet.
-    pub data: Vec<u8>,
+    /// On the video path this is recycled from the assembler's buffer pool;
+    /// see [`crate::pool::PooledBytes`], which reads as a `Vec<u8>`.
+    pub data: crate::pool::PooledBytes,
     /// When the first packet of this frame arrived.
     pub received_at: Instant,
     /// First request in the last recovery that supplied a complete keyframe.

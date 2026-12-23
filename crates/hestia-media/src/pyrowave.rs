@@ -197,6 +197,30 @@ fn check(status: c_int, operation: &str) -> Result<(), String> {
     }
 }
 
+/// Probes whether this device can create a PyroWave Vulkan device, without
+/// opening a decoder or touching frame memory. This is the same device
+/// creation a stream performs first, so its failure modes (missing runtime,
+/// Vulkan loader too old for the SDK, no hardware GPU) are the ones a real
+/// stream would hit — the settings UI uses it to mark the codec unsupported
+/// before the user can pick it.
+pub fn probe() -> Result<(), String> {
+    if !crate::video_decoder::PYROWAVE_SUPPORTED {
+        return Err("PyroWave needs a 64-bit Android app and Vulkan GPU".into());
+    }
+    let api = Api::load()?;
+    let mut device = ptr::null_mut();
+    // SAFETY: device_create initializes the handle only on success.
+    let status = unsafe { (api.device_create)(&mut device) };
+    // SAFETY: destroy only a handle the create call initialized, and keep the
+    // library alive until after the destroy.
+    unsafe {
+        if !device.is_null() {
+            (api.device_destroy)(device);
+        }
+    }
+    check(status, "Vulkan device creation")
+}
+
 pub(crate) fn open(width: u32, height: u32, gpu: Option<Arc<GpuOutput>>) -> Result<DecoderChoice, String> {
     open_device(width, height, gpu, false)
 }
@@ -620,7 +644,7 @@ mod tests {
         // handles for all frame submissions and destroys them on exit.
         std::thread::spawn(move || {
             let mut frame = EncodedFrame {
-                data: include_bytes!("../tests/data/luma-bars-128x96.pw").to_vec(),
+                data: include_bytes!("../tests/data/luma-bars-128x96.pw").to_vec().into(),
                 frame_number: 1,
                 keyframe: true,
                 received_at: Instant::now(),
@@ -656,7 +680,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn encoded(frame_number: u32) -> EncodedFrame {
         EncodedFrame {
-            data: include_bytes!("../tests/data/luma-bars-128x96.pw").to_vec(),
+            data: include_bytes!("../tests/data/luma-bars-128x96.pw").to_vec().into(),
             frame_number,
             keyframe: true,
             received_at: Instant::now(),

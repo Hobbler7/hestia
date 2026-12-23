@@ -295,7 +295,13 @@ pub mod buttons {
     pub const MISC: u32 = 0x200000;
 }
 
-/// An encoded input packet and the control channel it travels on.
+/// An encoded input packet, the control channel it travels on, and how it
+/// travels. High-frequency state packets (moves, hovers, scroll) are
+/// [`Delivery::Unsequenced`]: the host coalesces queued moves to the newest
+/// state, so a lost movement packet costs at most one stale frame, while a
+/// reliable one would head-of-line-block its whole channel behind a single
+/// RTO of retransmission. State transitions (keys, buttons, contact phases)
+/// stay [`Delivery::Reliable`] — they must never be lost or reordered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedInput {
     pub channel: u8,
@@ -345,7 +351,13 @@ pub fn encode(event: &InputEvent) -> Vec<EncodedInput> {
 }
 
 pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) -> Vec<EncodedInput> {
-    let one = |channel: u8, bytes: Vec<u8>| vec![EncodedInput::reliable(channel, bytes)];
+    let one = |channel: u8, bytes: Vec<u8>, delivery: Delivery| {
+        vec![EncodedInput {
+            channel,
+            bytes,
+            delivery,
+        }]
+    };
     match event {
         InputEvent::Key {
             key,
@@ -360,6 +372,7 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
             one(
                 CHANNEL_KEYBOARD,
                 packet(if *pressed { KEY_DOWN } else { KEY_UP }, &body),
+                Delivery::Reliable,
             )
         }
         InputEvent::Text(text) => {
@@ -391,7 +404,10 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
             let mut body = Vec::with_capacity(4);
             body.extend_from_slice(&dx.to_be_bytes());
             body.extend_from_slice(&dy.to_be_bytes());
-            one(CHANNEL_MOUSE, packet(MOUSE_REL, &body))
+            // Relative deltas are additive and commutative: reordering is
+            // harmless and a lost packet costs a little cursor travel, which
+            // the next move makes up for.
+            one(CHANNEL_MOUSE, packet(MOUSE_REL, &body), Delivery::Unsequenced)
         }
         InputEvent::MousePosition { x, y, width, height } => {
             let mut body = Vec::with_capacity(10);
@@ -400,7 +416,9 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
             body.extend_from_slice(&0i16.to_be_bytes());
             body.extend_from_slice(&(width - 1).to_be_bytes());
             body.extend_from_slice(&(height - 1).to_be_bytes());
-            one(CHANNEL_MOUSE, packet(MOUSE_ABS, &body))
+            // Absolute position: a lost packet is stale until the next one,
+            // which arrives continuously while the pointer moves.
+            one(CHANNEL_MOUSE, packet(MOUSE_ABS, &body), Delivery::Unsequenced)
         }
         InputEvent::MouseButton { button, pressed } => one(
             CHANNEL_MOUSE,
@@ -408,6 +426,7 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
                 if *pressed { MOUSE_BUTTON_DOWN } else { MOUSE_BUTTON_UP },
                 &[button.code()],
             ),
+            Delivery::Reliable,
         ),
         InputEvent::Scroll { vertical, horizontal } => {
             let mut out = Vec::new();
@@ -416,13 +435,21 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
                 body.extend_from_slice(&vertical.to_be_bytes());
                 body.extend_from_slice(&vertical.to_be_bytes());
                 body.extend_from_slice(&[0, 0]);
-                out.push(EncodedInput::reliable(CHANNEL_MOUSE, packet(SCROLL, &body)));
+                out.push(EncodedInput {
+                    channel: CHANNEL_MOUSE,
+                    bytes: packet(SCROLL, &body),
+                    // Scroll notches are summed by the host: a lost notch is
+                    // one less line, and keeping it off the reliable path
+                    // stops it from stalling mouse moves behind a retransmit.
+                    delivery: Delivery::Unsequenced,
+                });
             }
             if *horizontal != 0 {
-                out.push(EncodedInput::reliable(
-                    CHANNEL_MOUSE,
-                    packet(SS_HSCROLL, &horizontal.to_be_bytes()),
-                ));
+                out.push(EncodedInput {
+                    channel: CHANNEL_MOUSE,
+                    bytes: packet(SS_HSCROLL, &horizontal.to_be_bytes()),
+                    delivery: Delivery::Unsequenced,
+                });
             }
             out
         }
@@ -441,7 +468,15 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
             for f in [*x, *y, *pressure, 0.0, 0.0] {
                 body.extend_from_slice(&f.to_le_bytes());
             }
-            one(CHANNEL_TOUCH, packet(SS_TOUCH, &body))
+            // Movement and hover carry fresh position every packet — latest
+            // wins. Contact phases (Down/Up/Cancel/HoverLeave) are state
+            // transitions and stay reliable.
+            let delivery = if matches!(phase, TouchPhase::Move | TouchPhase::Hover) {
+                Delivery::Unsequenced
+            } else {
+                Delivery::Reliable
+            };
+            one(CHANNEL_TOUCH, packet(SS_TOUCH, &body), delivery)
         }
         InputEvent::Pen {
             tool,
@@ -471,7 +506,17 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
             for f in [0.0f32, 0.0] {
                 body.extend_from_slice(&f.to_le_bytes());
             }
-            one(CHANNEL_PEN, packet(SS_PEN, &body))
+            // Move/Hover with no buttons held are latest-wins position. Any
+            // packet carrying a pen button stays reliable: the host applies
+            // button transitions by XOR against its last applied state, so a
+            // lost release clears on the next pen packet or on the reliable
+            // phase change, but a lost press would not self-heal.
+            let delivery = if matches!(phase, TouchPhase::Move | TouchPhase::Hover) && *buttons == 0 {
+                Delivery::Unsequenced
+            } else {
+                Delivery::Reliable
+            };
+            one(CHANNEL_PEN, packet(SS_PEN, &body), delivery)
         }
         InputEvent::GamepadArrival { index, info } => {
             if protocol == ControllerProtocol::StateOnly {
@@ -485,7 +530,11 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
             {
                 body.push(model as u8);
             }
-            one(CHANNEL_GAMEPAD_BASE + (index & 0x0f), packet(0x5500_0004, &body))
+            one(
+                CHANNEL_GAMEPAD_BASE + (index & 0x0f),
+                packet(0x5500_0004, &body),
+                Delivery::Reliable,
+            )
         }
         InputEvent::GamepadMotion { index, sensor, value } => {
             let mut body = vec![*index, *sensor as u8, 0, 0];
@@ -520,7 +569,18 @@ pub(crate) fn encode_for_host(event: &InputEvent, protocol: ControllerProtocol) 
             body.extend_from_slice(&0x009cu16.to_le_bytes());
             body.extend_from_slice(&((g.buttons >> 16) as u16).to_le_bytes());
             body.extend_from_slice(&0x0055u16.to_le_bytes());
-            one(CHANNEL_GAMEPAD_BASE + (g.index & 0x0f), packet(MULTI_CONTROLLER, &body))
+            // Gamepad packets stay reliable for now: buttons, triggers and
+            // sticks share one state blob, so without the frontend's change
+            // history there is no safe stateless rule separating movement
+            // from transitions — a lost "trigger released" packet would leave
+            // a phantom hold until the next controller event. Latest-wins for
+            // gamepads needs a movement-only hint from the frontend's slot
+            // diffing (it already knows what changed); see chain-audit P2.
+            one(
+                CHANNEL_GAMEPAD_BASE + (g.index & 0x0f),
+                packet(MULTI_CONTROLLER, &body),
+                Delivery::Reliable,
+            )
         }
     }
 }
@@ -814,5 +874,84 @@ mod tests {
         })[0];
         assert_eq!(hover.bytes[8], 0x06);
         assert_eq!(&hover.bytes[24..27], &[0xff, 0xff, 0xff], "rotation and tilt unknown");
+    }
+
+    #[test]
+    fn movement_is_latest_wins_transitions_are_reliable() {
+        let rel = &encode(&InputEvent::MouseMove { dx: 3, dy: -2 })[0];
+        assert_eq!(rel.delivery, Delivery::Unsequenced);
+
+        let abs = &encode(&InputEvent::MousePosition {
+            x: 10,
+            y: 20,
+            width: 1920,
+            height: 1080,
+        })[0];
+        assert_eq!(abs.delivery, Delivery::Unsequenced);
+
+        let btn = &encode(&InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        })[0];
+        assert_eq!(btn.delivery, Delivery::Reliable);
+
+        let scroll = encode(&InputEvent::Scroll {
+            vertical: 120,
+            horizontal: 0,
+        });
+        assert_eq!(scroll.len(), 1);
+        assert_eq!(scroll[0].delivery, Delivery::Unsequenced);
+
+        let key = &encode(&InputEvent::Key {
+            key: 0x41,
+            pressed: true,
+            modifiers: Modifiers::default(),
+        })[0];
+        assert_eq!(key.delivery, Delivery::Reliable);
+
+        let touch_move = &encode(&InputEvent::Touch {
+            pointer_id: 0,
+            phase: TouchPhase::Move,
+            x: 0.5,
+            y: 0.5,
+            pressure: 1.0,
+        })[0];
+        assert_eq!(touch_move.delivery, Delivery::Unsequenced);
+
+        let touch_down = &encode(&InputEvent::Touch {
+            pointer_id: 0,
+            phase: TouchPhase::Down,
+            x: 0.5,
+            y: 0.5,
+            pressure: 1.0,
+        })[0];
+        assert_eq!(touch_down.delivery, Delivery::Reliable);
+
+        let pen_move = &encode(&InputEvent::Pen {
+            tool: PenTool::Pen,
+            phase: TouchPhase::Move,
+            x: 0.5,
+            y: 0.5,
+            pressure: 0.5,
+            tilt: None,
+            rotation: None,
+            buttons: 0,
+        })[0];
+        assert_eq!(pen_move.delivery, Delivery::Unsequenced);
+
+        let pen_button = &encode(&InputEvent::Pen {
+            tool: PenTool::Pen,
+            phase: TouchPhase::Move,
+            x: 0.5,
+            y: 0.5,
+            pressure: 0.5,
+            tilt: None,
+            rotation: None,
+            buttons: pen_buttons::PRIMARY,
+        })[0];
+        assert_eq!(pen_button.delivery, Delivery::Reliable);
+
+        let pad = &encode(&InputEvent::Gamepad(GamepadState::default()))[0];
+        assert_eq!(pad.delivery, Delivery::Reliable);
     }
 }

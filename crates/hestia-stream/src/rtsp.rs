@@ -330,6 +330,9 @@ pub struct HandshakeConfig {
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    /// The metered cap for an adaptive session; zero means no cap. See
+    /// [`crate::StreamConfig::metered_cap_kbps`].
+    pub metered_cap_kbps: u32,
     pub packet_size: u32,
     pub formats: Vec<VideoFormat>,
     pub hdr10plus_codecs: Vec<crate::sink::VideoCodec>,
@@ -340,6 +343,9 @@ pub struct HandshakeConfig {
     pub audio_channel_mask: u32,
     pub microphone: bool,
     pub streaming_remotely: bool,
+    /// Ask the host to publish cursor state (cursor mode); see
+    /// [`crate::StreamConfig::cursor_mode`].
+    pub cursor_mode: bool,
 }
 
 /// What the handshake negotiated; everything the UDP/ENet streams need.
@@ -753,8 +759,18 @@ pub(crate) fn handshake_with_decoder(
     let encryption = negotiate_encryption(&host_sdp, cfg.media_encryption, accelerated_video_encryption())?;
     let (video_format, hdr10plus, hevc_dolby_vision) =
         timed("rtsp_decoder", "prepare", || select_video(cfg, &host_sdp, prepare))?;
+    // Adaptive bitrate: the settings' zero asks for a format-appropriate
+    // starting rate, which the session then steers (see crate::bitrate). A
+    // codec without a band (PyroWave) starts at zero, which the host reads as
+    // "use your own configured bitrate". On a metered network the cap pulls
+    // the start down with it, so the session never asks for more than the cap.
+    let effective_bitrate_kbps = if cfg.bitrate_kbps == 0 {
+        crate::bitrate::auto_start_capped(&video_format, cfg.width, cfg.height, cfg.fps, cfg.metered_cap_kbps)
+    } else {
+        cfg.bitrate_kbps
+    };
     let (normal_audio, high_audio) = host_sdp.opus_configs(cfg.audio_channels);
-    let high_quality_audio = cfg.bitrate_kbps >= 15_000 && cfg.audio_channels > 2 && high_audio.is_some();
+    let high_quality_audio = effective_bitrate_kbps >= 15_000 && cfg.audio_channels > 2 && high_audio.is_some();
     let audio_format = if high_quality_audio { high_audio } else { normal_audio }
         .ok_or(RtspError::Malformed("host offered no usable audio layout"))?;
 
@@ -855,7 +871,7 @@ pub(crate) fn handshake_with_decoder(
         height: cfg.height & !1,
         fps: cfg.fps,
         packet_size,
-        bitrate_kbps: cfg.bitrate_kbps,
+        bitrate_kbps: effective_bitrate_kbps,
         format: video_format,
         hdr10plus: negotiated.hdr10plus,
         hevc_dolby_vision: negotiated.hevc_dolby_vision,
@@ -871,6 +887,7 @@ pub(crate) fn handshake_with_decoder(
         host_address: remote.ip().to_string(),
         video_port: negotiated.video_port,
         refresh_rate_x100: cfg.fps * 100,
+        cursor_mode: cfg.cursor_mode,
         encoder_csc_mode: if video_format.codec == crate::sink::VideoCodec::PyroWave {
             2
         } else {
@@ -998,6 +1015,7 @@ mod tests {
             height: 1080,
             fps: 60,
             bitrate_kbps: 15000,
+            metered_cap_kbps: 0,
             packet_size: 1024,
             formats: vec![AV1_HDR, HEVC_HDR, SDR],
             hdr10plus_codecs: vec![AV1_HDR.codec, HEVC_HDR.codec],
@@ -1008,6 +1026,7 @@ mod tests {
             audio_channel_mask: 3,
             microphone: false,
             streaming_remotely: false,
+            cursor_mode: false,
         }
     }
 

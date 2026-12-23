@@ -80,7 +80,7 @@ pub mod wayland_colour;
 pub use audio_stats::AudioStats;
 pub use color::Colorimetry;
 pub use decode::{
-    DecodeStats, DecodedFrame, DecodingSink, FrameBuffer, FrameDecoder, FramePresenter, LatencyHistogram,
+    DecodeStats, DecodedFrame, DecodingSink, FrameBuffer, FrameDecoder, FramePresenter, LatencyHistogram, LiveOutput,
     RecoveryLatency,
 };
 pub use hestia_stream::sink::{AudioFormat, AudioSink, EncodedFrame, SubmitResult, VideoCodec, VideoFormat, VideoSink};
