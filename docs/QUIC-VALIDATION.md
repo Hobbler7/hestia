@@ -397,6 +397,47 @@ recorded zero errors on both tracks. This exercises a port change while
 media is flowing on localhost. Changes between physical networks remain
 to be tested.
 
+#### Video fragment repair
+
+The native probe, the opt-in CLI routes and the browser WebTransport receiver
+ask the host for one repair packet after each group of two to eight video
+fragments. The receiver can rebuild one missing fragment per group. A host
+that doesn't know the request answers that it is unsupported, and the
+receiver claims the same ticket without repair. The probe and the CLI stream
+report count repaired fragments.
+
+A packaged Hermes captured moving 720p60 content with software H.264 at an
+8 Mbps setting. A simulated link added 20 ms RTT and dropped packets from the
+host. Runs lasted ten seconds and alternated between requests with and
+without repair. The probe rows count complete WebTransport pictures out of
+about 600, as medians, with loss applied to the WebTransport route only.
+
+| Link | Runs each | Without repair | With repair |
+| --- | ---: | ---: | ---: |
+| No loss | 8 | 598 | 598 |
+| 0.5% random loss | 5 | 448 | 577 |
+| 2% random loss | 5 | 143 | 341 |
+| 1% loss in bursts averaging three packets | 5 | 479 | 516 |
+| No random loss, 11 Mbps shared by both routes | 4 | 538 | 425 |
+
+Repair added 13 to 15% to the host's WebTransport traffic. The last row is the
+cost of that: the two routes together needed about 10.8 Mbps without repair
+and 11.5 Mbps with it, so repair pushed the link over its limit. At 9.5 Mbps
+both variants were overloaded, with medians of 172 and 190 pictures.
+
+In the CLI, loss affected both routes. At 0.5% random loss the median run
+submitted 592 WebTransport pictures with repair and 116 without it, because
+four of five runs with repair never switched to GameStream. All five runs
+without repair switched. At 2% loss every run switched, and the total number
+of pictures was similar, with medians of 570 and 576. With burst loss the
+totals were 535 with repair and 497 without it. Three of five runs with
+repair switched, and two of five without it.
+
+Headless Chromium received 1080p60 from the same host with 1% random loss on
+loopback. Three runs with repair assembled 533 to 543 pictures, and three
+without it assembled 104 to 134. Loss patterns on real Wi-Fi and internet
+paths remain to be measured.
+
 ### Browser delivery on a shaped 1080p60 link
 
 A paired Chromium fixture compared Quinn's default CUBIC controller and
