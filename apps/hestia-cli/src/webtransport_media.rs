@@ -29,6 +29,7 @@ pub(super) const MIRROR_FORMAT: VideoFormat = VideoFormat {
     yuv444: false,
 };
 const ATTACH_TIMEOUT: Duration = Duration::from_millis(750);
+const ROUTE_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 type SharedVideo = Arc<Mutex<RoutedVideo>>;
 type SharedAudio = Arc<Mutex<RoutedAudio>>;
@@ -434,6 +435,8 @@ async fn receive(
         }
         keyframes.set_needed(!game_video && (decoder_needs_keyframe || assembler.needs_keyframe()));
         tokio::select! {
+            // GameStream can take over while the mirror is silent.
+            _ = tokio::time::sleep(ROUTE_CHECK_INTERVAL) => {}
             sent = keyframes.advance(&session) => {
                 if sent {
                     decoder_needs_keyframe = false;
@@ -491,6 +494,9 @@ async fn receive(
         }
     }
     session.close(0, "GameStream media selected");
+    // The close is only sent while this runtime runs, so wait for the host's
+    // answer. The transport gives up after three round trips or 100 ms.
+    session.closed().await;
     Ok(())
 }
 
@@ -500,6 +506,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use hestia_crypto::ClientIdentity;
+    use hestia_webtransport::encoded::{EncodedSource, EnqueueError};
     use hestia_webtransport::media::MAX_DATAGRAM_BYTES;
     use hestia_webtransport::native::Listener;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -682,5 +689,221 @@ mod tests {
         assert!(!lose.load(Ordering::Relaxed), "no packet was lost");
         assert_eq!(received, Ok(picture));
         assert_eq!(lock(&playback.video).repaired_fragments, 1);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Link {
+        Open,
+        Dropped,
+        Slow,
+    }
+
+    /// Forwards one client's datagrams until the link is dropped or slowed to 1 Mbps.
+    async fn impaired_relay(outer: UdpSocket, host: SocketAddr, link: Arc<Mutex<Link>>) {
+        let inner = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        inner.connect(host).await.unwrap();
+        let (mut up, mut down) = ([0; 2048], [0; 2048]);
+        let mut client = None;
+        loop {
+            tokio::select! {
+                Ok((size, from)) = outer.recv_from(&mut up) => {
+                    client = Some(from);
+                    if *lock(&link) != Link::Dropped {
+                        let _ = inner.send(&up[..size]).await;
+                    }
+                }
+                Ok(size) = inner.recv(&mut down) => {
+                    let state = *lock(&link);
+                    if state == Link::Slow {
+                        tokio::time::sleep(Duration::from_micros(8 * size as u64)).await;
+                    }
+                    if state != Link::Dropped {
+                        let _ = outer.send_to(&down[..size], client.unwrap()).await;
+                    }
+                }
+            }
+        }
+    }
+
+    struct Mirror {
+        source: EncodedSource,
+        link: Arc<Mutex<Link>>,
+        video: Box<dyn VideoSink>,
+        audio: Box<dyn AudioSink>,
+        playback: MirrorPlayback,
+    }
+
+    fn picture() -> Vec<u8> {
+        let mut picture = vec![0, 0, 0, 1, 0x65];
+        picture.resize(40_000, 1);
+        picture
+    }
+
+    async fn start_mirror() -> Mirror {
+        let host = ClientIdentity::generate().unwrap();
+        let client = Arc::new(ClientIdentity::generate().unwrap());
+        let listener = Listener::bind(
+            (Ipv4Addr::LOCALHOST, 0).into(),
+            vec![CertificateDer::from(host.cert_der().to_vec())],
+            PrivateKeyDer::try_from(host.key_der().to_vec()).unwrap(),
+            |_, _| true,
+        )
+        .unwrap();
+        let (ticket, source) = listener.media_offers().prepare(client.cert_der()).unwrap();
+        let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let offer = WebTransportMediaOffer {
+            endpoint: relay.local_addr().unwrap(),
+            ticket: ticket.to_bytes(),
+        };
+        let link = Arc::new(Mutex::new(Link::Open));
+        tokio::spawn(impaired_relay(relay, listener.local_addr().unwrap(), link.clone()));
+        tokio::spawn(listener.run(std::future::pending()));
+        let (mut video, mut audio, playback) = MirrorPlayback::start(
+            NvHttpClient::new("127.0.0.1", 0, client).with_server_cert(Some(host.cert_der().to_vec())),
+            offer,
+            Box::new(NullVideo),
+            Box::new(NullAudio),
+            true,
+            || {},
+        );
+        audio.setup(&AudioFormat::stereo()).unwrap();
+        video.setup(MIRROR_FORMAT, 1280, 720, 60).unwrap();
+        Mirror {
+            source,
+            link,
+            video,
+            audio,
+            playback,
+        }
+    }
+
+    impl Mirror {
+        /// Sends pictures and Opus over the mirror alone until pictures arrive.
+        async fn play(&self, first: u32) {
+            let before = lock(&self.playback.video).mirror_frames;
+            for number in first..first + 300 {
+                let _ = self.source.try_video(number, 0, picture());
+                let _ = self.source.try_opus(number, 0, [1]);
+                tokio::time::sleep(Duration::from_millis(16)).await;
+                if lock(&self.playback.video).mirror_frames >= before + 10 {
+                    return;
+                }
+            }
+            panic!("the mirror did not play");
+        }
+
+        fn is_open(&self) -> bool {
+            !self.playback.thread.as_ref().unwrap().is_finished()
+                && self.source.try_opus(0, 0, [1]) != Err(EnqueueError::Closed)
+        }
+    }
+
+    /// Plays both routes, impairs the mirror's link, and keeps both sources
+    /// running. Returns the keyframe requests after the fallback, and how long
+    /// after it the client's worker and the host's sender ended.
+    async fn after_fallback(impaired: Link) -> (u32, Option<Duration>, Option<Duration>) {
+        const OBSERVED: Duration = Duration::from_secs(5);
+        let Mirror {
+            source,
+            link,
+            mut video,
+            mut audio,
+            playback,
+        } = start_mirror().await;
+        let picture = picture();
+        let (mut requests, mut client_ended, mut host_ended) = (0, None, None);
+        let (mut playing, mut fallback) = (None, None::<Instant>);
+        let mut ticks = tokio::time::interval(Duration::from_micros(16_667));
+        for number in 0u32.. {
+            ticks.tick().await;
+            let sent = source.try_video(number, 0, picture.clone());
+            let _ = source.try_opus(number, 0, [1]);
+            let requested = source.take_keyframe_request();
+            let on_mirror = lock(&playback.video).mirror_frames > 0;
+            if on_mirror {
+                video.submit(EncodedFrame {
+                    frame_number: number,
+                    keyframe: true,
+                    data: picture.clone().into(),
+                    received_at: Instant::now(),
+                    idr_requested_at: None,
+                    loss_detected_at: None,
+                    host_latency: None,
+                });
+                audio.submit(&[1]);
+                if playing.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(500) {
+                    *lock(&link) = impaired;
+                }
+            }
+            assert!(on_mirror || number < 300, "the mirror never started");
+            let Some(fallback) = fallback else {
+                let playback_audio = playback.audio.as_ref().unwrap();
+                if lock(&playback.video).route == VideoRoute::GameStream && lock(playback_audio).uses_game_stream() {
+                    assert!(lock(playback_audio).mirror_packets > 0);
+                    assert_ne!(*lock(&link), Link::Open, "fell back on a healthy link");
+                    fallback = Some(Instant::now());
+                }
+                assert!(number < 900, "the client never fell back");
+                continue;
+            };
+            requests += u32::from(requested);
+            if playback.thread.as_ref().unwrap().is_finished() {
+                client_ended.get_or_insert_with(|| fallback.elapsed());
+            }
+            if sent == Err(EnqueueError::Closed) {
+                host_ended.get_or_insert_with(|| fallback.elapsed());
+            }
+            if fallback.elapsed() >= OBSERVED {
+                break;
+            }
+        }
+        println!("{impaired:?}: {requests} requests, client {client_ended:?}, host {host_ended:?}");
+        (requests, client_ended, host_ended)
+    }
+
+    #[tokio::test]
+    async fn a_fallback_on_a_slow_link_ends_the_mirror() {
+        let (requests, client, host) = after_fallback(Link::Slow).await;
+        assert!(client.is_some_and(|ended| ended < Duration::from_secs(1)), "{client:?}");
+        assert!(host.is_some_and(|ended| ended < Duration::from_secs(1)), "{host:?}");
+        assert!(requests <= 4, "{requests} keyframe requests");
+    }
+
+    #[tokio::test]
+    async fn a_fallback_on_a_dropped_link_ends_the_mirror() {
+        let (requests, client, host) = after_fallback(Link::Dropped).await;
+        assert!(client.is_some_and(|ended| ended < Duration::from_secs(1)), "{client:?}");
+        assert!(host.is_some_and(|ended| ended < Duration::from_secs(3)), "{host:?}");
+        assert!(requests <= 10, "{requests} keyframe requests");
+    }
+
+    #[tokio::test]
+    async fn a_paused_source_or_a_short_outage_keeps_the_mirror() {
+        let mirror = start_mirror().await;
+        mirror.play(0).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(mirror.is_open(), "ended while paused");
+        mirror.play(1_000).await;
+
+        *lock(&mirror.link) = Link::Dropped;
+        for number in 2_000..2_060 {
+            let _ = mirror.source.try_video(number, 0, picture());
+            tokio::time::sleep(Duration::from_millis(16)).await;
+        }
+        *lock(&mirror.link) = Link::Open;
+        assert!(mirror.is_open(), "ended during a short outage");
+        mirror.play(3_000).await;
+    }
+
+    #[tokio::test]
+    async fn a_video_fallback_keeps_the_mirror_while_audio_uses_it() {
+        let mirror = start_mirror().await;
+        mirror.play(0).await;
+        lock(&mirror.playback.video).route = VideoRoute::WaitingForGameStreamKeyframe;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(mirror.is_open());
+        lock(&mirror.playback.video).route = VideoRoute::GameStream;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(mirror.is_open());
     }
 }
