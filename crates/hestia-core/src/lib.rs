@@ -664,6 +664,17 @@ fn check_prepare_limits(limits: &hestia_api::Limits, s: &StreamSettings) -> std:
     Ok(())
 }
 
+/// The rate a session preparation names. Hermes 0.8 refuses the zero that
+/// stands for the adaptive bitrate, and without a preparation it doesn't
+/// learn the launch mode. It doesn't use the number: the stream asks for its
+/// own rate later.
+fn prepare_bitrate_kbps(s: &StreamSettings) -> u32 {
+    match s.bitrate_kbps {
+        0 => StreamSettings::suggested_bitrate_kbps(s.width, s.height, s.fps),
+        kbps => kbps,
+    }
+}
+
 /// Facts about this device that go into Hermes' session preparation.
 #[derive(Debug, Clone)]
 pub struct DeviceInfo {
@@ -1729,7 +1740,7 @@ impl HestiaClient {
                 requested_height: settings.height,
                 requested_fps: settings.fps,
                 codec: settings.codec.api_name().into(),
-                bitrate_kbps: settings.bitrate_kbps,
+                bitrate_kbps: prepare_bitrate_kbps(settings),
                 hdr_mode: if hdr { "hdr" } else { "sdr" }.into(),
                 scale_factor: if features.scale_factor {
                     settings.scale_factor
@@ -1942,6 +1953,18 @@ mod tests {
         s.width = 8000;
         assert!(check_prepare_limits(&limits, &s).is_err());
         assert_eq!(check_prepare_limits(&hestia_api::Limits::default(), &s), Ok(()));
+    }
+
+    #[test]
+    fn hermes_prepare_never_names_a_zero_bitrate() {
+        let mut s = StreamSettings {
+            bitrate_kbps: 35_000,
+            ..Default::default()
+        };
+        assert_eq!(prepare_bitrate_kbps(&s), 35_000);
+        s.bitrate_kbps = 0; // adaptive
+        (s.width, s.height, s.fps) = (1920, 1080, 60);
+        assert_eq!(prepare_bitrate_kbps(&s), 20_000);
     }
     use hestia_stream::{StreamConfig, VideoCodec, VideoFormat};
 

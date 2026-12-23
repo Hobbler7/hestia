@@ -252,14 +252,6 @@ impl ControlStream {
     }
 
     /// Sends an already-encoded input packet (see [`crate::input`]).
-    ///
-    /// The delivery mode comes from the encoder: high-frequency state
-    /// (moves, hovers, scroll) travels unsequenced — the host coalesces
-    /// queued input to the newest state, so a lost movement packet costs at
-    /// most one stale frame, while a reliable one would head-of-line-block
-    /// its channel behind a full RTO of retransmission. Transitions travel
-    /// reliable. Both modes are per-packet on the same ENet channels (the
-    /// generic channel already mixes them for FEC/loss reports).
     pub fn send_input(&self, input: &EncodedInput) -> io::Result<()> {
         self.send(PT_INPUT, &input.bytes, input.channel, input.delivery)
     }
