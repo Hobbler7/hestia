@@ -89,9 +89,15 @@ fn navigate(ui: &crate::AppWindow, focused: bool, pressed: u32, repeat: bool) {
         || ui.get_starting()
         || (ui.get_controller_tester() && (!ui.get_tuning_controller() || pressed == buttons::B))
         || ui.get_gamepad_recording() >= 0
-        || matches!(Screen::from_index(ui.get_screen()), Screen::Stream | Screen::Launching)
     {
         return;
+    }
+    match Screen::from_index(ui.get_screen()) {
+        Screen::Stream => return,
+        // Only B, to cancel: the page's one button has the focus, and another
+        // press of the A that started the app would hit it.
+        Screen::Launching if repeat || pressed != buttons::B => return,
+        _ => {}
     }
     let Some(key) = crate::slint_ui::menu_key(pressed) else {
         return;
@@ -514,6 +520,20 @@ mod tests {
         assert_eq!(launched.get(), 2);
         super::navigate(&ui, true, buttons::B, false);
         assert!(back.get());
+
+        // While the app starts, B cancels and nothing else does.
+        let cancelled = Rc::new(Cell::new(0));
+        let called = cancelled.clone();
+        ui.on_back_to_apps(move || called.set(called.get() + 1));
+        let heard = sounds.borrow().len();
+        ui.set_screen(Screen::Launching.index());
+        settle();
+        super::navigate(&ui, true, buttons::A, false);
+        super::navigate(&ui, true, buttons::B, true);
+        assert_eq!(cancelled.get(), 0);
+        super::navigate(&ui, true, buttons::B, false);
+        assert_eq!(cancelled.get(), 1);
+        sounds.borrow_mut().truncate(heard);
         assert_eq!(
             *sounds.borrow(),
             [
