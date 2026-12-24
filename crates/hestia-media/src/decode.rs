@@ -495,6 +495,252 @@ const IN_FLIGHT_STUCK: u32 = 3;
 /// Grace after feeding a keyframe before the in-flight check judges.
 const IN_FLIGHT_KEYFRAME_GRACE: Duration = Duration::from_millis(250);
 
+/// Why the decode loop flushed the queue for a keyframe: which of the
+/// codec-internal backlog witnesses (see the HELD_* and IN_FLIGHT_*
+/// constants) tripped, and the measurement that tripped it.
+enum Flush {
+    /// A streak of consecutive over-threshold pictures (the held streak).
+    Held { codec_us: u64 },
+    /// The rolling codec-latency mean stayed over the base threshold for
+    /// a whole window (the sustained-mean backstop).
+    Sustained { mean_us: u64 },
+    /// Pictures were fed with no output coming back (the in-flight cap).
+    Stalled { in_flight: usize },
+}
+
+/// The codec-internal backlog watch (see HELD_* / IN_FLIGHT_* constants):
+/// every signal that a decoder is holding pictures inside itself, the
+/// gates they share, and the one place their state resets. The decode
+/// loop feeds it two observations — every picture that comes out
+/// ([`BacklogGovernor::observe_output`]) and every loop turn's in-flight
+/// count ([`BacklogGovernor::observe_stalled`]) — and acts on the single
+/// [`Flush`] it returns. Consolidating the witnesses here means a flush
+/// can never leave one witness's state half-reset: [`BacklogGovernor::reset`]
+/// clears all of it in one place.
+struct BacklogGovernor {
+    /// The base per-picture bar (see HELD_FRAMETIME_BUDGET / HELD_FLOOR).
+    threshold_us: u64,
+    /// Consecutive over-threshold pictures (the held streak).
+    over_streak: u32,
+    /// Peak latency of the current over-threshold run, and the session's
+    /// largest peak from runs that self-recovered (see HELD_TAIL_MARGIN_*).
+    episode_peak_us: u64,
+    tail_peak_us: u64,
+    /// When the learned tail was last lifted by a new spike (see
+    /// HELD_TAIL_DECAY): elapsed() is wall time, so a decoder that keeps
+    /// emitting decays its own bar even while it is held.
+    tail_peak_at: Option<Instant>,
+    frames_since_flush: u64,
+    proved_fast: bool,
+    ever_flushed: bool,
+    /// The rolling codec-latency mean the learned tail cannot mask
+    /// (see HELD_SUSTAINED_WINDOW).
+    sustained_window: usize,
+    sustained_ring: Vec<u64>,
+    sustained_sum: u64,
+    sustained_valid: usize,
+    sustained_idx: usize,
+    /// Pictures handed to the decoder whose output has not arrived
+    /// (see IN_FLIGHT_* constants): a decoder that stops emitting
+    /// entirely is invisible to the pictures that do come out.
+    in_flight_cap: usize,
+    stuck_checks: u32,
+    /// When a keyframe was last fed: the in-flight check stands down
+    /// briefly while its (legitimately slow) decode runs.
+    keyframe_fed_at: Option<Instant>,
+}
+
+impl BacklogGovernor {
+    fn new(fps: u32) -> Self {
+        let sustained_window = (HELD_SUSTAINED_WINDOW.as_micros() as u64 * u64::from(fps.max(1)))
+            .div_ceil(1_000_000)
+            .max(4) as usize;
+        Self {
+            threshold_us: (HELD_FRAMETIME_BUDGET as u64 * 1_000_000 / u64::from(fps.max(1)))
+                .max(HELD_FLOOR.as_micros() as u64),
+            over_streak: 0,
+            episode_peak_us: 0,
+            tail_peak_us: 0,
+            tail_peak_at: None,
+            frames_since_flush: 0,
+            proved_fast: false,
+            ever_flushed: false,
+            sustained_window,
+            sustained_ring: vec![0; sustained_window],
+            sustained_sum: 0,
+            sustained_valid: 0,
+            sustained_idx: 0,
+            in_flight_cap: (IN_FLIGHT_BUDGET.as_micros() as u64 * u64::from(fps.max(1)))
+                .div_ceil(1_000_000)
+                .max(4) as usize,
+            stuck_checks: 0,
+            keyframe_fed_at: None,
+        }
+    }
+
+    /// The in-flight check stands down while a just-fed keyframe decodes.
+    fn note_keyframe_fed(&mut self) {
+        self.keyframe_fed_at = Some(Instant::now());
+    }
+
+    /// Judges one picture that came out: the held streak, the learned
+    /// tail, and the sustained-mean backstop, in that order. `inflight`,
+    /// `qlen`, and `frame_number` only feed the optional debug line;
+    /// `debug` is read once before the decode loop starts, never per
+    /// picture.
+    fn observe_output(
+        &mut self,
+        codec_us: u64,
+        inflight_dbg: usize,
+        qlen_dbg: usize,
+        frame_number: u32,
+        debug: bool,
+    ) -> Option<Flush> {
+        self.frames_since_flush += 1;
+        // A tail learned long ago stops protecting the session:
+        // decay it every HELD_TAIL_DECAY of quiet so one startup
+        // spike cannot keep the bar high indefinitely.
+        if self.tail_peak_us > 0 && self.tail_peak_at.is_some_and(|at| at.elapsed() >= HELD_TAIL_DECAY) {
+            self.tail_peak_us /= 2;
+            self.tail_peak_at = Some(Instant::now());
+        }
+        let threshold_us = self.threshold_us.max(match self.tail_peak_us {
+            0 => 0,
+            _ => (self.tail_peak_us * HELD_TAIL_MARGIN_NUM / HELD_TAIL_MARGIN_DEN).min(HELD_CEILING.as_micros() as u64),
+        });
+        if codec_us < threshold_us {
+            self.proved_fast = true;
+            if self.over_streak > 0 {
+                // The run self-recovered: it was a catch-up burst,
+                // not a held pipeline, and its peak is this
+                // decoder's tail noise. Remember it — a new spike
+                // re-arms the decay timer.
+                if self.episode_peak_us > self.tail_peak_us {
+                    self.tail_peak_us = self.episode_peak_us;
+                    self.tail_peak_at = Some(Instant::now());
+                }
+                self.over_streak = 0;
+                self.episode_peak_us = 0;
+            }
+        } else {
+            self.over_streak = self.over_streak.saturating_add(1);
+            self.episode_peak_us = self.episode_peak_us.max(codec_us);
+        }
+        let can_judge = if self.ever_flushed {
+            self.proved_fast
+        } else {
+            self.proved_fast || self.frames_since_flush >= HELD_FIRST_JUDGMENT
+        };
+        // Rolling mean over the last HELD_SUSTAINED_WINDOW of
+        // pictures, this one included.
+        if self.sustained_valid == self.sustained_window {
+            self.sustained_sum -= self.sustained_ring[self.sustained_idx];
+        } else {
+            self.sustained_valid += 1;
+        }
+        self.sustained_ring[self.sustained_idx] = codec_us;
+        self.sustained_sum += codec_us;
+        self.sustained_idx = (self.sustained_idx + 1) % self.sustained_window;
+        let sustained_mean_us = self.sustained_sum / self.sustained_valid.max(1) as u64;
+        if debug {
+            eprintln!(
+                "HELD dbg: frame {frame_number} codec_us={codec_us} threshold={threshold_us} streak={} tail={} fast={} since_flush={} can_judge={can_judge} inflight={inflight_dbg} qlen={qlen_dbg} sustained_mean={sustained_mean_us}",
+                self.over_streak, self.tail_peak_us, self.proved_fast, self.frames_since_flush,
+            );
+        }
+        // A streak flush above cleared the window, so one picture
+        // cannot trip both in the same turn: check the streak first
+        // and return.
+        if can_judge && self.over_streak >= HELD_STREAK {
+            self.reset();
+            return Some(Flush::Held { codec_us });
+        }
+        // Sustained-mean backstop (see HELD_SUSTAINED_WINDOW): the
+        // tail ratchet lifts only the per-picture bar, so a hold
+        // that settles just under it stays unjudged picture by
+        // picture. The mean ignores the learned tail: this long
+        // above the base threshold is a hold at any bar.
+        if can_judge && self.sustained_valid == self.sustained_window && sustained_mean_us > self.threshold_us {
+            self.reset();
+            return Some(Flush::Sustained {
+                mean_us: sustained_mean_us,
+            });
+        }
+        None
+    }
+
+    /// Judges one loop turn's in-flight count: pictures in, no
+    /// pictures out. Any output resets the count — depth alone is
+    /// not a stall; a deep-but-flowing decoder keeps emitting and
+    /// is left alone. Judgment follows the held streak's startup and
+    /// re-arm rules: a decoder that has never run fast is simply
+    /// deep and is not punished (a stall before its first picture
+    /// stays the input-exhaustion error's to catch).
+    fn observe_stalled(&mut self, in_flight: usize, follow_up: bool) -> Option<Flush> {
+        let keyframe_grace = self
+            .keyframe_fed_at
+            .is_none_or(|at| at.elapsed() >= IN_FLIGHT_KEYFRAME_GRACE);
+        if follow_up || in_flight < self.in_flight_cap || !keyframe_grace {
+            self.stuck_checks = 0;
+        } else {
+            self.stuck_checks += 1;
+        }
+        if self.stuck_checks >= IN_FLIGHT_STUCK && (self.proved_fast || self.frames_since_flush >= HELD_FIRST_JUDGMENT)
+        {
+            self.reset();
+            return Some(Flush::Stalled { in_flight });
+        }
+        None
+    }
+
+    /// The one place the watch's state resets. A flush discards the
+    /// episode and re-arms every gate: the held run is not learned
+    /// from (a hold that taught the threshold up would disable its
+    /// own detection), the decoder must prove it can run fast again
+    /// before the next judgment, and the sustained window — which
+    /// describes the pre-flush decoder — starts clean so its stale
+    /// samples cannot re-trigger at once.
+    fn reset(&mut self) {
+        self.over_streak = 0;
+        self.episode_peak_us = 0;
+        self.frames_since_flush = 0;
+        self.proved_fast = false;
+        self.ever_flushed = true;
+        self.sustained_sum = 0;
+        self.sustained_valid = 0;
+        self.sustained_idx = 0;
+        self.stuck_checks = 0;
+    }
+}
+
+/// Acts on a [`Flush`]: drops the queued backlog, counts it, and
+/// requests the keyframe with the queue's own reason. The governor has
+/// already reset its state by the time this runs.
+fn apply_flush(shared: &Shared, requester: &Option<KeyframeRequester>, flush: Flush) {
+    let (dropped, cause) = shared.queue().flush_backlog();
+    shared.dropped_backlog(dropped);
+    match flush {
+        Flush::Held { codec_us } => warn!(
+            "decoder holding {} ms of pictures: dropping {} frames for a keyframe",
+            codec_us as f64 / 1_000.0,
+            dropped
+        ),
+        Flush::Sustained { mean_us } => warn!(
+            "decoder holding {} ms per picture on average for {} s: dropping {} frames for a keyframe",
+            mean_us as f64 / 1_000.0,
+            HELD_SUSTAINED_WINDOW.as_secs(),
+            dropped
+        ),
+        Flush::Stalled { in_flight } => warn!(
+            "decoder holding {} in-flight pictures with no output: dropping {} frames for a keyframe",
+            in_flight, dropped
+        ),
+    }
+    if let Some(r) = requester {
+        r.request(cause);
+    }
+}
+
 struct QueuedFrame {
     frame: EncodedFrame,
     queued_at: Instant,
@@ -772,42 +1018,14 @@ fn decode_loop(
     // picture ready by the time a buffer is released, and the Android 11
     // output timer (2-8 ms) would otherwise quantify every frame's latency.
     let mut follow_up = false;
-    // Codec-internal backlog watch (see HELD_* constants): a decoder holding
-    // pictures inside itself keeps its input buffers full, so the queue-age
-    // watchdog only sees the backlog after tens of seconds. Codec latency
-    // shows it within a few pictures of forming.
-    let held_threshold_us =
-        (HELD_FRAMETIME_BUDGET as u64 * 1_000_000 / u64::from(fps.max(1))).max(HELD_FLOOR.as_micros() as u64);
-    let mut over_streak = 0u32;
-    // Peak latency of the current over-threshold run, and the session's
-    // largest peak from runs that self-recovered (see HELD_TAIL_MARGIN_*).
-    let mut episode_peak_us = 0u64;
-    let mut tail_peak_us = 0u64;
-    let mut frames_since_flush = 0u64;
-    let mut proved_fast = false;
-    let mut ever_flushed = false;
-    // When the learned tail was last lifted by a new spike (see
-    // HELD_TAIL_DECAY): elapsed() is wall time, so a decoder that keeps
-    // emitting decays its own bar even while it is held.
-    let mut tail_peak_at: Option<Instant> = None;
-    // Sustained-mean watch (see HELD_SUSTAINED_WINDOW): the rolling
-    // codec-latency mean the learned tail cannot mask.
-    let sustained_window = (HELD_SUSTAINED_WINDOW.as_micros() as u64 * u64::from(fps.max(1)))
-        .div_ceil(1_000_000)
-        .max(4) as usize;
-    let mut sustained_ring = vec![0u64; sustained_window];
-    let mut sustained_sum = 0u64;
-    let mut sustained_valid = 0usize;
-    let mut sustained_idx = 0usize;
-    // In-flight cap watch (see IN_FLIGHT_* constants): counts the pictures
-    // handed to the decoder whose output has not arrived. The held streak
-    // can only judge pictures that come out, so a decoder that stops
-    // emitting entirely is invisible to it; this counts what is in.
-    let in_flight_cap = (IN_FLIGHT_BUDGET.as_micros() as u64 * u64::from(fps.max(1)))
-        .div_ceil(1_000_000)
-        .max(4) as usize;
-    let mut stuck_checks = 0u32;
-    let mut keyframe_fed_at: Option<Instant> = None;
+    // The codec-internal backlog watch lives in one place now (see
+    // BacklogGovernor and the HELD_* / IN_FLIGHT_* constants): the loop
+    // feeds it every picture that comes out and every turn's in-flight
+    // count, and acts on the single Flush it returns.
+    let mut governor = BacklogGovernor::new(fps);
+    // Read once, not per picture: the debug line's queue/in-flight
+    // samples are only taken when it is on.
+    let held_debug = std::env::var_os("HESTIA_HELD_DEBUG").is_some();
     // An error since the last reset, whatever became of its frame.
     let mut failed = false;
     loop {
@@ -864,7 +1082,7 @@ fn decode_loop(
             if frame.keyframe {
                 // The in-flight check stands down while this picture is
                 // decoding: its decode is legitimately slow.
-                keyframe_fed_at = Some(Instant::now());
+                governor.note_keyframe_fed();
             }
             let reset = if decoder_generation != generation && (failed || !decoder.resumes_at_keyframe()) {
                 shared.stats.resets.fetch_add(1, Ordering::Relaxed);
@@ -985,129 +1203,31 @@ fn decode_loop(
                 }
                 presenter.present(&mut picture);
                 picture.discard_native();
-                // Held-pipeline watch: a few consecutive pictures held this
-                // long inside the codec mean the decoder has entered a held
-                // state. Flush for a keyframe while the backlog is young
-                // instead of waiting for the queue-age watchdog to feel it
-                // through the codec's full input buffers. A decoder that
-                // never ran fast is simply deep: it is judged once after
-                // HELD_FIRST_JUDGMENT frames, then left alone until a fast
-                // picture proves the codec can run fast again.
+                // Held-pipeline watch: the governor judges this picture
+                // (held streak, learned tail, sustained mean — see
+                // BacklogGovernor), and a Flush drops the young backlog
+                // for a keyframe instead of waiting for the queue-age
+                // watchdog to feel it through the codec's full input
+                // buffers. A decoder that never ran fast is simply deep:
+                // it is judged once after HELD_FIRST_JUDGMENT frames,
+                // then left alone until a fast picture proves the codec
+                // can run fast again.
                 let codec_us = timing.codec_output_at.duration_since(timing.codec_input_at).as_micros() as u64;
-                frames_since_flush += 1;
-                // A tail learned long ago stops protecting the session:
-                // decay it every HELD_TAIL_DECAY of quiet so one startup
-                // spike cannot keep the bar high indefinitely.
-                if tail_peak_us > 0 && tail_peak_at.is_some_and(|at| at.elapsed() >= HELD_TAIL_DECAY) {
-                    tail_peak_us /= 2;
-                    tail_peak_at = Some(Instant::now());
-                }
-                let threshold_us = held_threshold_us.max(match tail_peak_us {
-                    0 => 0,
-                    _ => (tail_peak_us * HELD_TAIL_MARGIN_NUM / HELD_TAIL_MARGIN_DEN)
-                        .min(HELD_CEILING.as_micros() as u64),
-                });
-                if codec_us < threshold_us {
-                    proved_fast = true;
-                    if over_streak > 0 {
-                        // The run self-recovered: it was a catch-up burst,
-                        // not a held pipeline, and its peak is this
-                        // decoder's tail noise. Remember it — a new spike
-                        // re-arms the decay timer.
-                        if episode_peak_us > tail_peak_us {
-                            tail_peak_us = episode_peak_us;
-                            tail_peak_at = Some(Instant::now());
-                        }
-                        over_streak = 0;
-                        episode_peak_us = 0;
-                    }
+                let (inflight_dbg, qlen_dbg) = if held_debug {
+                    let q = shared.queue();
+                    (decoder.in_flight(), q.frames.len())
                 } else {
-                    over_streak = over_streak.saturating_add(1);
-                    episode_peak_us = episode_peak_us.max(codec_us);
-                }
-                let can_judge = if ever_flushed {
-                    proved_fast
-                } else {
-                    proved_fast || frames_since_flush >= HELD_FIRST_JUDGMENT
+                    (0, 0)
                 };
-                // Rolling mean over the last HELD_SUSTAINED_WINDOW of
-                // pictures, this one included.
-                if sustained_valid == sustained_window {
-                    sustained_sum -= sustained_ring[sustained_idx];
-                } else {
-                    sustained_valid += 1;
-                }
-                sustained_ring[sustained_idx] = codec_us;
-                sustained_sum += codec_us;
-                sustained_idx = (sustained_idx + 1) % sustained_window;
-                let sustained_mean_us = sustained_sum / sustained_valid.max(1) as u64;
-                if std::env::var_os("HESTIA_HELD_DEBUG").is_some() {
-                    let (inflight_dbg, qlen_dbg) = {
-                        let q = shared.queue();
-                        (decoder.in_flight(), q.frames.len())
-                    };
-                    eprintln!(
-                        "HELD dbg: frame {} codec_us={codec_us} threshold={threshold_us} streak={over_streak} tail={tail_peak_us} fast={proved_fast} since_flush={frames_since_flush} can_judge={can_judge} inflight={inflight_dbg} qlen={qlen_dbg} sustained_mean={sustained_mean_us}",
-                        picture.frame_number,
-                    );
-                }
-                if can_judge && over_streak >= HELD_STREAK {
-                    let (dropped, cause) = shared.queue().flush_backlog();
-                    shared.dropped_backlog(dropped);
-                    warn!(
-                        "decoder holding {} ms of pictures: dropping {} frames for a keyframe",
-                        codec_us as f64 / 1_000.0,
-                        dropped
-                    );
-                    if let Some(r) = &requester {
-                        r.request(cause);
-                    }
-                    over_streak = 0;
-                    // The held run is discarded, not learned from: a hold
-                    // that taught the threshold up would disable its own
-                    // detection.
-                    episode_peak_us = 0;
-                    frames_since_flush = 0;
-                    proved_fast = false;
-                    ever_flushed = true;
-                    // The window describes the pre-flush decoder: start it
-                    // clean so its stale samples cannot re-trigger at once.
-                    sustained_sum = 0;
-                    sustained_valid = 0;
-                    sustained_idx = 0;
-                }
-                // Sustained-mean backstop (see HELD_SUSTAINED_WINDOW): the
-                // tail ratchet lifts only the per-picture bar, so a hold
-                // that settles under it stays unjudged picture by picture.
-                // The rolling mean ignores the learned tail: this long
-                // above the base threshold is a hold at any bar. A streak
-                // flush above cleared the window, so one picture cannot
-                // trip both in the same turn.
-                if can_judge && sustained_valid == sustained_window && sustained_mean_us > held_threshold_us {
-                    let (dropped, cause) = shared.queue().flush_backlog();
-                    shared.dropped_backlog(dropped);
-                    warn!(
-                        "decoder holding {} ms per picture on average for {} s: dropping {} frames for a keyframe",
-                        sustained_mean_us as f64 / 1_000.0,
-                        HELD_SUSTAINED_WINDOW.as_secs(),
-                        dropped
-                    );
-                    if let Some(r) = &requester {
-                        r.request(cause);
-                    }
-                    over_streak = 0;
-                    episode_peak_us = 0;
-                    frames_since_flush = 0;
-                    proved_fast = false;
-                    ever_flushed = true;
-                    sustained_sum = 0;
-                    sustained_valid = 0;
-                    sustained_idx = 0;
+                if let Some(flush) =
+                    governor.observe_output(codec_us, inflight_dbg, qlen_dbg, picture.frame_number, held_debug)
+                {
+                    apply_flush(&shared, &requester, flush);
                 }
             }
             Ok(None) => {
                 // Release the queue lock here as the other arms do: the
-                // in-flight check below re-locks to invalidate on a trip,
+                // in-flight check below re-locks to flush on a trip,
                 // and a held guard would deadlock that re-lock.
                 drop(queue);
             }
@@ -1123,38 +1243,10 @@ fn decode_loop(
                 }
             }
         }
-        // In-flight cap: pictures in, no pictures out. Any output resets
-        // the count — depth alone is not a stall; a deep-but-flowing
-        // decoder keeps emitting and is left alone. Judgment follows the
-        // held streak's startup and re-arm rules: a decoder that has never
-        // run fast is simply deep and is not punished (a stall before its
-        // first picture stays the input-exhaustion error's to catch).
-        let in_flight = decoder.in_flight();
-        let keyframe_grace = keyframe_fed_at.is_none_or(|at| at.elapsed() >= IN_FLIGHT_KEYFRAME_GRACE);
-        if follow_up || in_flight < in_flight_cap || !keyframe_grace {
-            stuck_checks = 0;
-        } else {
-            stuck_checks += 1;
-        }
-        if stuck_checks >= IN_FLIGHT_STUCK && (proved_fast || frames_since_flush >= HELD_FIRST_JUDGMENT) {
-            let (dropped, cause) = shared.queue().flush_backlog();
-            shared.dropped_backlog(dropped);
-            warn!(
-                "decoder holding {} in-flight pictures with no output: dropping {} frames for a keyframe",
-                in_flight, dropped
-            );
-            if let Some(r) = &requester {
-                r.request(cause);
-            }
-            stuck_checks = 0;
-            over_streak = 0;
-            episode_peak_us = 0;
-            frames_since_flush = 0;
-            proved_fast = false;
-            ever_flushed = true;
-            sustained_sum = 0;
-            sustained_valid = 0;
-            sustained_idx = 0;
+        // In-flight cap: pictures in, no pictures out (see
+        // BacklogGovernor::observe_stalled for the judgment rules).
+        if let Some(flush) = governor.observe_stalled(decoder.in_flight(), follow_up) {
+            apply_flush(&shared, &requester, flush);
         }
     }
 }
@@ -2135,6 +2227,89 @@ mod tests {
         let stats = sink.stats();
         assert_eq!(stats.decoded.load(Ordering::Relaxed), 23);
         assert_eq!(stats.dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// The governor's own witnesses, judged without a pipeline: the
+    /// consolidation must not change what any witness decides, only
+    /// where its state lives. A flush has to clear every witness at
+    /// once — the bug class the Gitrebase7 masking came from.
+    #[test]
+    fn a_governor_flush_resets_every_witness_at_once() {
+        let mut g = BacklogGovernor::new(60);
+        // One fast picture proves the codec can run fast.
+        assert!(g.observe_output(1_000, 0, 0, 1, false).is_none());
+        // Four over-threshold pictures are decoded through ...
+        for n in 2..=5 {
+            assert!(g.observe_output(150_000, 0, 0, n, false).is_none());
+        }
+        // ... the fifth flushes, carrying the measurement.
+        assert!(matches!(
+            g.observe_output(150_000, 0, 0, 6, false),
+            Some(Flush::Held { codec_us: 150_000 })
+        ));
+        // Every witness is back to its re-armed state: no streak, no
+        // episode, no judgment credit, an empty sustained window, and
+        // no stuck checks — all of it from the one reset.
+        assert_eq!(g.over_streak, 0);
+        assert_eq!(g.episode_peak_us, 0);
+        assert_eq!(g.frames_since_flush, 0);
+        assert!(!g.proved_fast);
+        assert!(g.ever_flushed);
+        assert_eq!(g.sustained_valid, 0);
+        assert_eq!(g.sustained_sum, 0);
+        assert_eq!(g.sustained_idx, 0);
+        assert_eq!(g.stuck_checks, 0);
+    }
+
+    /// The in-flight witness inside the governor: a deep decoder that
+    /// keeps emitting is left alone, a stalled one flushes on the
+    /// count alone once it has proved fast, and a picture that came
+    /// out resets the count.
+    #[test]
+    fn a_governor_stalled_decoder_flushes_on_the_count_and_rearms() {
+        let mut g = BacklogGovernor::new(60);
+        assert!(g.observe_output(1_000, 0, 0, 1, false).is_none());
+        // The cap is six pictures (100 ms of video at 60 fps).
+        assert_eq!(g.in_flight_cap, 6);
+        // Deep but flowing: every turn ends with a picture, so the
+        // count never accumulates.
+        for _ in 0..10 {
+            assert!(g.observe_stalled(6, true).is_none());
+        }
+        // Fed with no output: three turns over the cap flush it.
+        assert!(g.observe_stalled(6, false).is_none());
+        assert!(g.observe_stalled(6, false).is_none());
+        assert!(matches!(
+            g.observe_stalled(6, false),
+            Some(Flush::Stalled { in_flight: 6 })
+        ));
+        // Re-armed: the decoder must prove fast again before its next
+        // judgment, and the stuck count starts over.
+        assert!(!g.proved_fast);
+        assert_eq!(g.stuck_checks, 0);
+        // A keyframe just fed stands the check down for its grace.
+        g.proved_fast = true;
+        g.note_keyframe_fed();
+        for _ in 0..5 {
+            assert!(g.observe_stalled(6, false).is_none());
+        }
+    }
+
+    /// A decoder that has never run fast is judged only after
+    /// HELD_FIRST_JUDGMENT pictures — the governor keeps the streak's
+    /// startup rule exactly.
+    #[test]
+    fn a_governor_does_not_judge_a_decoder_that_never_ran_fast() {
+        let mut g = BacklogGovernor::new(60);
+        for n in 1..HELD_FIRST_JUDGMENT {
+            assert!(g.observe_output(150_000, 0, 0, n as u32, false).is_none());
+        }
+        // The 90th picture is the first judgeable one, and the streak
+        // is long past five by then.
+        assert!(matches!(
+            g.observe_output(150_000, 0, 0, HELD_FIRST_JUDGMENT as u32, false),
+            Some(Flush::Held { .. })
+        ));
     }
 
     /// Falling behind is reported as such on both paths, never as a failure.
