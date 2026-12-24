@@ -312,7 +312,7 @@ impl Controller {
         let c = Arc::downgrade(self);
         platform::set_key_sink(move |code, pressed, repeat| {
             c.upgrade()
-                .is_some_and(|c| c.stream_physical_key(code, pressed, repeat))
+                .is_some_and(|c| c.stream_physical_key(code, None, pressed, repeat))
         });
         let c = Arc::downgrade(self);
         platform::set_pointer_sink(move |pointer| c.upgrade().is_some_and(|c| c.stream_raw_pointer(pointer)));

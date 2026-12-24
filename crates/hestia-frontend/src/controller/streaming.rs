@@ -289,8 +289,8 @@ impl Output {
 
     /// Routes a key past the local shortcuts. A shortcut's press and its
     /// release both stay here; everything else goes to the host.
-    fn route_key(&self, key: u16, pressed: bool, modifiers: Modifiers) -> KeyRoute {
-        route_key(&self.shortcuts, &mut self.swallowed(), key, pressed, modifiers)
+    fn route_key(&self, key: u16, printed: Option<char>, pressed: bool, modifiers: Modifiers) -> KeyRoute {
+        route_key(&self.shortcuts, &mut self.swallowed(), key, printed, pressed, modifiers)
     }
 
     fn swallowed(&self) -> MutexGuard<'_, HashSet<u16>> {
@@ -311,6 +311,7 @@ fn route_key(
     shortcuts: &Shortcuts,
     swallowed: &mut HashSet<u16>,
     key: u16,
+    printed: Option<char>,
     pressed: bool,
     modifiers: Modifiers,
 ) -> KeyRoute {
@@ -321,7 +322,7 @@ fn route_key(
             KeyRoute::Host
         };
     }
-    match shortcuts.action(key, modifiers) {
+    match shortcuts.action_for(key, printed, modifiers) {
         Some(action) => {
             swallowed.insert(key);
             KeyRoute::Run(action)
@@ -1779,7 +1780,9 @@ impl Controller {
                 .active_stream()
                 .as_ref()
                 .filter(|active| active.input.focused)
-                .map_or(KeyRoute::Host, |active| active.out.route_key(*key, pressed, modifiers));
+                .map_or(KeyRoute::Host, |active| {
+                    active.out.route_key(*key, None, pressed, modifiers)
+                });
             match route {
                 KeyRoute::Host => {}
                 KeyRoute::Swallow => return,
@@ -1798,8 +1801,10 @@ impl Controller {
     /// the platform before the toolkit. Returns true when the stream took it
     /// (the toolkit must not see it); false when the stream doesn't have the
     /// keyboard (menu open, no stream) or the key has no place on a host
-    /// keyboard, and the toolkit should handle it as usual.
-    pub fn stream_physical_key(self: &Shared, code: u32, pressed: bool, repeat: bool) -> bool {
+    /// keyboard, and the toolkit should handle it as usual. `printed` is what
+    /// the keyboard layout has on the key without modifiers, when the
+    /// platform knows: Hestia's shortcuts go by it, the host by position.
+    pub fn stream_physical_key(self: &Shared, code: u32, printed: Option<char>, pressed: bool, repeat: bool) -> bool {
         let Some(key) = keymap::physical(code) else {
             return false;
         };
@@ -1812,7 +1817,7 @@ impl Controller {
             if repeat {
                 return true;
             }
-            let route = active.out.route_key(key, pressed, active.out.modifiers());
+            let route = active.out.route_key(key, printed, pressed, active.out.modifiers());
             if route == KeyRoute::Host && !active.out.stray(key, pressed) {
                 active.out.send_key(key, pressed);
             }
@@ -2672,13 +2677,16 @@ mod tests {
         let mut swallowed = HashSet::new();
         let q = b'Q' as u16;
         assert_eq!(
-            route_key(&keys, &mut swallowed, q, true, ALL),
+            route_key(&keys, &mut swallowed, q, None, true, ALL),
             KeyRoute::Run(ShortcutAction::Disconnect)
         );
         // Released after the modifiers: still not for the host.
-        assert_eq!(route_key(&keys, &mut swallowed, q, false, NONE), KeyRoute::Swallow);
-        assert_eq!(route_key(&keys, &mut swallowed, q, true, NONE), KeyRoute::Host);
-        assert_eq!(route_key(&keys, &mut swallowed, q, false, NONE), KeyRoute::Host);
+        assert_eq!(
+            route_key(&keys, &mut swallowed, q, None, false, NONE),
+            KeyRoute::Swallow
+        );
+        assert_eq!(route_key(&keys, &mut swallowed, q, None, true, NONE), KeyRoute::Host);
+        assert_eq!(route_key(&keys, &mut swallowed, q, None, false, NONE), KeyRoute::Host);
     }
 
     #[test]
@@ -2688,13 +2696,16 @@ mod tests {
         let mut swallowed = HashSet::new();
         let m = b'M' as u16;
         assert_eq!(
-            route_key(&keys, &mut swallowed, m, true, ALL),
+            route_key(&keys, &mut swallowed, m, None, true, ALL),
             KeyRoute::Run(ShortcutAction::Menu)
         );
-        assert_eq!(route_key(&keys, &mut swallowed, m, false, NONE), KeyRoute::Swallow);
+        assert_eq!(
+            route_key(&keys, &mut swallowed, m, None, false, NONE),
+            KeyRoute::Swallow
+        );
         // Keys the desktop hands over are the host's like any other.
         for key in [vk::TAB, vk::LWIN, vk::ESCAPE] {
-            assert_eq!(route_key(&keys, &mut swallowed, key, true, NONE), KeyRoute::Host);
+            assert_eq!(route_key(&keys, &mut swallowed, key, None, true, NONE), KeyRoute::Host);
         }
     }
 
@@ -2704,12 +2715,12 @@ mod tests {
         let mut swallowed = HashSet::new();
         let s = b'S' as u16;
         assert_eq!(
-            route_key(&keys, &mut swallowed, s, true, ALL),
+            route_key(&keys, &mut swallowed, s, None, true, ALL),
             KeyRoute::Run(ShortcutAction::Stats)
         );
         // Its release went to another window; then S is typed on its own.
-        assert_eq!(route_key(&keys, &mut swallowed, s, true, NONE), KeyRoute::Host);
-        assert_eq!(route_key(&keys, &mut swallowed, s, false, NONE), KeyRoute::Host);
+        assert_eq!(route_key(&keys, &mut swallowed, s, None, true, NONE), KeyRoute::Host);
+        assert_eq!(route_key(&keys, &mut swallowed, s, None, false, NONE), KeyRoute::Host);
     }
 
     fn radio(bluetooth: &str, outputs: &str, wifi: &str) -> Vec<(String, String)> {

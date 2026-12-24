@@ -160,7 +160,8 @@ a76f6edbd5bfffbc6953f90673b8487c6029398db16f67ae9f6b2da84a2f6b0b
   motion. If the compositor refuses, the mouse stays absolute. Buttons and
   scroll. `Ctrl+Alt+Shift+Q` disconnects, `Ctrl+Alt+Shift+S` toggles
   statistics, `Ctrl+Alt+Shift+M` opens the stream menu; Settings changes the
-  shortcuts.
+  shortcuts. On Linux they go by the letter printed on the key, whatever the
+  layout.
 - **System keys** (Wayland): in full screen, Alt+Tab, Super and the desktop's
   other shortcuts go to the host. Open the stream menu to get them back. GNOME
   asks for permission first, and Super+Esc takes them back there. **Settings →

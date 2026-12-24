@@ -21,6 +21,8 @@ use hestia_frontend::input::{PointerPhase, RawPointer};
 use log::warn;
 use slint::winit_030::winit::event::{DeviceEvent, DeviceId, ElementState, TouchPhase, WindowEvent};
 use slint::winit_030::winit::event_loop::ActiveEventLoop;
+use slint::winit_030::winit::keyboard::Key;
+use slint::winit_030::winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use slint::winit_030::winit::platform::scancode::PhysicalKeyExtScancode;
 use slint::winit_030::winit::window::{CursorGrabMode, Window, WindowId};
 use slint::winit_030::{CustomApplicationHandler, EventResult, WinitWindowAccessor};
@@ -272,7 +274,11 @@ impl CustomApplicationHandler for Handler {
                     return EventResult::Propagate;
                 };
                 let pressed = event.state == ElementState::Pressed;
-                if controller.stream_physical_key(code, pressed, event.repeat) {
+                let printed = match event.key_without_modifiers() {
+                    Key::Character(text) => text.chars().next(),
+                    _ => None,
+                };
+                if controller.stream_physical_key(code, printed, pressed, event.repeat) {
                     EventResult::PreventDefault
                 } else {
                     EventResult::Propagate
