@@ -1865,6 +1865,9 @@ impl Controller {
                 return;
             };
             if input.focused == focused {
+                if !focused {
+                    out.release_all();
+                }
                 return;
             }
             let was = input.captured();

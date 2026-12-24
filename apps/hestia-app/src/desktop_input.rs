@@ -571,6 +571,21 @@ mod tests {
         // The stream has its input back before the controllers return to it.
         assert_eq!(calls.take(), [("focus", true), ("menu", false), ("key", false)]);
 
+        // Nothing typed in the menu reaches the host, with no entry focused
+        // either: its Alt would stay down after an Alt+Tab.
+        open();
+        calls.take();
+        for text in [
+            "a".into(),
+            slint::platform::Key::Alt.into(),
+            slint::platform::Key::Tab.into(),
+        ] {
+            ui.window().dispatch_event(WindowEvent::KeyPressed { text });
+        }
+        assert_eq!(calls.take(), []);
+        assert!(ui.get_stream_menu_open());
+        press(buttons::B);
+
         open();
         calls.take();
         press(buttons::DOWN);
