@@ -507,6 +507,8 @@ impl CursorShared {
 
 struct Listener {
     controller: Shared,
+    /// The launch this stream belongs to, for [`SessionListener::wanted`].
+    launch_seq: u64,
     generation: u64,
     decode: Arc<DecodeStats>,
     /// "1920×1080 H264" etc.
@@ -789,6 +791,10 @@ fn format_stats(label: &str, ten_bit: Option<TenBitShown>, sample: &StatsSample,
 }
 
 impl SessionListener for Listener {
+    fn wanted(&self) -> bool {
+        self.controller.launch_current(self.launch_seq)
+    }
+
     fn on_event(&self, event: StreamEvent) {
         match event {
             StreamEvent::Stats(stats) => {
@@ -1051,6 +1057,7 @@ impl Controller {
         let cursor = Arc::new(CursorShared::default());
         let listener = Arc::new(Listener {
             controller: self.clone(),
+            launch_seq: launch.seq,
             generation,
             decode: decode.clone(),
             label: size.clone(),

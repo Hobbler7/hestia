@@ -209,6 +209,12 @@ pub enum StreamEvent {
 
 pub trait SessionListener: Send + Sync {
     fn on_event(&self, event: StreamEvent);
+
+    /// Whether the stream being started is still wanted. Asked before each
+    /// step of the handshake, which takes seconds on a slow network.
+    fn wanted(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

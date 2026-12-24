@@ -75,9 +75,11 @@ impl StreamSession {
             streaming_remotely: config.streaming_remotely,
             cursor_mode: config.cursor_mode,
         };
-        let negotiated = rtsp::handshake_with_decoder(&offer, |format, dolby| {
-            video_sink.prepare_format(format, config.width, config.height, config.fps, dolby)
-        })
+        let negotiated = rtsp::handshake_with_decoder(
+            &offer,
+            |format, dolby| video_sink.prepare_format(format, config.width, config.height, config.fps, dolby),
+            &|| listener.wanted(),
+        )
         .map_err(|e| StreamError::Rtsp(fail(StreamStage::Rtsp, e.to_string())))?;
 
         stage(StreamStage::Control);

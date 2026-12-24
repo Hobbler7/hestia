@@ -178,7 +178,7 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
 
     let normal_launch = || {
         client
-            .launch_with_video(host_id, app.id, &DeviceInfo::default(), |info| {
+            .launch_with_video(host_id, app.id, &DeviceInfo::default(), &|| true, |info| {
                 let mut settings = settings.clone();
                 if lacks_hdr(&settings, &formats, info) {
                     eprintln!("The host and client have no compatible HDR codec. Streaming in SDR.");
