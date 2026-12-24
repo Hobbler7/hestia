@@ -1224,8 +1224,11 @@ impl Controller {
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
                             .field("Host", "address", &address);
-                        failure = format!("could not start the app: {e}");
-                        vec![format!("Could not start the app: {e}")]
+                        // What went wrong, then what to do about it.
+                        let hint = crate::hostinfo::network_hint(&e).map(|hint| format!(". {hint}"));
+                        let why = format!("{e}{}", hint.unwrap_or_default());
+                        failure = format!("could not start the app: {why}");
+                        vec![format!("Could not start the app: {why}")]
                     }
                 };
                 let show_report = c.finish_report(session_report, &failure, Some(id.clone()));

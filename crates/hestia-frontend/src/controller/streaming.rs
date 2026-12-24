@@ -11,9 +11,9 @@ use hestia_core::report::StatsSample;
 use hestia_core::shortcuts::{GamepadAction, ShortcutAction, Shortcuts};
 use hestia_core::stream::input::{GamepadInfo, GamepadState, Modifiers, MotionSensor};
 use hestia_core::stream::{InputEvent, SessionListener, StreamEvent, StreamStats};
-use hestia_core::{HostSnapshot, LaunchedSession, ManagedStream, StreamHost};
+use hestia_core::{CodecPreference, HostSnapshot, LaunchedSession, ManagedStream, StreamHost};
 use hestia_core::{StatsLayout, TouchMode, VideoRange};
-use hestia_media::{DecodeStats, DecodingSink};
+use hestia_media::{DecodeStats, DecodingSink, VideoCodec, VideoFormat};
 use log::{info, warn};
 
 use super::launch::{Launch, LaunchAudio, LaunchStatus};
@@ -1018,6 +1018,7 @@ impl Controller {
             launched.request.hdr,
             decoder.name(),
         );
+        let decoder_name = decoder.name().to_owned();
         let generation = self.stream_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let present = Arc::new(Presentation::new(
             generation,
@@ -1145,6 +1146,16 @@ impl Controller {
             status.hdr10plus_negotiated = details.hdr10plus;
         });
         let codec = format!("{:?}", details.video_format.codec);
+        let codec_notice = codec_notice(
+            launched.settings.codec,
+            details.video_format.codec,
+            &formats,
+            &format!("{size} at {} fps", launched.request.fps),
+            &decoder_name,
+        );
+        if let Some(notice) = &codec_notice {
+            warn!("{notice}");
+        }
         info!("streaming {size} {codec} from {}", launched.host.name);
         *listener.video.lock().unwrap_or_else(|p| p.into_inner()) = format!("{size}@{} {codec}", launched.request.fps);
         session.report_negotiation(&mut report::lock(&session_report));
@@ -1241,6 +1252,7 @@ impl Controller {
                 .unwrap_or_default()
                 .into_iter()
                 .chain(view_only.then(|| VIEW_ONLY_NOTICE.to_owned()))
+                .chain(codec_notice)
                 .chain(decoder_notice)
                 .chain(microphone_notice.map(str::to_owned))
                 .collect(),
@@ -2557,6 +2569,45 @@ impl Controller {
     }
 }
 
+/// The notice when the stream runs in another codec than the one chosen in
+/// Settings: which side lacks it, and what plays instead. `formats` are the
+/// ones the decoder takes.
+fn codec_notice(
+    chosen: CodecPreference,
+    used: VideoCodec,
+    formats: &[VideoFormat],
+    mode: &str,
+    decoder: &str,
+) -> Option<String> {
+    let label = |codec| match codec {
+        VideoCodec::H264 => CodecPreference::H264.label(),
+        VideoCodec::Hevc => CodecPreference::Hevc.label(),
+        VideoCodec::Av1 => CodecPreference::Av1.label(),
+        VideoCodec::PyroWave => CodecPreference::PyroWave.label(),
+    };
+    // H.264 has no HDR: with it chosen, another codec is what HDR takes.
+    let wanted = match chosen {
+        CodecPreference::Hevc => VideoCodec::Hevc,
+        CodecPreference::Av1 => VideoCodec::Av1,
+        CodecPreference::Auto | CodecPreference::H264 | CodecPreference::PyroWave => return None,
+    };
+    if used == wanted {
+        return None;
+    }
+    let (wanted_name, used_name) = (label(wanted), label(used));
+    let why = if formats.iter().any(|f| f.codec == wanted) {
+        format!("The host doesn't offer {wanted_name} for this stream")
+    } else {
+        format!("This device has no {wanted_name} decoder for {mode}")
+    };
+    let software = if decoder.contains("software") {
+        ", decoded in software"
+    } else {
+        ""
+    };
+    Some(format!("{why}. Streaming in {used_name}{software}."))
+}
+
 /// The short notice when Vulkan Video decoding was asked for but another
 /// decoder runs (the log says why). With HDR on, that is usually because
 /// the other one decodes 10-bit.
@@ -2572,6 +2623,31 @@ fn vulkan_decode_notice(requested: bool, hdr: bool, decoder: &str) -> Option<Str
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn another_codec_than_the_chosen_one_is_explained() {
+        use super::{CodecPreference, VideoCodec, VideoFormat, codec_notice};
+        let format = |codec| VideoFormat {
+            codec,
+            ten_bit: false,
+            yuv444: false,
+        };
+        let h264 = [format(VideoCodec::H264)];
+        let both = [format(VideoCodec::Hevc), format(VideoCodec::H264)];
+        let notice =
+            |chosen, used, formats: &[_], decoder| codec_notice(chosen, used, formats, "2560×1440 at 120 fps", decoder);
+        assert_eq!(
+            notice(CodecPreference::Hevc, VideoCodec::H264, &h264, "OpenH264 (software)").as_deref(),
+            Some("This device has no HEVC decoder for 2560×1440 at 120 fps. Streaming in H.264, decoded in software.")
+        );
+        assert_eq!(
+            notice(CodecPreference::Hevc, VideoCodec::H264, &both, "VA-API (hardware)").as_deref(),
+            Some("The host doesn't offer HEVC for this stream. Streaming in H.264.")
+        );
+        for chosen in [CodecPreference::Auto, CodecPreference::H264, CodecPreference::Hevc] {
+            assert_eq!(notice(chosen, VideoCodec::Hevc, &both, "VA-API (hardware)"), None);
+        }
+    }
 
     #[test]
     fn a_vulkan_decode_fallback_gets_a_notice() {
