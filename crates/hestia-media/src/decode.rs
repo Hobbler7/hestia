@@ -1072,40 +1072,50 @@ fn decode_loop(
             *current = name;
         }
         drop(current);
-        let mut queue = shared.queue();
-        if let Some(reason) = decoder.terminal_error() {
-            let dropped = queue.invalidate();
-            queue.closed = true;
-            drop(queue);
-            shared.stats.errors.fetch_add(1, Ordering::Relaxed);
-            shared.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
-            if let Some(report) = &failure_handler {
-                report(reason.to_owned());
-            } else {
-                warn!("video decoder stopped: {reason}");
+        // Bookkeeping for this result — terminal errors, the failing
+        // flag, the generation check — under one queue guard, scoped to
+        // this block. The guard drops at the block's end: nothing below
+        // (the result match, the governor, the residency check,
+        // apply_flush) can deadlock against a held guard, because none
+        // is held. The error arm is the one place that re-locks, and it
+        // re-checks the generation for the same reason the check above
+        // skips stale results: a newer keyframe's generation owns
+        // recovery.
+        {
+            let mut queue = shared.queue();
+            if let Some(reason) = decoder.terminal_error() {
+                let dropped = queue.invalidate();
+                queue.closed = true;
+                drop(queue);
+                shared.stats.errors.fetch_add(1, Ordering::Relaxed);
+                shared.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
+                if let Some(report) = &failure_handler {
+                    report(reason.to_owned());
+                } else {
+                    warn!("video decoder stopped: {reason}");
+                }
+                return;
             }
-            return;
-        }
-        match &result {
-            Ok(Some(_)) => queue.failing = false,
-            Ok(None) => {}
-            Err(_) => queue.failing = true,
-        }
-        if queue.generation != generation {
-            // A newer keyframe may already be queued. Its generation owns recovery.
-            drop(queue);
-            if let Err(e) = &result {
-                note_error(&shared.stats, input_number, e);
+            match &result {
+                Ok(Some(_)) => queue.failing = false,
+                Ok(None) => {}
+                Err(_) => queue.failing = true,
             }
-            picture.discard_native();
-            if input_number.is_some() {
-                shared.dropped_backlog(1);
+            if queue.generation != generation {
+                // A newer keyframe may already be queued. Its generation owns recovery.
+                drop(queue);
+                if let Err(e) = &result {
+                    note_error(&shared.stats, input_number, e);
+                }
+                picture.discard_native();
+                if input_number.is_some() {
+                    shared.dropped_backlog(1);
+                }
+                continue;
             }
-            continue;
         }
         match result {
             Ok(Some(timing)) => {
-                drop(queue);
                 picture.frame_number = timing.frame_number;
                 picture.received_at = timing.received_at;
                 picture.decoded_at = Instant::now();
@@ -1160,8 +1170,8 @@ fn decode_loop(
                 presenter.present(&mut picture);
                 picture.discard_native();
                 // Held-pipeline watch: the governor judges this picture
-                // (held streak, learned tail, sustained mean — see
-                // BacklogGovernor), and a Flush drops the young backlog
+                // (held streak, sustained mean — see BacklogGovernor),
+                // and a Flush drops the young backlog
                 // for a keyframe instead of waiting for the queue-age
                 // watchdog to feel it through the codec's full input
                 // buffers. A decoder that never ran fast is simply deep:
@@ -1181,20 +1191,24 @@ fn decode_loop(
                     apply_flush(&shared, &requester, flush);
                 }
             }
-            Ok(None) => {
-                // Release the queue lock here as the other arms do: the
-                // in-flight check below re-locks to flush on a trip,
-                // and a held guard would deadlock that re-lock.
-                drop(queue);
-            }
+            Ok(None) => {}
             Err(e) => {
+                let mut queue = shared.queue();
+                // The generation is re-checked under this fresh guard:
+                // it could have moved while the bookkeeping guard was
+                // down, and a newer keyframe's generation owns recovery
+                // — its queue is not this error's to flush.
+                let stale = queue.generation != generation;
                 let independent = queue.independent_frames;
-                let dropped = if independent { 1 } else { queue.invalidate() };
+                let dropped = if stale || independent { 1 } else { queue.invalidate() };
                 drop(queue);
                 picture.discard_native();
                 note_error(&shared.stats, input_number, &e);
                 shared.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
-                if !independent && let Some(r) = &requester {
+                if !stale
+                    && !independent
+                    && let Some(r) = &requester
+                {
                     r.request(KeyframeCause::Error);
                 }
             }
@@ -1286,6 +1300,23 @@ mod tests {
             assert!(Instant::now() < deadline, "only {len} pictures presented, wanted {n}");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// Submits the non-keyframe batch `first..=last` and waits until
+    /// every picture up to `last` has been presented. The queue-depth
+    /// rule lives here: a batch longer than QUEUE_DEPTH trips the
+    /// submit-path watchdog and drops pictures the test never meant to
+    /// drop, so the rule is asserted rather than remembered. (A batch
+    /// that must end past a governor trigger — the trip frame dropped
+    /// with the flush — submits manually instead; see
+    /// `an_unemitting_decoder_is_flushed_by_the_in_flight_cap`.)
+    fn submit_batch(sink: &mut DecodingSink, shown: &Mutex<Vec<u32>>, first: u32, last: u32) {
+        let count = usize::try_from(last - first + 1).expect("batch fits a usize");
+        assert!(count <= QUEUE_DEPTH, "batch of {count} frames exceeds QUEUE_DEPTH");
+        for n in first..=last {
+            sink.submit(frame(n, false));
+        }
+        wait_for_presented(shown, usize::try_from(last).expect("picture numbers fit a usize"));
     }
 
     #[test]
@@ -1780,18 +1811,11 @@ mod tests {
         }));
         sink.setup(H264, 2, 1, 60).unwrap();
 
-        // Fed in batches below QUEUE_DEPTH: one batch longer than the queue
-        // would trip the depth watchdog and drop pictures this test means
-        // to decode (see wait_for_presented).
+        // submit_batch asserts the queue-depth rule and drains between
+        // batches, so the depth watchdog never trips.
         sink.submit(frame(1, true));
-        for n in 2..=21 {
-            sink.submit(frame(n, false));
-        }
-        wait_for_presented(&shown, 21);
-        for n in 22..=60 {
-            sink.submit(frame(n, false));
-        }
-        wait_for_presented(&shown, 60);
+        submit_batch(&mut sink, &shown, 2, 21);
+        submit_batch(&mut sink, &shown, 22, 60);
         sink.cleanup();
 
         assert_eq!(*shown.lock().unwrap(), (1..=60).collect::<Vec<_>>());
@@ -1822,14 +1846,13 @@ mod tests {
         // batch ends at the trigger, so the worker has drained it all by
         // then and the drop count below is exact.
         sink.submit(frame(1, true));
-        for n in 2..=33 {
-            sink.submit(frame(n, false));
-        }
+        submit_batch(&mut sink, &shown, 2, 33);
         assert_eq!(
             request.recv_timeout(Duration::from_secs(2)).unwrap(),
             KeyframeCause::Backlog
         );
-        // Frames skipped while waiting for the recovery keyframe.
+        // Frames skipped while waiting for the recovery keyframe: never
+        // presented, so no submit_batch wait here.
         for n in 34..=125 {
             sink.submit(frame(n, false));
         }
@@ -1863,36 +1886,21 @@ mod tests {
 
         // Every picture is held from the start: nothing proves a faster
         // pace, so the first (and only) judgment waits out
-        // FIRST_JUDGMENT pictures. The batches stay under the queue
-        // depth, with a wait between them so the worker drains each one.
+        // FIRST_JUDGMENT pictures. submit_batch drains between batches,
+        // so the depth watchdog never trips; the 90-batch ends at the
+        // trigger, which is presented before the flush judges it.
         sink.submit(frame(1, true));
-        for n in 2..=35 {
-            sink.submit(frame(n, false));
-        }
-        wait_for_presented(&shown, 35);
-        for n in 36..=70 {
-            sink.submit(frame(n, false));
-        }
-        wait_for_presented(&shown, 70);
-        for n in 71..=90 {
-            sink.submit(frame(n, false));
-        }
+        submit_batch(&mut sink, &shown, 2, 35);
+        submit_batch(&mut sink, &shown, 36, 70);
+        submit_batch(&mut sink, &shown, 71, 90);
         request.recv_timeout(Duration::from_secs(2)).unwrap();
         // The recovery keyframe and more held pictures: the held streak
         // builds again, but nothing proves a faster pace, so there is no
         // second flush.
         sink.submit(frame(91, true));
-        for n in 92..=126 {
-            sink.submit(frame(n, false));
-        }
-        wait_for_presented(&shown, 126);
-        for n in 127..=161 {
-            sink.submit(frame(n, false));
-        }
-        wait_for_presented(&shown, 161);
-        for n in 162..=200 {
-            sink.submit(frame(n, false));
-        }
+        submit_batch(&mut sink, &shown, 92, 126);
+        submit_batch(&mut sink, &shown, 127, 161);
+        submit_batch(&mut sink, &shown, 162, 200);
         sink.cleanup();
 
         assert_eq!(*shown.lock().unwrap(), (1..=200).collect::<Vec<_>>());
@@ -1954,20 +1962,14 @@ mod tests {
         // Ten fast pictures prove the codec can run fast; pictures 11..=13
         // held in a row trigger the first flush.
         sink.submit(frame(1, true));
-        for n in 2..=10 {
-            sink.submit(frame(n, false));
-        }
-        for n in 11..=13 {
-            sink.submit(frame(n, false));
-        }
+        submit_batch(&mut sink, &shown, 2, 10);
+        submit_batch(&mut sink, &shown, 11, 13);
         request.recv_timeout(Duration::from_secs(2)).unwrap();
         // The recovery keyframe is fast, proving the codec can run fast
         // again; pictures 16..=18 held in a row trigger a second flush.
         sink.submit(frame(14, true));
         sink.submit(frame(15, false));
-        for n in 16..=18 {
-            sink.submit(frame(n, false));
-        }
+        submit_batch(&mut sink, &shown, 16, 18);
         request.recv_timeout(Duration::from_secs(2)).unwrap();
         sink.submit(frame(19, true));
         sink.cleanup();
