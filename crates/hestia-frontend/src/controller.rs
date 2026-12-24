@@ -312,7 +312,7 @@ impl Controller {
         let c = Arc::downgrade(self);
         platform::set_key_sink(move |code, pressed, repeat| {
             c.upgrade()
-                .is_some_and(|c| c.stream_physical_key(code, pressed, repeat))
+                .is_some_and(|c| c.stream_physical_key(code, None, pressed, repeat))
         });
         let c = Arc::downgrade(self);
         platform::set_pointer_sink(move |pointer| c.upgrade().is_some_and(|c| c.stream_raw_pointer(pointer)));
@@ -1011,7 +1011,14 @@ impl Controller {
 
         let seq = {
             let mut st = self.state();
-            if st.launching.is_some() {
+            if let Some((seq, _)) = &st.launching {
+                // A second press on the same tile, or a cancelled launch that
+                // is still letting go of the host.
+                let cancelled = *seq != st.launch_seq;
+                drop(st);
+                if cancelled {
+                    self.toast("Still cancelling the last start. Try again in a moment.");
+                }
                 return;
             }
             st.launch_seq += 1;
@@ -1129,7 +1136,7 @@ impl Controller {
                     });
                 }
                 let launched = core
-                    .launch_with_video(&id, app_id, &device, |info| {
+                    .launch_with_video(&id, app_id, &device, &|| c.launch_current(seq), |info| {
                         use crate::video_backend::StreamVideo;
                         use hestia_core::CoreError;
 
@@ -1156,8 +1163,7 @@ impl Controller {
                 if !c.launch_current(seq) {
                     // Release the preparation before another attempt can start.
                     drop(launched);
-                    c.finish_launch(seq);
-                    c.finish_report(session_report, "cancelled while starting", Some(id.clone()));
+                    c.launch_cancelled(seq, session_report, "cancelled while starting", &id);
                     return;
                 }
                 let text: Vec<String> = match launched {
@@ -1168,8 +1174,7 @@ impl Controller {
                         }
                         if !c.launch_current(seq) {
                             drop(host);
-                            c.finish_launch(seq);
-                            c.finish_report(session_report, "cancelled while starting", Some(id.clone()));
+                            c.launch_cancelled(seq, session_report, "cancelled while starting", &id);
                             return;
                         }
                         report::launched(&session_report, &session);
@@ -1185,8 +1190,7 @@ impl Controller {
                                 return;
                             }
                             Err(_) if !c.launch_current(seq) => {
-                                c.finish_launch(seq);
-                                c.finish_report(session_report, "cancelled while connecting", Some(id.clone()));
+                                c.launch_cancelled(seq, session_report, "cancelled while connecting", &id);
                                 return;
                             }
                             Err(e) => {
@@ -1220,8 +1224,11 @@ impl Controller {
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
                             .field("Host", "address", &address);
-                        failure = format!("could not start the app: {e}");
-                        vec![format!("Could not start the app: {e}")]
+                        // What went wrong, then what to do about it.
+                        let hint = crate::hostinfo::network_hint(&e).map(|hint| format!(". {hint}"));
+                        let why = format!("{e}{}", hint.unwrap_or_default());
+                        failure = format!("could not start the app: {why}");
+                        vec![format!("Could not start the app: {why}")]
                     }
                 };
                 let show_report = c.finish_report(session_report, &failure, Some(id.clone()));
@@ -1251,6 +1258,14 @@ impl Controller {
         if st.launching.as_ref().is_some_and(|(s, _)| *s == seq) {
             st.launching = None;
         }
+    }
+
+    /// The end of a cancelled launch, once it let go of the host. The app may
+    /// have started there before the cancel: the library shows it if so.
+    fn launch_cancelled(self: &Shared, seq: u64, report: report::SharedReport, outcome: &str, host_id: &str) {
+        self.finish_launch(seq);
+        self.finish_report(report, outcome, Some(host_id.to_owned()));
+        self.refresh_current_running();
     }
 
     /// Cancels the launch in progress, if any: back to the apps right away;

@@ -510,6 +510,33 @@ impl ManagedStream {
     }
 }
 
+/// How long a launch waits for the host to give up an earlier one whose stream
+/// never connected: a little over the host's own 10 s.
+const LAUNCH_PENDING_WAIT: Duration = Duration::from_secs(12);
+
+/// Asks the host to start (`attempt`) once it isn't waiting for an earlier
+/// launch's stream, and never after the launch stopped being `wanted`: the
+/// host would start an app nobody asked for any more.
+fn launch_when_free(
+    wanted: &dyn Fn() -> bool,
+    patience: Duration,
+    mut attempt: impl FnMut() -> hestia_nvhttp::Result<LaunchResponse>,
+) -> Result<LaunchResponse> {
+    let deadline = Instant::now() + patience;
+    loop {
+        if !wanted() {
+            return Err(CoreError::Invalid("cancelled".into()));
+        }
+        match attempt() {
+            Err(e) if e.is_launch_pending() && Instant::now() < deadline => {
+                info!("the host still waits for an earlier launch; trying again");
+                std::thread::sleep((patience / 20).min(Duration::from_millis(600)));
+            }
+            answer => return Ok(answer?),
+        }
+    }
+}
+
 fn release_hermes_session(client: &NvHttpClient) {
     match HestiaApi::new(client).stop_session() {
         Ok(()) => info!("Hermes session released"),
@@ -1569,7 +1596,7 @@ impl HestiaClient {
         device: &DeviceInfo,
         settings: StreamSettings,
     ) -> Result<LaunchedSession> {
-        self.launch_with_video(id, app_id, device, |_| Ok((settings, ())))
+        self.launch_with_video(id, app_id, device, &|| true, |_| Ok((settings, ())))
             .map(|(session, ())| session)
     }
 
@@ -1580,9 +1607,10 @@ impl HestiaClient {
         id: &str,
         app_id: u32,
         device: &DeviceInfo,
+        wanted: &dyn Fn() -> bool,
         select: impl FnOnce(&ServerInfo) -> Result<(StreamSettings, T)>,
     ) -> Result<(LaunchedSession, T)> {
-        self.launch_with_video_options(id, app_id, device, MediaMirrorRequest::Off, select)
+        self.launch_with_video_options(id, app_id, device, MediaMirrorRequest::Off, wanted, select)
     }
 
     /// Opt in to an experimental mirrored media offer for this launch only.
@@ -1594,8 +1622,10 @@ impl HestiaClient {
         device: &DeviceInfo,
         settings: StreamSettings,
     ) -> Result<LaunchedSession> {
-        self.launch_with_video_options(id, app_id, device, MediaMirrorRequest::Native, |_| Ok((settings, ())))
-            .map(|(session, ())| session)
+        self.launch_with_video_options(id, app_id, device, MediaMirrorRequest::Native, &|| true, |_| {
+            Ok((settings, ()))
+        })
+        .map(|(session, ())| session)
     }
 
     /// Request a media offer for one enrolled browser while starting a GameStream session.
@@ -1607,9 +1637,14 @@ impl HestiaClient {
         settings: StreamSettings,
         public_key: [u8; 65],
     ) -> Result<LaunchedSession> {
-        self.launch_with_video_options(id, app_id, device, MediaMirrorRequest::Browser(public_key), |_| {
-            Ok((settings, ()))
-        })
+        self.launch_with_video_options(
+            id,
+            app_id,
+            device,
+            MediaMirrorRequest::Browser(public_key),
+            &|| true,
+            |_| Ok((settings, ())),
+        )
         .map(|(session, ())| session)
     }
 
@@ -1627,6 +1662,7 @@ impl HestiaClient {
             app_id,
             device,
             MediaMirrorRequest::BrowserGamepad(public_key),
+            &|| true,
             |_| Ok((settings, ())),
         )
         .map(|(session, ())| session)
@@ -1638,6 +1674,7 @@ impl HestiaClient {
         app_id: u32,
         device: &DeviceInfo,
         media_mirror: MediaMirrorRequest,
+        wanted: &dyn Fn() -> bool,
         select: impl FnOnce(&ServerInfo) -> Result<(StreamSettings, T)>,
     ) -> Result<(LaunchedSession, T)> {
         let record = self.host(id)?;
@@ -1706,11 +1743,13 @@ impl HestiaClient {
                 }
             };
 
-        let response = if server_info.is_busy() {
-            client.resume(&request)
-        } else {
-            client.launch(&request)
-        }
+        let response = launch_when_free(wanted, LAUNCH_PENDING_WAIT, || {
+            if server_info.is_busy() {
+                client.resume(&request)
+            } else {
+                client.launch(&request)
+            }
+        })
         .inspect_err(|_| {
             if prepared.is_some() {
                 release_hermes_session(&client);
@@ -2547,6 +2586,63 @@ mod host_records {
         let mut hosts = vec![host("OTHER", "192.168.0.20")];
         store_merged(&mut hosts, "gone", host("NEW", "192.168.0.30"));
         assert_eq!(hosts.len(), 2);
+    }
+
+    #[test]
+    fn a_launch_waits_for_an_earlier_one_and_never_outlives_its_cancel() {
+        use hestia_nvhttp::NvHttpError;
+        let pending = || {
+            Err(NvHttpError::Host {
+                code: 503,
+                message: "Another client is still completing its RTSP handshake. Please retry.".into(),
+            })
+        };
+        let started = || {
+            Ok(LaunchResponse {
+                session_url: "rtsp://192.0.2.1:48010".into(),
+                resumed: false,
+                codec_mode_support: None,
+                authenticated_peer: None,
+                strict_gpu_only: false,
+                webtransport_media: None,
+                browser_media: None,
+            })
+        };
+        let patience = Duration::from_millis(200);
+
+        let mut asked = 0;
+        let answer = launch_when_free(&|| true, patience, || {
+            asked += 1;
+            if asked < 3 { pending() } else { started() }
+        });
+        assert!(answer.is_ok());
+        assert_eq!(asked, 3);
+
+        // The host's answer once it takes too long, or for anything else.
+        let refused = launch_when_free(&|| true, patience, pending).unwrap_err();
+        assert!(refused.to_string().contains("RTSP handshake"), "{refused}");
+        let mut asked = 0;
+        let refused = launch_when_free(&|| true, patience, || {
+            asked += 1;
+            Err(NvHttpError::Host {
+                code: 503,
+                message: "No capture backend.".into(),
+            })
+        });
+        assert!(refused.is_err());
+        assert_eq!(asked, 1);
+
+        // Cancelled before the first request, then while waiting.
+        assert!(launch_when_free(&|| false, patience, || panic!("asked the host to start")).is_err());
+        let wanted = std::cell::Cell::new(true);
+        let mut asked = 0;
+        let cancelled = launch_when_free(&|| wanted.get(), patience, || {
+            asked += 1;
+            wanted.set(false);
+            pending()
+        });
+        assert_eq!(cancelled.unwrap_err().to_string(), "cancelled");
+        assert_eq!(asked, 1);
     }
 
     #[test]

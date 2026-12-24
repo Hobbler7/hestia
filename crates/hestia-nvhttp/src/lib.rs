@@ -61,6 +61,13 @@ impl NvHttpError {
             Self::CertificateMismatch | Self::TlsHandshake(_) | Self::Host { code: 401, .. } | Self::HttpStatus(401)
         )
     }
+
+    /// True when the host turned a launch down because it still waits for the
+    /// stream of an earlier one: another device's, or one cancelled here. It
+    /// gives that one up by itself, after 10 s unless configured otherwise.
+    pub fn is_launch_pending(&self) -> bool {
+        matches!(self, Self::Host { code: 503, message } if message.contains("RTSP handshake"))
+    }
 }
 
 pub type Result<T, E = NvHttpError> = std::result::Result<T, E>;

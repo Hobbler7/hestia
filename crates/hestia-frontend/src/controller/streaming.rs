@@ -11,9 +11,9 @@ use hestia_core::report::StatsSample;
 use hestia_core::shortcuts::{GamepadAction, ShortcutAction, Shortcuts};
 use hestia_core::stream::input::{GamepadInfo, GamepadState, Modifiers, MotionSensor};
 use hestia_core::stream::{InputEvent, SessionListener, StreamEvent, StreamStats};
-use hestia_core::{HostSnapshot, LaunchedSession, ManagedStream, StreamHost};
+use hestia_core::{CodecPreference, HostSnapshot, LaunchedSession, ManagedStream, StreamHost};
 use hestia_core::{StatsLayout, TouchMode, VideoRange};
-use hestia_media::{DecodeStats, DecodingSink};
+use hestia_media::{DecodeStats, DecodingSink, VideoCodec, VideoFormat};
 use log::{info, warn};
 
 use super::launch::{Launch, LaunchAudio, LaunchStatus};
@@ -289,8 +289,8 @@ impl Output {
 
     /// Routes a key past the local shortcuts. A shortcut's press and its
     /// release both stay here; everything else goes to the host.
-    fn route_key(&self, key: u16, pressed: bool, modifiers: Modifiers) -> KeyRoute {
-        route_key(&self.shortcuts, &mut self.swallowed(), key, pressed, modifiers)
+    fn route_key(&self, key: u16, printed: Option<char>, pressed: bool, modifiers: Modifiers) -> KeyRoute {
+        route_key(&self.shortcuts, &mut self.swallowed(), key, printed, pressed, modifiers)
     }
 
     fn swallowed(&self) -> MutexGuard<'_, HashSet<u16>> {
@@ -311,6 +311,7 @@ fn route_key(
     shortcuts: &Shortcuts,
     swallowed: &mut HashSet<u16>,
     key: u16,
+    printed: Option<char>,
     pressed: bool,
     modifiers: Modifiers,
 ) -> KeyRoute {
@@ -321,7 +322,7 @@ fn route_key(
             KeyRoute::Host
         };
     }
-    match shortcuts.action(key, modifiers) {
+    match shortcuts.action_for(key, printed, modifiers) {
         Some(action) => {
             swallowed.insert(key);
             KeyRoute::Run(action)
@@ -506,6 +507,8 @@ impl CursorShared {
 
 struct Listener {
     controller: Shared,
+    /// The launch this stream belongs to, for [`SessionListener::wanted`].
+    launch_seq: u64,
     generation: u64,
     decode: Arc<DecodeStats>,
     /// "1920×1080 H264" etc.
@@ -788,6 +791,10 @@ fn format_stats(label: &str, ten_bit: Option<TenBitShown>, sample: &StatsSample,
 }
 
 impl SessionListener for Listener {
+    fn wanted(&self) -> bool {
+        self.controller.launch_current(self.launch_seq)
+    }
+
     fn on_event(&self, event: StreamEvent) {
         match event {
             StreamEvent::Stats(stats) => {
@@ -1011,6 +1018,7 @@ impl Controller {
             launched.request.hdr,
             decoder.name(),
         );
+        let decoder_name = decoder.name().to_owned();
         let generation = self.stream_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let present = Arc::new(Presentation::new(
             generation,
@@ -1050,6 +1058,7 @@ impl Controller {
         let cursor = Arc::new(CursorShared::default());
         let listener = Arc::new(Listener {
             controller: self.clone(),
+            launch_seq: launch.seq,
             generation,
             decode: decode.clone(),
             label: size.clone(),
@@ -1137,6 +1146,16 @@ impl Controller {
             status.hdr10plus_negotiated = details.hdr10plus;
         });
         let codec = format!("{:?}", details.video_format.codec);
+        let codec_notice = codec_notice(
+            launched.settings.codec,
+            details.video_format.codec,
+            &formats,
+            &format!("{size} at {} fps", launched.request.fps),
+            &decoder_name,
+        );
+        if let Some(notice) = &codec_notice {
+            warn!("{notice}");
+        }
         info!("streaming {size} {codec} from {}", launched.host.name);
         *listener.video.lock().unwrap_or_else(|p| p.into_inner()) = format!("{size}@{} {codec}", launched.request.fps);
         session.report_negotiation(&mut report::lock(&session_report));
@@ -1233,6 +1252,7 @@ impl Controller {
                 .unwrap_or_default()
                 .into_iter()
                 .chain(view_only.then(|| VIEW_ONLY_NOTICE.to_owned()))
+                .chain(codec_notice)
                 .chain(decoder_notice)
                 .chain(microphone_notice.map(str::to_owned))
                 .collect(),
@@ -1779,7 +1799,9 @@ impl Controller {
                 .active_stream()
                 .as_ref()
                 .filter(|active| active.input.focused)
-                .map_or(KeyRoute::Host, |active| active.out.route_key(*key, pressed, modifiers));
+                .map_or(KeyRoute::Host, |active| {
+                    active.out.route_key(*key, None, pressed, modifiers)
+                });
             match route {
                 KeyRoute::Host => {}
                 KeyRoute::Swallow => return,
@@ -1798,8 +1820,10 @@ impl Controller {
     /// the platform before the toolkit. Returns true when the stream took it
     /// (the toolkit must not see it); false when the stream doesn't have the
     /// keyboard (menu open, no stream) or the key has no place on a host
-    /// keyboard, and the toolkit should handle it as usual.
-    pub fn stream_physical_key(self: &Shared, code: u32, pressed: bool, repeat: bool) -> bool {
+    /// keyboard, and the toolkit should handle it as usual. `printed` is what
+    /// the keyboard layout has on the key without modifiers, when the
+    /// platform knows: Hestia's shortcuts go by it, the host by position.
+    pub fn stream_physical_key(self: &Shared, code: u32, printed: Option<char>, pressed: bool, repeat: bool) -> bool {
         let Some(key) = keymap::physical(code) else {
             return false;
         };
@@ -1812,7 +1836,7 @@ impl Controller {
             if repeat {
                 return true;
             }
-            let route = active.out.route_key(key, pressed, active.out.modifiers());
+            let route = active.out.route_key(key, printed, pressed, active.out.modifiers());
             if route == KeyRoute::Host && !active.out.stray(key, pressed) {
                 active.out.send_key(key, pressed);
             }
@@ -1865,6 +1889,9 @@ impl Controller {
                 return;
             };
             if input.focused == focused {
+                if !focused {
+                    out.release_all();
+                }
                 return;
             }
             let was = input.captured();
@@ -2542,6 +2569,45 @@ impl Controller {
     }
 }
 
+/// The notice when the stream runs in another codec than the one chosen in
+/// Settings: which side lacks it, and what plays instead. `formats` are the
+/// ones the decoder takes.
+fn codec_notice(
+    chosen: CodecPreference,
+    used: VideoCodec,
+    formats: &[VideoFormat],
+    mode: &str,
+    decoder: &str,
+) -> Option<String> {
+    let label = |codec| match codec {
+        VideoCodec::H264 => CodecPreference::H264.label(),
+        VideoCodec::Hevc => CodecPreference::Hevc.label(),
+        VideoCodec::Av1 => CodecPreference::Av1.label(),
+        VideoCodec::PyroWave => CodecPreference::PyroWave.label(),
+    };
+    // H.264 has no HDR: with it chosen, another codec is what HDR takes.
+    let wanted = match chosen {
+        CodecPreference::Hevc => VideoCodec::Hevc,
+        CodecPreference::Av1 => VideoCodec::Av1,
+        CodecPreference::Auto | CodecPreference::H264 | CodecPreference::PyroWave => return None,
+    };
+    if used == wanted {
+        return None;
+    }
+    let (wanted_name, used_name) = (label(wanted), label(used));
+    let why = if formats.iter().any(|f| f.codec == wanted) {
+        format!("The host doesn't offer {wanted_name} for this stream")
+    } else {
+        format!("This device has no {wanted_name} decoder for {mode}")
+    };
+    let software = if decoder.contains("software") {
+        ", decoded in software"
+    } else {
+        ""
+    };
+    Some(format!("{why}. Streaming in {used_name}{software}."))
+}
+
 /// The short notice when Vulkan Video decoding was asked for but another
 /// decoder runs (the log says why). With HDR on, that is usually because
 /// the other one decodes 10-bit.
@@ -2557,6 +2623,31 @@ fn vulkan_decode_notice(requested: bool, hdr: bool, decoder: &str) -> Option<Str
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn another_codec_than_the_chosen_one_is_explained() {
+        use super::{CodecPreference, VideoCodec, VideoFormat, codec_notice};
+        let format = |codec| VideoFormat {
+            codec,
+            ten_bit: false,
+            yuv444: false,
+        };
+        let h264 = [format(VideoCodec::H264)];
+        let both = [format(VideoCodec::Hevc), format(VideoCodec::H264)];
+        let notice =
+            |chosen, used, formats: &[_], decoder| codec_notice(chosen, used, formats, "2560×1440 at 120 fps", decoder);
+        assert_eq!(
+            notice(CodecPreference::Hevc, VideoCodec::H264, &h264, "OpenH264 (software)").as_deref(),
+            Some("This device has no HEVC decoder for 2560×1440 at 120 fps. Streaming in H.264, decoded in software.")
+        );
+        assert_eq!(
+            notice(CodecPreference::Hevc, VideoCodec::H264, &both, "VA-API (hardware)").as_deref(),
+            Some("The host doesn't offer HEVC for this stream. Streaming in H.264.")
+        );
+        for chosen in [CodecPreference::Auto, CodecPreference::H264, CodecPreference::Hevc] {
+            assert_eq!(notice(chosen, VideoCodec::Hevc, &both, "VA-API (hardware)"), None);
+        }
+    }
 
     #[test]
     fn a_vulkan_decode_fallback_gets_a_notice() {
@@ -2669,13 +2760,16 @@ mod tests {
         let mut swallowed = HashSet::new();
         let q = b'Q' as u16;
         assert_eq!(
-            route_key(&keys, &mut swallowed, q, true, ALL),
+            route_key(&keys, &mut swallowed, q, None, true, ALL),
             KeyRoute::Run(ShortcutAction::Disconnect)
         );
         // Released after the modifiers: still not for the host.
-        assert_eq!(route_key(&keys, &mut swallowed, q, false, NONE), KeyRoute::Swallow);
-        assert_eq!(route_key(&keys, &mut swallowed, q, true, NONE), KeyRoute::Host);
-        assert_eq!(route_key(&keys, &mut swallowed, q, false, NONE), KeyRoute::Host);
+        assert_eq!(
+            route_key(&keys, &mut swallowed, q, None, false, NONE),
+            KeyRoute::Swallow
+        );
+        assert_eq!(route_key(&keys, &mut swallowed, q, None, true, NONE), KeyRoute::Host);
+        assert_eq!(route_key(&keys, &mut swallowed, q, None, false, NONE), KeyRoute::Host);
     }
 
     #[test]
@@ -2685,13 +2779,16 @@ mod tests {
         let mut swallowed = HashSet::new();
         let m = b'M' as u16;
         assert_eq!(
-            route_key(&keys, &mut swallowed, m, true, ALL),
+            route_key(&keys, &mut swallowed, m, None, true, ALL),
             KeyRoute::Run(ShortcutAction::Menu)
         );
-        assert_eq!(route_key(&keys, &mut swallowed, m, false, NONE), KeyRoute::Swallow);
+        assert_eq!(
+            route_key(&keys, &mut swallowed, m, None, false, NONE),
+            KeyRoute::Swallow
+        );
         // Keys the desktop hands over are the host's like any other.
         for key in [vk::TAB, vk::LWIN, vk::ESCAPE] {
-            assert_eq!(route_key(&keys, &mut swallowed, key, true, NONE), KeyRoute::Host);
+            assert_eq!(route_key(&keys, &mut swallowed, key, None, true, NONE), KeyRoute::Host);
         }
     }
 
@@ -2701,12 +2798,12 @@ mod tests {
         let mut swallowed = HashSet::new();
         let s = b'S' as u16;
         assert_eq!(
-            route_key(&keys, &mut swallowed, s, true, ALL),
+            route_key(&keys, &mut swallowed, s, None, true, ALL),
             KeyRoute::Run(ShortcutAction::Stats)
         );
         // Its release went to another window; then S is typed on its own.
-        assert_eq!(route_key(&keys, &mut swallowed, s, true, NONE), KeyRoute::Host);
-        assert_eq!(route_key(&keys, &mut swallowed, s, false, NONE), KeyRoute::Host);
+        assert_eq!(route_key(&keys, &mut swallowed, s, None, true, NONE), KeyRoute::Host);
+        assert_eq!(route_key(&keys, &mut swallowed, s, None, false, NONE), KeyRoute::Host);
     }
 
     fn radio(bluetooth: &str, outputs: &str, wifi: &str) -> Vec<(String, String)> {
