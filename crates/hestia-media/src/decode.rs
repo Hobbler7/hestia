@@ -492,6 +492,9 @@ const LATENCY_FLOOR: Duration = Duration::from_millis(30);
 /// state: a burst of one or two slow pictures (a keyframe's decode, a
 /// catch-up) is decoded through; a run of three is not.
 const LATENCY_CONFIRM: u32 = 3;
+/// Require both a minimum picture count and a minimum elapsed time so a
+/// short catch-up burst is decoded through instead of triggering a keyframe.
+const LATENCY_MIN_DURATION: Duration = Duration::from_millis(100);
 /// Frames a decoder that has never run fast gets before its first (and
 /// only) held judgment: startup runs slow and must not count against the
 /// codec. After a flush, a picture below the threshold must prove the
@@ -568,6 +571,8 @@ struct BacklogGovernor {
     threshold_us: u64,
     /// Consecutive over-threshold pictures (the held streak).
     over_bar: u32,
+    /// When the current over-threshold streak began.
+    over_bar_started_at: Option<Instant>,
     frames_since_flush: u64,
     proved_fast: bool,
     ever_flushed: bool,
@@ -597,6 +602,7 @@ impl BacklogGovernor {
             threshold_us: (LATENCY_FRAMETIME_BUDGET as u64 * 1_000_000 / u64::from(fps.max(1)))
                 .max(LATENCY_FLOOR.as_micros() as u64),
             over_bar: 0,
+            over_bar_started_at: None,
             frames_since_flush: 0,
             proved_fast: false,
             ever_flushed: false,
@@ -629,12 +635,17 @@ impl BacklogGovernor {
         qlen_dbg: usize,
         frame_number: u32,
         debug: bool,
+        now: Instant,
     ) -> Option<Flush> {
         self.frames_since_flush += 1;
         if codec_us < self.threshold_us {
             self.proved_fast = true;
             self.over_bar = 0;
+            self.over_bar_started_at = None;
         } else {
+            if self.over_bar == 0 {
+                self.over_bar_started_at = Some(now);
+            }
             self.over_bar = self.over_bar.saturating_add(1);
         }
         let can_judge = if self.ever_flushed {
@@ -662,7 +673,10 @@ impl BacklogGovernor {
         // A streak flush below clears the window, so one picture
         // cannot trip both in the same turn: check the streak first
         // and return.
-        if can_judge && self.over_bar >= LATENCY_CONFIRM {
+        let streak_lasted = self
+            .over_bar_started_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= LATENCY_MIN_DURATION);
+        if can_judge && self.over_bar >= LATENCY_CONFIRM && streak_lasted {
             self.reset();
             return Some(Flush::Held { codec_us });
         }
@@ -707,6 +721,7 @@ impl BacklogGovernor {
     /// re-trigger at once.
     fn reset(&mut self) {
         self.over_bar = 0;
+        self.over_bar_started_at = None;
         self.frames_since_flush = 0;
         self.proved_fast = false;
         self.ever_flushed = true;
@@ -1251,9 +1266,14 @@ fn decode_loop(
                 } else {
                     (0, 0)
                 };
-                if let Some(flush) =
-                    governor.observe_output(codec_us, inflight_dbg, qlen_dbg, picture.frame_number, held_debug)
-                {
+                if let Some(flush) = governor.observe_output(
+                    codec_us,
+                    inflight_dbg,
+                    qlen_dbg,
+                    picture.frame_number,
+                    held_debug,
+                    picture.decoded_at,
+                ) {
                     apply_flush(&shared, &requester, flush);
                 }
             }
@@ -1321,6 +1341,10 @@ mod tests {
     use super::*;
     use hestia_stream::VideoCodec;
     use std::sync::mpsc;
+
+    fn output_at(g: &mut BacklogGovernor, codec_us: u64, frame: u32, at: Instant) -> Option<Flush> {
+        g.observe_output(codec_us, 0, 0, frame, false, at)
+    }
 
     /// "Decodes" a frame into a 2x1 picture whose red channel is the frame
     /// number; fails on frames listed in `fail`.
@@ -1709,6 +1733,8 @@ mod tests {
             out.reshape(2, 1)[0] = frame.frame_number as u8;
             if frame.frame_number >= self.slow_from {
                 timing.codec_output_at = timing.codec_input_at + Duration::from_millis(150);
+                // Pace the test output so the duration gate sees a sustained hold.
+                std::thread::sleep(Duration::from_millis(50));
             }
             Ok(Some(timing))
         }
@@ -1739,6 +1765,8 @@ mod tests {
             out.reshape(2, 1)[0] = frame.frame_number as u8;
             if self.slow.contains(&frame.frame_number) {
                 timing.codec_output_at = timing.codec_input_at + Duration::from_millis(150);
+                // Pace the test output so the duration gate sees a sustained hold.
+                std::thread::sleep(Duration::from_millis(50));
             }
             Ok(Some(timing))
         }
@@ -1965,6 +1993,8 @@ mod tests {
             requested.send(()).unwrap();
         }));
         sink.setup(H264, 2, 1, 60).unwrap();
+        // The paced test decoder must not trip the unrelated queue-age watchdog.
+        sink.shared.queue().max_age = Duration::MAX;
 
         // Every picture is held from the start: nothing proves a faster
         // pace, so the first (and only) judgment waits out
@@ -2070,15 +2100,17 @@ mod tests {
     #[test]
     fn a_governor_flush_resets_every_witness_at_once() {
         let mut g = BacklogGovernor::new(60);
+        let start = Instant::now();
         // One fast picture proves the codec can run fast.
-        assert!(g.observe_output(1_000, 0, 0, 1, false).is_none());
+        assert!(output_at(&mut g, 1_000, 1, start).is_none());
         // Two over-threshold pictures are decoded through ...
         for n in 2..=3 {
-            assert!(g.observe_output(150_000, 0, 0, n, false).is_none());
+            let at = start + Duration::from_millis(u64::from(n - 2) * 50);
+            assert!(output_at(&mut g, 150_000, n, at).is_none());
         }
-        // ... the third flushes, carrying the measurement.
+        // ... the third flushes once the streak has lasted 100 ms.
         assert!(matches!(
-            g.observe_output(150_000, 0, 0, 4, false),
+            output_at(&mut g, 150_000, 4, start + Duration::from_millis(100)),
             Some(Flush::Held { codec_us: 150_000 })
         ));
         // Every witness is back to its re-armed state: no streak, no
@@ -2094,6 +2126,54 @@ mod tests {
         assert_eq!(g.stuck_checks, 0);
     }
 
+    /// Short catch-up bursts must not flush merely because three pictures
+    /// are over the bar. At 60 fps, six pictures span less than 100 ms;
+    /// a seventh picture reaches the duration requirement and flushes.
+    #[test]
+    fn catch_up_bursts_need_a_sustained_streak() {
+        for burst_len in 1_u32..=6 {
+            let mut g = BacklogGovernor::new(60);
+            let start = Instant::now();
+            assert!(output_at(&mut g, 10_000, 1, start).is_none());
+            for n in 0_u32..burst_len {
+                let at = start + Duration::from_micros(16_667 * u64::from(n));
+                assert!(
+                    output_at(&mut g, 150_000, n + 2, at).is_none(),
+                    "burst of {burst_len} pictures flushed too early"
+                );
+            }
+        }
+
+        // Ten six-picture bursts, separated by fast pictures, must all pass.
+        let mut g = BacklogGovernor::new(60);
+        let start = Instant::now();
+        let mut frame = 1_u32;
+        assert!(output_at(&mut g, 10_000, frame, start).is_none());
+        for _ in 0..10 {
+            for _ in 0..6 {
+                frame += 1;
+                let at = start + Duration::from_micros(16_667 * u64::from(frame - 1));
+                assert!(output_at(&mut g, 150_000, frame, at).is_none());
+            }
+            frame += 1;
+            let at = start + Duration::from_micros(16_667 * u64::from(frame - 1));
+            assert!(output_at(&mut g, 10_000, frame, at).is_none());
+        }
+
+        let mut g = BacklogGovernor::new(60);
+        let start = Instant::now();
+        assert!(output_at(&mut g, 10_000, 1, start).is_none());
+        for n in 0_u32..7 {
+            let at = start + Duration::from_micros(16_667 * u64::from(n));
+            let flush = output_at(&mut g, 150_000, n + 2, at);
+            if n < 6 {
+                assert!(flush.is_none(), "the streak must last 100 ms");
+            } else {
+                assert!(matches!(flush, Some(Flush::Held { .. })));
+            }
+        }
+    }
+
     /// The residency witness inside the governor: a deep decoder that
     /// keeps emitting is left alone, a stalled one flushes on the
     /// count alone once it has proved fast, and a picture that came
@@ -2101,7 +2181,7 @@ mod tests {
     #[test]
     fn a_governor_stalled_decoder_flushes_on_the_count_and_rearms() {
         let mut g = BacklogGovernor::new(60);
-        assert!(g.observe_output(1_000, 0, 0, 1, false).is_none());
+        assert!(output_at(&mut g, 1_000, 1, Instant::now()).is_none());
         // The cap is six pictures (100 ms of video at 60 fps).
         assert_eq!(g.residency_cap, 6);
         // Deep but flowing: every turn ends with a picture, so the
@@ -2134,13 +2214,20 @@ mod tests {
     #[test]
     fn a_governor_does_not_judge_a_decoder_that_never_ran_fast() {
         let mut g = BacklogGovernor::new(60);
+        let start = Instant::now();
         for n in 1..FIRST_JUDGMENT {
-            assert!(g.observe_output(150_000, 0, 0, n as u32, false).is_none());
+            let at = start + Duration::from_millis(n * 100);
+            assert!(output_at(&mut g, 150_000, n as u32, at).is_none());
         }
         // The 90th picture is the first judgeable one, and the streak
-        // is long past three by then.
+        // is long past both the picture count and duration requirements.
         assert!(matches!(
-            g.observe_output(150_000, 0, 0, FIRST_JUDGMENT as u32, false),
+            output_at(
+                &mut g,
+                150_000,
+                FIRST_JUDGMENT as u32,
+                start + Duration::from_millis(FIRST_JUDGMENT * 100)
+            ),
             Some(Flush::Held { .. })
         ));
     }
@@ -2159,22 +2246,23 @@ mod tests {
     #[test]
     fn a_governor_jittering_hold_flushes_on_the_mean_alone() {
         let mut g = BacklogGovernor::new(60);
+        let start = Instant::now();
         // The window (240 pictures at 60 fps) fills with a known 10 ms
         // mean; the codec proves fast on the first picture.
         for n in 1..=240 {
-            assert!(g.observe_output(10_000, 0, 0, n, false).is_none());
+            assert!(output_at(&mut g, 10_000, n, start).is_none());
         }
         // 228 jittering pictures: the streak never passes one, and the
         // window mean stays under the bar (49.9 ms on the 228th).
         let mut jitter_us = 60_000;
         for n in 241..=240 + 228 {
-            assert!(g.observe_output(jitter_us, 0, 0, n, false).is_none());
+            assert!(output_at(&mut g, jitter_us, n, start).is_none());
             jitter_us = if jitter_us == 60_000 { 44_000 } else { 60_000 };
         }
         // The 229th pushes the mean over the bar: the sustained
         // backstop flushes it, carrying the mean.
         assert!(matches!(
-            g.observe_output(jitter_us, 0, 0, 240 + 229, false),
+            output_at(&mut g, jitter_us, 240 + 229, start),
             Some(Flush::Sustained { mean_us }) if mean_us > g.threshold_us
         ));
     }
@@ -2189,13 +2277,15 @@ mod tests {
     #[test]
     fn a_gitrebase7_shaped_hold_flushes_within_three_pictures() {
         let mut g = BacklogGovernor::new(60);
+        let start = Instant::now();
         // A real session proves fast before any hold; so does this one.
-        assert!(g.observe_output(10_000, 0, 0, 1, false).is_none());
+        assert!(output_at(&mut g, 10_000, 1, start).is_none());
         // 89 and 99 ms alternating: Gitrebase7's held range. Every
         // picture is over the bar, so the streak builds on each one.
         let mut held_us = 89_000;
         for n in 2..=4 {
-            let flush = g.observe_output(held_us, 0, 0, n, false);
+            let at = start + Duration::from_millis(u64::from(n - 1) * 50);
+            let flush = output_at(&mut g, held_us, n, at);
             held_us = if held_us == 89_000 { 99_000 } else { 89_000 };
             if n < 4 {
                 assert!(flush.is_none(), "two held pictures are not yet a streak");
