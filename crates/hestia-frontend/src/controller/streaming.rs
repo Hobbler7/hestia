@@ -1326,6 +1326,7 @@ impl Controller {
                 .unwrap_or_default()
                 .into_iter()
                 .chain(view_only.then(|| VIEW_ONLY_NOTICE.to_owned()))
+                .chain(launch.rate_notice(&launched.settings))
                 .chain(codec_notice)
                 .chain(decoder_notice)
                 .chain(microphone_notice.map(str::to_owned))
